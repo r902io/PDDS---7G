@@ -57,6 +57,7 @@ import pe.edu.pucp.sisrap.simulacion.dominio.SnapshotSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.VehiculoPersistido;
 import pe.edu.pucp.sisrap.simulacion.dominio.VehiculoSnapshot;
 import pe.edu.pucp.sisrap.simulacion.infraestructura.SseSimulacion;
+import pe.edu.pucp.sisrap.simulacion.infraestructura.RegistroTiemposPlanificacion;
 
 @Service
 public class MotorSimulacion {
@@ -66,7 +67,6 @@ public class MotorSimulacion {
     private static final long NANO_SEGUNDO = 1_000_000_000L;
     private static final double NANOS_POR_HORA = 3_600_000_000_000.0;
     private static final String ALGORITMO_OPERATIVO = "GENETICO";
-    private static final int INTERVALO_PLANIFICACION_MIN = 5;
     private static final int MAX_PEDIDOS_ANTICIPADOS = 60;
     private static final double HORAS_TRASVASE = 0.5;
     private static final long CONSULTA_ENVIOS_RECIENTE_NS = TimeUnit.SECONDS.toNanos(30);
@@ -74,8 +74,11 @@ public class MotorSimulacion {
     private final RepositorioSimulacion repositorio;
     private final GestionarControlSimulacion control;
     private final SseSimulacion sse;
+    private final RegistroTiemposPlanificacion registroTiemposPlanificacion;
     private final String perfil;
     private final long tickMs;
+    private final long intervaloSaSegundos;
+    private final long intervaloSaNanos;
 
     private final ScheduledExecutorService ejecutor =
             Executors.newSingleThreadScheduledExecutor(r -> {
@@ -122,11 +125,25 @@ public class MotorSimulacion {
 
     private long nanoInicioReal;
     private long nanoUltimoTick;
-    private long nanoUltimaPlanificacion;
+    /** Inicio de la última ejecución periódica utilizada para conservar la cadencia fija. */
+    private long nanoInicioUltimaPlanificacionProgramada;
+    /** Tiempo real acumulado en operaciones de liberacion de pedidos desde el ultimo bloque Sa. */
+    private long nanosConsumoPedidosDesdeUltimaPlanificacionProgramada;
+    /** Cantidad de llamadas reales a publicacion/liberacion de pedidos acumuladas para Sc. */
+    private long llamadasConsumoPedidosDesdeUltimaPlanificacionProgramada;
+    /** Distingue la planificación inicial del primer intervalo periódico. */
+    private boolean primeraPlanificacionDeCorrida;
+    /** Próximo instante de ejecución periódica, medido con reloj real monotónico. */
+    private long nanoProximaPlanificacion;
+    /** Revisión prioritaria asociada a un riesgo, expresada en tiempo real. */
+    private long nanoProximaRevisionRiesgo;
+    private boolean planificacionForzada;
+    private long totalPlanificacionesProgramadas;
+    private long totalPlanificacionesExtraordinarias;
+    private long totalRevisionesRiesgo;
     private long nanoUltimaPersistencia;
     private long nanoUltimaPublicacion;
     private long contadorPlanificaciones;
-    private LocalDateTime proximaPlanificacionVirtual;
     private String mensajeEstado;
     private boolean primerIncumplimientoRegistrado;
     private LocalDate fechaDemandaAnticipada;
@@ -148,17 +165,26 @@ public class MotorSimulacion {
             RepositorioSimulacion repositorio,
             GestionarControlSimulacion control,
             SseSimulacion sse,
+            RegistroTiemposPlanificacion registroTiemposPlanificacion,
             @Value("${sisrap.simulacion.perfil:BASE}") String perfil,
-            @Value("${sisrap.simulacion.tick-ms:250}") long tickMs) {
+            @Value("${sisrap.simulacion.tick-ms:250}") long tickMs,
+            @Value("${sisrap.simulacion.sa-segundos:300}") long intervaloSaSegundos) {
 
         this.repositorio = repositorio;
         this.control = control;
         this.sse = sse;
+        this.registroTiemposPlanificacion = registroTiemposPlanificacion;
         this.perfil = perfil == null || perfil.isBlank() ? "BASE" : perfil.trim();
         if (tickMs < 100 || tickMs > 2000) {
             throw new IllegalArgumentException("sisrap.simulacion.tick-ms debe estar entre 100 y 2000 ms");
         }
+        if (intervaloSaSegundos < 1 || intervaloSaSegundos > 86_400) {
+            throw new IllegalArgumentException(
+                    "sisrap.simulacion.sa-segundos debe estar entre 1 y 86400 segundos");
+        }
         this.tickMs = tickMs;
+        this.intervaloSaSegundos = intervaloSaSegundos;
+        this.intervaloSaNanos = TimeUnit.SECONDS.toNanos(intervaloSaSegundos);
         this.snapshotActual = SnapshotSimulacion.detenida(ALGORITMO_OPERATIVO, this.perfil);
     }
 
@@ -222,13 +248,21 @@ public class MotorSimulacion {
         long ahora = System.nanoTime();
         nanoInicioReal = ahora;
         nanoUltimoTick = ahora;
-        nanoUltimaPlanificacion = 0L;
+        nanoInicioUltimaPlanificacionProgramada = 0L;
+        nanosConsumoPedidosDesdeUltimaPlanificacionProgramada = 0L;
+        llamadasConsumoPedidosDesdeUltimaPlanificacionProgramada = 0L;
+        primeraPlanificacionDeCorrida = true;
+        nanoProximaPlanificacion = 0L;
+        nanoProximaRevisionRiesgo = 0L;
+        planificacionForzada = false;
+        totalPlanificacionesProgramadas = 0L;
+        totalPlanificacionesExtraordinarias = 0L;
+        totalRevisionesRiesgo = 0L;
         nanoUltimaPersistencia = 0L;
         nanoUltimaPublicacion = 0L;
         contadorPlanificaciones = 0L;
         primerIncumplimientoRegistrado = false;
         deudaVirtualNanos = 0; publicadosUltimoCiclo = 0; ultimoDiagnosticoRiesgo.clear();
-        proximaPlanificacionVirtual = reloj;
         fechaDemandaAnticipada = null;
         turnoAnticipado = null;
         ordenAnticipado = Map.of();
@@ -242,11 +276,10 @@ public class MotorSimulacion {
         advertenciaRecorrido = null;
         registrosRecorrido.clear();
         ultimosPuntos.clear();
-        repositorio.publicarPedidosHasta(reloj);
+        publicarPedidosHastaMedido();
         estadosVehiculosCache = repositorio.sincronizarYCargarDisponibilidad(reloj);
         turnoUltimaSincronizacion = JornadaOperativa.inicioTurno(reloj);
         intentarPlanificar();
-        proximaPlanificacionVirtual = reloj.plusMinutes(INTERVALO_PLANIFICACION_MIN);
         nanoUltimoTick = System.nanoTime();
         registrarEstadoRecorrido("INICIO");
         vaciarRecorridos();
@@ -270,7 +303,16 @@ public class MotorSimulacion {
     public synchronized SnapshotSimulacion reanudar() {
         exigirEstado(EstadoSimulacion.PAUSADA, "La simulación no está pausada");
         estado = EstadoSimulacion.EJECUTANDO;
-        nanoUltimoTick = System.nanoTime();
+        long ahora = System.nanoTime();
+        nanoUltimoTick = ahora;
+        // La pausa no se contabiliza dentro del intervalo Sa observado.
+        // El siguiente Sa comienza a medirse desde la primera planificación
+        // programada posterior a la reanudación.
+        nanoInicioUltimaPlanificacionProgramada = 0L;
+        nanosConsumoPedidosDesdeUltimaPlanificacionProgramada = 0L;
+        llamadasConsumoPedidosDesdeUltimaPlanificacionProgramada = 0L;
+        nanoProximaPlanificacion = ahora + intervaloSaNanos;
+        nanoProximaRevisionRiesgo = 0L;
         mensajeEstado = "Simulación reanudada";
         repositorio.actualizarEjecucion(
                 idSimulacion,
@@ -366,8 +408,7 @@ public class MotorSimulacion {
             throw new ConflictoSimulacionException("La simulación debe estar activa para registrar pedidos");
         }
         var pedido = repositorio.registrarPedidoManual(cliente, cantidad, prioridad, x, y, reloj);
-        proximaPlanificacionVirtual = reloj;
-        nanoUltimaPlanificacion = 0L;
+        planificacionForzada = true;
         firmaUltimaPlanificacion = null;
         publicarSnapshot(true);
         return pedido;
@@ -396,10 +437,7 @@ public class MotorSimulacion {
         if (debeIntentarPlanificar(ahora)) {
             cancelarPlanesInterrumpidos(estadosVehiculosCache);
             actualizarCargasAveriadas(estadosVehiculosCache);
-            intentarPlanificar(); nanoUltimaPlanificacion=ahora;
-            LocalDateTime revision=reloj.plusMinutes(INTERVALO_PLANIFICACION_MIN);
-            if(proximaPlanificacionVirtual==null || !proximaPlanificacionVirtual.isAfter(reloj)
-                    || proximaPlanificacionVirtual.isAfter(revision)) proximaPlanificacionVirtual=revision;
+            intentarPlanificar();
         }
         int pasos=0;
         long inicioAvances = System.nanoTime();
@@ -416,8 +454,6 @@ public class MotorSimulacion {
                     reloj.toLocalDate().atTime(23,59,59),reloj.toLocalDate().plusDays(1).atStartOfDay())) {
                 if(limite.isAfter(reloj)&&limite.isBefore(hasta)) hasta=limite;
             }
-            if(proximaPlanificacionVirtual!=null && proximaPlanificacionVirtual.isAfter(reloj)
-                    && proximaPlanificacionVirtual.isBefore(hasta)) hasta=proximaPlanificacionVirtual;
             if(!JornadaOperativa.refrigerio(reloj)) {
                 for(PlanUnidad p:planes.values()) {
                     double horas=p.trasvaseRestanteHoras>0 ? p.trasvaseRestanteHoras
@@ -437,6 +473,22 @@ public class MotorSimulacion {
         if (estado == EstadoSimulacion.EJECUTANDO) publicarSnapshot(false);
     }
 
+    /**
+     * Mide con reloj monotono real el tiempo que tarda el backend en liberar
+     * pedidos que ya alcanzaron su instante de llegada.
+     * Este tiempo se acumula para Sc hasta la siguiente planificacion programada.
+     */
+    private void publicarPedidosHastaMedido() {
+        long inicioNano = System.nanoTime();
+        try {
+            repositorio.publicarPedidosHasta(reloj);
+        } finally {
+            long duracion = Math.max(0L, System.nanoTime() - inicioNano);
+            nanosConsumoPedidosDesdeUltimaPlanificacionProgramada += duracion;
+            llamadasConsumoPedidosDesdeUltimaPlanificacionProgramada++;
+        }
+    }
+
     private void avanzarHasta(LocalDateTime nuevoReloj,long ahoraNano) {
         LocalDateTime relojAnterior=reloj;
         LocalDateTime finTurno=JornadaOperativa.finTurno(relojAnterior);
@@ -450,7 +502,7 @@ public class MotorSimulacion {
                 reloj
         );
 
-        repositorio.publicarPedidosHasta(reloj);
+        publicarPedidosHastaMedido();
         boolean incidenciasActivadas = repositorio.activarIncidenciasProgramadas(reloj);
         if (incidenciasActivadas) {
             calendarioBloqueos=repositorio.cargarCalendarioBloqueos(reloj,reloj.plusHours(48));
@@ -502,10 +554,6 @@ public class MotorSimulacion {
 
         if (debeIntentarPlanificar(ahoraNano)) {
             intentarPlanificar();
-            nanoUltimaPlanificacion = ahoraNano;
-            LocalDateTime revision=reloj.plusMinutes(INTERVALO_PLANIFICACION_MIN);
-            if(proximaPlanificacionVirtual==null || !proximaPlanificacionVirtual.isAfter(reloj)
-                    || proximaPlanificacionVirtual.isAfter(revision)) proximaPlanificacionVirtual=revision;
         }
 
         registrarEstadoRecorrido("ESTADO", estadosVehiculos);
@@ -668,10 +716,11 @@ public class MotorSimulacion {
         if (estado != EstadoSimulacion.EJECUTANDO) {
             return false;
         }
-        if (proximaPlanificacionVirtual != null && reloj.isBefore(proximaPlanificacionVirtual)) {
-            return false;
-        }
-        return true;
+        boolean intervaloFijoVencido = nanoProximaPlanificacion == 0L
+                || ahoraNano - nanoProximaPlanificacion >= 0L;
+        boolean revisionRiesgoVencida = nanoProximaRevisionRiesgo != 0L
+                && ahoraNano - nanoProximaRevisionRiesgo >= 0L;
+        return planificacionForzada || intervaloFijoVencido || revisionRiesgoVencida;
     }
 
     /** Reoptimiza pedidos físicamente a bordo; no los traslada a otra unidad. */
@@ -834,7 +883,98 @@ public class MotorSimulacion {
         return ruta;
     }
 
+    /**
+     * Mide Ta, Sa y Sc exclusivamente con tiempo real de ejecucion.
+     *
+     * Ta: duracion real de la planificacion (System.nanoTime()).
+     * Sa: intervalo real entre inicios programados consecutivos.
+     * Sc: tiempo real acumulado en las llamadas que liberan/publican pedidos
+     *     durante el bloque entre dos planificaciones programadas.
+     *
+     * El reloj simulado y las fechas de los pedidos no se utilizan para calcular
+     * ninguno de estos tres indicadores.
+     */
     private void intentarPlanificar() {
+        long inicioNano = System.nanoTime();
+        boolean programadaInicial = primeraPlanificacionDeCorrida;
+        boolean intervaloSaVencido = nanoProximaPlanificacion == 0L
+                || inicioNano - nanoProximaPlanificacion >= 0L;
+        boolean programada = programadaInicial || intervaloSaVencido;
+        boolean forzada = planificacionForzada;
+        boolean revisionRiesgo = nanoProximaRevisionRiesgo != 0L
+                && inicioNano - nanoProximaRevisionRiesgo >= 0L;
+
+        String tipo;
+        if (programadaInicial) {
+            tipo = "PROGRAMADA_INICIAL";
+        } else if (programada) {
+            tipo = "PROGRAMADA";
+        } else if (forzada) {
+            tipo = "EXTRAORDINARIA";
+        } else if (revisionRiesgo) {
+            tipo = "REVISION_RIESGO";
+        } else {
+            tipo = "OTRA";
+        }
+
+        planificacionForzada = false;
+        if (revisionRiesgo) nanoProximaRevisionRiesgo = 0L;
+
+        Double saObservadoRealSegundos = programada
+                && nanoInicioUltimaPlanificacionProgramada != 0L
+                ? (inicioNano - nanoInicioUltimaPlanificacionProgramada) / 1_000_000_000.0
+                : null;
+        Double scConsumoRealSegundos = programada && !programadaInicial
+                ? nanosConsumoPedidosDesdeUltimaPlanificacionProgramada / 1_000_000_000.0
+                : null;
+        long llamadasConsumoPedidos = programada && !programadaInicial
+                ? llamadasConsumoPedidosDesdeUltimaPlanificacionProgramada
+                : 0L;
+
+        if (programada) {
+            nanoInicioUltimaPlanificacionProgramada = inicioNano;
+            totalPlanificacionesProgramadas++;
+            primeraPlanificacionDeCorrida = false;
+        } else if (forzada) {
+            totalPlanificacionesExtraordinarias++;
+        } else if (revisionRiesgo) {
+            totalRevisionesRiesgo++;
+        }
+
+        try {
+            intentarPlanificarInterno();
+        } finally {
+            long finNano = System.nanoTime();
+            double taRealSegundos = Math.max(0L, finNano - inicioNano) / 1_000_000_000.0;
+            double saProgramadoRealSegundos = intervaloSaSegundos;
+
+            if (programada) {
+                nanoProximaPlanificacion = Math.max(
+                        inicioNano + intervaloSaNanos,
+                        finNano);
+            }
+
+            registroTiemposPlanificacion.registrar(
+                    idSimulacion,
+                    configuracion == null ? "N/D" : configuracion.escenario().name(),
+                    tipo,
+                    taRealSegundos,
+                    saProgramadoRealSegundos,
+                    saObservadoRealSegundos,
+                    scConsumoRealSegundos,
+                    llamadasConsumoPedidos);
+
+            // Una planificacion programada cierra el bloque Sc anterior e inicia
+            // la acumulacion real para el siguiente bloque. Los eventos
+            // extraordinarios no reinician esta medicion.
+            if (programada) {
+                nanosConsumoPedidosDesdeUltimaPlanificacionProgramada = 0L;
+                llamadasConsumoPedidosDesdeUltimaPlanificacionProgramada = 0L;
+            }
+        }
+    }
+
+    private void intentarPlanificarInterno() {
         calendarioBloqueos=repositorio.cargarCalendarioBloqueos(reloj,reloj.plusHours(48));
         int rutasReordenadas = reoptimizarRutasEnCurso();
         if (rutasReordenadas > 0) {
@@ -903,7 +1043,7 @@ public class MotorSimulacion {
             if(!motivo.equals(ultimoDiagnosticoRiesgo.put(visible,motivo)))
                 diagnosticos.add(new DiagnosticoPlanificacion(reloj,visible,motivo));
             if(margen<=1 || !Double.isFinite(margen)) {
-                proximaPlanificacionVirtual=reloj.plusMinutes(1);
+                programarRevisionPorRiesgo();
                 mensajeEstado="Alerta de plazo: pedido "+visible+" sin margen suficiente; se revisarán alternativas";
             }
         }
@@ -1179,8 +1319,7 @@ public class MotorSimulacion {
      * modifica la ruta, la carga, el inventario ni los pedidos a bordo.
      */
     private void relevarConductores() {
-        proximaPlanificacionVirtual = reloj;
-        nanoUltimaPlanificacion = 0L;
+        planificacionForzada = true;
         firmaUltimaPlanificacion = null;
         if (!planes.isEmpty()) {
             for (PlanUnidad plan : planes.values()) registrarEventoRecorrido(plan, "CAMBIO_TURNO");
@@ -1416,8 +1555,23 @@ public class MotorSimulacion {
 
     private void programarPlanificacionInmediata() {
         firmaUltimaPlanificacion = null;
-        proximaPlanificacionVirtual = reloj;
-        nanoUltimaPlanificacion = 0;
+        planificacionForzada = true;
+    }
+
+    /**
+     * Programa una revisión prioritaria cuando el margen de entrega es crítico.
+     * Un minuto simulado se convierte a tiempo real mediante K, sin modificar
+     * el intervalo fijo Sa de las ejecuciones periódicas.
+     */
+    private void programarRevisionPorRiesgo() {
+        long demoraRealNanos = Math.max(
+                TimeUnit.MILLISECONDS.toNanos(tickMs),
+                (long) Math.ceil(TimeUnit.MINUTES.toNanos(1) / factorTemporalInterno));
+        long candidata = System.nanoTime() + demoraRealNanos;
+        if (nanoProximaRevisionRiesgo == 0L
+                || candidata - nanoProximaRevisionRiesgo < 0L) {
+            nanoProximaRevisionRiesgo = candidata;
+        }
     }
 
     private boolean actualizarBloqueosActivos() {
@@ -1427,8 +1581,7 @@ public class MotorSimulacion {
         }
         bloqueados = actuales;
         invalidarCaminosBloqueados();
-        proximaPlanificacionVirtual = reloj;
-        nanoUltimaPlanificacion = 0L;
+        planificacionForzada = true;
         firmaUltimaPlanificacion = null;
         return true;
     }
@@ -1631,7 +1784,7 @@ public class MotorSimulacion {
                         finalizados.add(plan.idVehiculo);
                         mensajeEstado = "Ruta cancelada por stock insuficiente en "
                                 + plan.almacenOrigen.getIdAlmacen();
-                        proximaPlanificacionVirtual = reloj.plusMinutes(1);
+                        programarRevisionPorRiesgo();
                         return;
                     }
                     plan.stockTomado = true;
@@ -1743,8 +1896,7 @@ public class MotorSimulacion {
             if (plan.stockTomado) repositorio.devolverStock(plan.almacenRetorno.getIdAlmacen(), plan.cantidadNoEntregada());
         } else repositorio.actualizarEstadoVehiculo(plan.idVehiculo, "DISPONIBLE");
         finalizados.add(plan.idVehiculo);
-        proximaPlanificacionVirtual = reloj;
-        firmaUltimaPlanificacion = null;
+        programarPlanificacionInmediata();
     }
 
     /** Reconstruye el instante virtual del evento dentro del tick de simulación. */
@@ -1798,9 +1950,29 @@ public class MotorSimulacion {
         estado = natural ? EstadoSimulacion.FINALIZADA : EstadoSimulacion.DETENIDA;
         mensajeEstado = mensaje;
 
+        long ahoraNano = System.nanoTime();
         long tiempoMs = Math.max(
                 0L,
-                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - nanoInicioReal));
+                TimeUnit.NANOSECONDS.toMillis(ahoraNano - nanoInicioReal));
+
+        if (configuracion != null && reloj != null && nanoInicioReal != 0L) {
+            double duracionRealSegundos = Math.max(0L, ahoraNano - nanoInicioReal)
+                    / 1_000_000_000.0;
+            double scConsumoRealPendienteSegundos =
+                    nanosConsumoPedidosDesdeUltimaPlanificacionProgramada / 1_000_000_000.0;
+            registroTiemposPlanificacion.registrarResumenEscenario(
+                    idSimulacion,
+                    configuracion.escenario().name(),
+                    estado.name(),
+                    natural,
+                    duracionRealSegundos,
+                    intervaloSaSegundos,
+                    totalPlanificacionesProgramadas,
+                    totalPlanificacionesExtraordinarias,
+                    totalRevisionesRiesgo,
+                    scConsumoRealPendienteSegundos,
+                    llamadasConsumoPedidosDesdeUltimaPlanificacionProgramada);
+        }
 
         repositorio.finalizarEjecucion(
                 idSimulacion,
@@ -1834,6 +2006,28 @@ public class MotorSimulacion {
         mensajeEstado = "Error de simulación: " + mensaje(error);
 
         try {
+            // Deja constancia del horizonte alcanzado y del ultimo intervalo Sc,
+            // incluso cuando la simulacion termina por un error.
+            if (configuracion != null && reloj != null && nanoInicioReal != 0L) {
+                long ahoraNano = System.nanoTime();
+                double duracionRealSegundos = Math.max(0L, ahoraNano - nanoInicioReal)
+                        / 1_000_000_000.0;
+                double scConsumoRealPendienteSegundos =
+                        nanosConsumoPedidosDesdeUltimaPlanificacionProgramada / 1_000_000_000.0;
+                registroTiemposPlanificacion.registrarResumenEscenario(
+                        idSimulacion,
+                        configuracion.escenario().name(),
+                        estado.name(),
+                        false,
+                        duracionRealSegundos,
+                        intervaloSaSegundos,
+                        totalPlanificacionesProgramadas,
+                        totalPlanificacionesExtraordinarias,
+                        totalRevisionesRiesgo,
+                        scConsumoRealPendienteSegundos,
+                        llamadasConsumoPedidosDesdeUltimaPlanificacionProgramada);
+            }
+
             // Ante un error se archiva el último estado consistente conocido;
             // los pedidos no se marcan artificialmente como reasignados.
             planes.clear();
