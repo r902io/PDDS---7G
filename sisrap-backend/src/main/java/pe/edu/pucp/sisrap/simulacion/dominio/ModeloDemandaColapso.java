@@ -136,23 +136,48 @@ public final class ModeloDemandaColapso {
             if (!Double.isFinite(factor)) throw new IllegalStateException("La presión excede el rango numérico admitido");
             factores.add(factor);
         }
+        LocalDate fechaObjetivo = inicio.plusDays(indice);
         LocalDate historica;
         if (!iniciosBloque.isEmpty()) {
+            // Para cada semana simulada se utiliza el bloque completo más cercano
+            // a la fecha objetivo. La búsqueda considera bloques anteriores y
+            // posteriores, no solo bloques del mismo mes calendario.
+            LocalDate inicioSemanaObjetivo = inicio.plusDays((indice / 7) * 7);
+            long distanciaMinima = iniciosBloque.stream()
+                    .mapToLong(f -> Math.abs(java.time.temporal.ChronoUnit.DAYS.between(
+                            inicioSemanaObjetivo, f)))
+                    .min()
+                    .orElseThrow();
+            List<LocalDate> bloquesCercanos = iniciosBloque.stream()
+                    .filter(f -> Math.abs(java.time.temporal.ChronoUnit.DAYS.between(
+                            inicioSemanaObjetivo, f)) == distanciaMinima)
+                    .toList();
             Random seleccion = new Random(mezclar(semilla ^ 0xB10C7L, indice / 7));
-            historica = iniciosBloque.get(seleccion.nextInt(iniciosBloque.size())).plusDays(indice % 7);
+            LocalDate inicioHistorico = bloquesCercanos.get(
+                    seleccion.nextInt(bloquesCercanos.size()));
+            historica = inicioHistorico.plusDays(indice % 7);
         } else {
-            // Sin bloques completos, solo se usan fechas realmente cargadas;
-            // los periodos ausentes no se inventan como días con cero ventas.
-            var compatibles = fechas.stream()
-                    .filter(f -> f.getDayOfWeek() == inicio.plusDays(indice).getDayOfWeek())
+            // Si no existe un bloque completo, toma el día activo más cercano
+            // a la fecha objetivo, ya sea anterior o posterior. Se prioriza
+            // el mismo día de semana para conservar el patrón operativo.
+            List<LocalDate> activas = fechas.stream()
                     .filter(f -> cantidades.get(f) >= minimoPedidosDia)
                     .toList();
-            var activas = fechas.stream()
-                    .filter(f -> cantidades.get(f) >= minimoPedidosDia)
+            List<LocalDate> mismoDiaSemana = activas.stream()
+                    .filter(f -> f.getDayOfWeek() == fechaObjetivo.getDayOfWeek())
                     .toList();
-            var candidatas = compatibles.isEmpty() ? activas : compatibles;
+            List<LocalDate> candidatas = mismoDiaSemana.isEmpty() ? activas : mismoDiaSemana;
+            long distanciaMinima = candidatas.stream()
+                    .mapToLong(f -> Math.abs(java.time.temporal.ChronoUnit.DAYS.between(
+                            fechaObjetivo, f)))
+                    .min()
+                    .orElseThrow();
+            List<LocalDate> fechasCercanas = candidatas.stream()
+                    .filter(f -> Math.abs(java.time.temporal.ChronoUnit.DAYS.between(
+                            fechaObjetivo, f)) == distanciaMinima)
+                    .toList();
             Random seleccion = new Random(mezclar(semilla ^ 0xB10C7L, indice));
-            historica = candidatas.get(seleccion.nextInt(candidatas.size()));
+            historica = fechasCercanas.get(seleccion.nextInt(fechasCercanas.size()));
         }
         double objetivo = cantidades.get(historica) * factores.get(indice);
         if (!Double.isFinite(objetivo) || objetivo > Integer.MAX_VALUE) {

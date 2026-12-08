@@ -92,13 +92,13 @@ public class JdbcSimulacion implements RepositorioSimulacion {
     private final NavigableSet<LocalDateTime> vencimientosPedidos = new TreeSet<>();
     private final Map<Long, FraccionPedido> fracciones = new LinkedHashMap<>();
     private long siguienteFraccion = -1L;
-    private List<PlantillaHistorica> plantillasHistoricas = List.of();
-    private Map<LocalDate, List<PlantillaHistorica>> plantillasPorDia = Map.of();
     private ConfiguracionSimulacion configuracionDemanda;
     private LocalDate ultimoDiaGenerado;
-    private int medianaPedidosDiarios;
     private Map<LocalDate, Integer> demandaHistoricaPorFecha = Map.of();
     private Map<LocalDate, Long> paquetesHistoricosPorFecha = Map.of();
+    private List<LocalDate> fechasHistoricasConDemanda = List.of();
+    private LocalDate inicioCacheBloquePlantillas;
+    private Map<LocalDate, List<PlantillaHistorica>> cachePlantillasBloque = Map.of();
     private pe.edu.pucp.sisrap.simulacion.dominio.ModeloDemandaColapso modeloColapso;
 
     @Value("${sisrap.colapso.tasa-aumento-respaldo:0.05}")
@@ -2206,94 +2206,64 @@ public class JdbcSimulacion implements RepositorioSimulacion {
             Connection cn,
             ConfiguracionSimulacion configuracion) throws SQLException {
 
-        Map<LocalDate, List<PlantillaHistorica>> porDia = new LinkedHashMap<>();
-        List<PlantillaHistorica> todas = new ArrayList<>();
+        Map<LocalDate, Integer> demandaPorFecha = new TreeMap<>();
+        Map<LocalDate, Long> paquetesPorFecha = new TreeMap<>();
+        Set<java.time.YearMonth> periodosCargados = new HashSet<>();
 
-        try (PreparedStatement ps = cn.prepareStatement("""
-                SELECT id_cliente,
-                       cantidad_qq,
-                       prioridad,
-                       horas_limite,
-                       fecha_llegada,
-                       ubicacion_x,
-                       ubicacion_y
-                FROM pedido_historico_escenario
-                WHERE escenario=?
-                ORDER BY fecha_llegada, id_historico
-                """)) {
-            ps.setString(1, configuracion.escenario().name());
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    LocalDateTime llegada =
-                            rs.getTimestamp("fecha_llegada").toLocalDateTime();
-
-                    PlantillaHistorica plantilla = new PlantillaHistorica(
-                            rs.getString("id_cliente"),
-                            rs.getInt("cantidad_qq"),
-                            TipoPrioridad.valueOf(rs.getString("prioridad")),
-                            rs.getInt("horas_limite"),
-                            llegada.toLocalTime(),
-                            rs.getInt("ubicacion_x"),
-                            rs.getInt("ubicacion_y")
-                    );
-
-                    todas.add(plantilla);
-                    porDia.computeIfAbsent(
-                                    llegada.toLocalDate(),
-                                    ignorado -> new ArrayList<>()
-                            )
-                            .add(plantilla);
-                }
-            }
-        }
-
-        if (todas.isEmpty()) {
-            throw new IllegalArgumentException(
-                    "No existen pedidos históricos para este escenario. Cargue al menos un archivo de ventas en sus Datos del caso"
-            );
-        }
-
-        List<Integer> cantidadesDiarias = new ArrayList<>();
-        Map<LocalDate, Integer> demandaPorFecha = new java.util.TreeMap<>();
-        Map<LocalDate, Long> paquetesPorFecha = new java.util.TreeMap<>();
+        // Registra los meses importados para reconocer también los días que tuvieron
+        // cero ventas. No se exige que el mes de inicio esté cargado: si falta,
+        // se utilizará la fecha histórica temporalmente más cercana.
         try (PreparedStatement ps = cn.prepareStatement(
-                "SELECT anio,mes FROM carga_pedidos_escenario WHERE escenario=? ORDER BY anio,mes")) {
+                "SELECT anio, mes FROM carga_pedidos_escenario WHERE escenario=? ORDER BY anio,mes")) {
             ps.setString(1, configuracion.escenario().name());
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    java.time.YearMonth periodo = java.time.YearMonth.of(rs.getInt(1), rs.getInt(2));
-                    for (int d = 1; d <= periodo.lengthOfMonth(); d++) {
-                        LocalDate fecha = periodo.atDay(d);
-                        List<PlantillaHistorica> pedidosDia = porDia.getOrDefault(fecha, List.of());
-                        cantidadesDiarias.add(pedidosDia.size());
-                        demandaPorFecha.put(fecha, pedidosDia.size());
-                        paquetesPorFecha.put(fecha,
-                                pedidosDia.stream().mapToLong(PlantillaHistorica::cantidad).sum());
+                    java.time.YearMonth periodo = java.time.YearMonth.of(rs.getInt("anio"), rs.getInt("mes"));
+                    periodosCargados.add(periodo);
+                    for (int dia = 1; dia <= periodo.lengthOfMonth(); dia++) {
+                        LocalDate fecha = periodo.atDay(dia);
+                        demandaPorFecha.put(fecha, 0);
+                        paquetesPorFecha.put(fecha, 0L);
                     }
                 }
             }
         }
-        if (cantidadesDiarias.isEmpty()) {
-            porDia.forEach((fecha, pedidosDia) -> {
-                cantidadesDiarias.add(pedidosDia.size());
-                demandaPorFecha.put(fecha, pedidosDia.size());
-                paquetesPorFecha.put(fecha,
-                        pedidosDia.stream().mapToLong(PlantillaHistorica::cantidad).sum());
-            });
+
+        if (periodosCargados.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "No existen archivos de ventas históricos para este escenario. Cargue al menos un archivo en sus Datos del caso");
         }
 
-        cantidadesDiarias.sort(Integer::compare);
-
-        int mediana = cantidadesDiarias.get(cantidadesDiarias.size() / 2);
-        if (cantidadesDiarias.size() % 2 == 0) {
-            int inferior = cantidadesDiarias.get(cantidadesDiarias.size() / 2 - 1);
-            mediana = (inferior + mediana) / 2;
+        // Una sola agregación SQL produce como máximo una fila por día (unos pocos
+        // miles para cinco años), en lugar de cargar los cientos de miles de pedidos.
+        try (PreparedStatement ps = cn.prepareStatement("""
+                SELECT DATE(fecha_llegada) AS fecha,
+                       COUNT(*) AS total_pedidos,
+                       COALESCE(SUM(cantidad_qq), 0) AS total_unidades
+                FROM pedido_historico_escenario
+                WHERE escenario=?
+                GROUP BY DATE(fecha_llegada)
+                ORDER BY DATE(fecha_llegada)
+                """)) {
+            ps.setString(1, configuracion.escenario().name());
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    LocalDate fecha = rs.getDate("fecha").toLocalDate();
+                    demandaPorFecha.put(fecha, rs.getInt("total_pedidos"));
+                    paquetesPorFecha.put(fecha, rs.getLong("total_unidades"));
+                }
+            }
         }
 
-        Map<LocalDate, List<PlantillaHistorica>> inmutable = new LinkedHashMap<>();
-        porDia.forEach((fecha, pedidos) ->
-                inmutable.put(fecha, List.copyOf(pedidos))
-        );
+        List<LocalDate> fechasConDemanda = demandaPorFecha.entrySet().stream()
+                .filter(e -> e.getValue() != null && e.getValue() > 0)
+                .map(Map.Entry::getKey)
+                .sorted()
+                .toList();
+        if (fechasConDemanda.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "El histórico del escenario no contiene pedidos para generar la demanda");
+        }
 
         pedidosSimulados.clear();
         pedidosPorLlegada.clear();
@@ -2301,14 +2271,126 @@ public class JdbcSimulacion implements RepositorioSimulacion {
         fracciones.clear();
         siguienteFraccion = -1L;
         turnoAsignado = null;
-        plantillasHistoricas = List.copyOf(todas);
-        plantillasPorDia = new LinkedHashMap<>(inmutable);
         configuracionDemanda = configuracion;
         ultimoDiaGenerado = null;
-        medianaPedidosDiarios = mediana;
         demandaHistoricaPorFecha = Map.copyOf(demandaPorFecha);
         paquetesHistoricosPorFecha = Map.copyOf(paquetesPorFecha);
+        fechasHistoricasConDemanda = List.copyOf(fechasConDemanda);
+        inicioCacheBloquePlantillas = null;
+        cachePlantillasBloque = Map.of();
         modeloColapso = null;
+    }
+
+    /**
+     * Devuelve la fecha histórica exacta cuando tiene pedidos. Si no hay ventas
+     * para esa fecha, busca la observación activa más próxima en el pasado o en
+     * el futuro, priorizando el mismo día de la semana.
+     */
+    private LocalDate seleccionarFechaHistoricaCompatible(LocalDate fecha) {
+        if (demandaHistoricaPorFecha.getOrDefault(fecha, 0) > 0) {
+            return fecha;
+        }
+
+        if (fechasHistoricasConDemanda.isEmpty()) {
+            throw new IllegalStateException("No existen fechas históricas con demanda");
+        }
+
+        List<LocalDate> mismoDiaSemana = fechasHistoricasConDemanda.stream()
+                .filter(f -> f.getDayOfWeek() == fecha.getDayOfWeek())
+                .toList();
+        List<LocalDate> candidatas = mismoDiaSemana.isEmpty()
+                ? fechasHistoricasConDemanda : mismoDiaSemana;
+
+        return candidatas.stream()
+                .min(Comparator
+                        .comparingLong((LocalDate f) -> Math.abs(ChronoUnit.DAYS.between(fecha, f)))
+                        // En caso de empate exacto, prioriza la observación futura,
+                        // por ser la más reciente respecto de la fecha solicitada.
+                        .thenComparing(Comparator.reverseOrder()))
+                .orElseThrow(() -> new IllegalStateException(
+                        "No existen fechas históricas compatibles para " + fecha));
+    }
+
+    /**
+     * Recorta las plantillas únicamente cuando el horizonte configurado comienza
+     * o termina a mitad de una jornada. Si la ejecución se detiene manualmente
+     * antes del horizonte, el reloj virtual publica solo los pedidos cuya llegada
+     * ya ocurrió; no se debe recortar por anticipado el resto de ese día.
+     */
+    private List<PlantillaHistorica> filtrarPlantillasPorIntervalo(
+            List<PlantillaHistorica> plantillas, LocalDate fechaSimulada) {
+        if (plantillas.isEmpty() || configuracionDemanda == null) return List.of();
+
+        LocalDateTime inicioDia = fechaSimulada.atStartOfDay();
+        LocalDateTime finDia = fechaSimulada.plusDays(1).atStartOfDay();
+        LocalDateTime inicio = configuracionDemanda.fechaHoraInicio().isAfter(inicioDia)
+                ? configuracionDemanda.fechaHoraInicio() : inicioDia;
+        LocalDateTime fin = configuracionDemanda.fechaHoraFin().isBefore(finDia)
+                ? configuracionDemanda.fechaHoraFin() : finDia;
+
+        if (!inicio.isBefore(fin)) return List.of();
+        if (inicio.equals(inicioDia) && fin.equals(finDia)) return plantillas;
+
+        LocalTime horaInicio = inicio.toLocalTime();
+        boolean terminaAlDiaSiguiente = fin.toLocalDate().isAfter(fechaSimulada);
+        LocalTime horaFin = fin.toLocalTime();
+
+        return plantillas.stream()
+                .filter(p -> !p.horaLlegada().isBefore(horaInicio))
+                .filter(p -> terminaAlDiaSiguiente || p.horaLlegada().isBefore(horaFin))
+                .toList();
+    }
+
+    private List<PlantillaHistorica> cargarPlantillasFecha(LocalDate fecha) {
+        return cargarPlantillasRango(fecha, fecha.plusDays(1)).getOrDefault(fecha, List.of());
+    }
+
+    private List<PlantillaHistorica> cargarPlantillasBloque(LocalDate fecha, int posicionEnSemana) {
+        LocalDate inicioBloque = fecha.minusDays(posicionEnSemana);
+        if (!inicioBloque.equals(inicioCacheBloquePlantillas)) {
+            cachePlantillasBloque = cargarPlantillasRango(inicioBloque, inicioBloque.plusDays(7));
+            inicioCacheBloquePlantillas = inicioBloque;
+        }
+        return cachePlantillasBloque.getOrDefault(fecha, List.of());
+    }
+
+    private Map<LocalDate, List<PlantillaHistorica>> cargarPlantillasRango(
+            LocalDate desde, LocalDate hasta) {
+        Map<LocalDate, List<PlantillaHistorica>> porFecha = new LinkedHashMap<>();
+        if (configuracionDemanda == null) return Map.of();
+
+        try (Connection cn = fuente.getConnection();
+             PreparedStatement ps = cn.prepareStatement("""
+                     SELECT cantidad_qq, prioridad, horas_limite, fecha_llegada,
+                            ubicacion_x, ubicacion_y
+                     FROM pedido_historico_escenario
+                     WHERE escenario=? AND fecha_llegada>=? AND fecha_llegada<?
+                     ORDER BY fecha_llegada, id_historico
+                     """)) {
+            ps.setString(1, configuracionDemanda.escenario().name());
+            ps.setTimestamp(2, Timestamp.valueOf(desde.atStartOfDay()));
+            ps.setTimestamp(3, Timestamp.valueOf(hasta.atStartOfDay()));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    LocalDateTime llegada = rs.getTimestamp("fecha_llegada").toLocalDateTime();
+                    PlantillaHistorica plantilla = new PlantillaHistorica(
+                            rs.getInt("cantidad_qq"),
+                            TipoPrioridad.valueOf(rs.getString("prioridad")),
+                            rs.getInt("horas_limite"),
+                            llegada.toLocalTime(),
+                            rs.getInt("ubicacion_x"),
+                            rs.getInt("ubicacion_y"));
+                    porFecha.computeIfAbsent(llegada.toLocalDate(), ignorado -> new ArrayList<>())
+                            .add(plantilla);
+                }
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("No se pudieron consultar las plantillas históricas del " + desde, e);
+        }
+
+        Map<LocalDate, List<PlantillaHistorica>> salida = new LinkedHashMap<>();
+        porFecha.forEach((fecha, pedidos) -> salida.put(fecha, List.copyOf(pedidos)));
+        return Map.copyOf(salida);
     }
 
     /** Calibración analítica inicial usando la flota ya aplicada del escenario. */
@@ -2320,17 +2402,39 @@ public class JdbcSimulacion implements RepositorioSimulacion {
             while (rs.next()) almacenes.add(new int[]{rs.getInt(1), rs.getInt(2)});
         }
         if (almacenes.isEmpty()) throw new IllegalStateException("Se requieren almacenes para estimar la capacidad");
-        double distanciaMedia = 0;
-        double cantidadMedia = 0;
-        for (PlantillaHistorica pedido : plantillasHistoricas) {
-            double distancia = Double.POSITIVE_INFINITY;
-            for (int[] almacen : almacenes) {
-                distancia = Math.min(distancia,
-                        Math.abs(pedido.x() - almacen[0]) + Math.abs(pedido.y() - almacen[1]));
+        long totalPedidos = 0L;
+        long totalUnidades = 0L;
+        double distanciaPonderada = 0.0;
+        try (var ps = cn.prepareStatement("""
+                SELECT ubicacion_x, ubicacion_y, COUNT(*) AS pedidos,
+                       COALESCE(SUM(cantidad_qq), 0) AS unidades
+                FROM pedido_historico_escenario
+                WHERE escenario=?
+                GROUP BY ubicacion_x, ubicacion_y
+                """)) {
+            ps.setString(1, configuracionDemanda.escenario().name());
+            try (var rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    int x = rs.getInt("ubicacion_x");
+                    int y = rs.getInt("ubicacion_y");
+                    long pedidos = rs.getLong("pedidos");
+                    long unidades = rs.getLong("unidades");
+                    double distancia = Double.POSITIVE_INFINITY;
+                    for (int[] almacen : almacenes) {
+                        distancia = Math.min(distancia,
+                                Math.abs(x - almacen[0]) + Math.abs(y - almacen[1]));
+                    }
+                    totalPedidos += pedidos;
+                    totalUnidades += unidades;
+                    distanciaPonderada += distancia * pedidos;
+                }
             }
-            distanciaMedia += distancia / plantillasHistoricas.size();
-            cantidadMedia += (double) pedido.cantidad() / plantillasHistoricas.size();
         }
+        if (totalPedidos == 0L) {
+            throw new IllegalStateException("El histórico no contiene pedidos para estimar la capacidad");
+        }
+        double distanciaMedia = distanciaPonderada / totalPedidos;
+        double cantidadMedia = (double) totalUnidades / totalPedidos;
         // Aproximación de viajes de ida y vuelta con una hora por atención.
         // No representa al GA, bloqueos, mantenimiento, SLA ni rutas multi-entrega.
         // Solo orienta la intensidad inicial; nunca decide cuándo hubo colapso.
@@ -2380,13 +2484,13 @@ public class JdbcSimulacion implements RepositorioSimulacion {
         vencimientosPedidos.clear();
         fracciones.clear();
         siguienteFraccion = -1L;
-        plantillasHistoricas = List.of();
-        plantillasPorDia = Map.of();
         configuracionDemanda = null;
         ultimoDiaGenerado = null;
-        medianaPedidosDiarios = 0;
         demandaHistoricaPorFecha = Map.of();
         paquetesHistoricosPorFecha = Map.of();
+        fechasHistoricasConDemanda = List.of();
+        inicioCacheBloquePlantillas = null;
+        cachePlantillasBloque = Map.of();
         modeloColapso = null;
     }
 
@@ -2421,14 +2525,11 @@ public class JdbcSimulacion implements RepositorioSimulacion {
 
     /**
      * El histórico sirve EXCLUSIVAMENTE para aprender el comportamiento.
-     * Ninguna fila histórica se convierte directamente en un pedido operativo:
-     * se muestrean tamaño, prioridad, destino y franja horaria, y se crean
-     * clientes sintéticos con instantes nuevos al avanzar el reloj virtual.
-     *
-     * P50 es la referencia diaria. Para evitar un flujo idéntico todos los días,
-     * el volumen varía aleatoriamente alrededor de P50 (semilla reproducible).
-     * Colapso remuestrea bloques semanales y aplica una presión creciente
-     * probabilística independiente de la estacionalidad histórica.
+     * Para una fecha cargada se utilizan sus propias ventas; si no existe una
+     * observación exacta, se utiliza el día disponible más cercano en el pasado
+     * o en el futuro, priorizando el mismo día de semana. Cada plantilla se usa
+     * una sola vez en operación normal, conservando el volumen de unidades y la
+     * distribución horaria y geográfica de la observación seleccionada.
      */
     private void generarDiaSimulado(LocalDate fecha) {
         long indiceDia = ChronoUnit.DAYS.between(
@@ -2437,7 +2538,10 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                 mezclarSemilla(configuracionDemanda.semilla(), fecha.toEpochDay()));
 
         int cantidadObjetivo;
+        LocalDate fechaMuestra;
+        List<PlantillaHistorica> candidatas;
         pe.edu.pucp.sisrap.simulacion.dominio.ModeloDemandaColapso.Dia diaColapso = null;
+
         if (configuracionDemanda.escenario()
                 == EscenarioSimulacion.COLAPSO_LOGISTICO) {
             if (modeloColapso == null) {
@@ -2445,60 +2549,78 @@ public class JdbcSimulacion implements RepositorioSimulacion {
             }
             diaColapso = modeloColapso.dia(Math.toIntExact(indiceDia));
             cantidadObjetivo = diaColapso.pedidos();
+            fechaMuestra = diaColapso.fechaHistorica();
             if (cantidadObjetivo >= BLOQUE_IDS_SINTETICOS) {
                 throw new IllegalStateException("La demanda supera el límite de identificadores diarios de la simulación");
             }
-            LOG.info("Colapso día {}: fecha histórica={}, pedidos={}, presión={}",
-                    indiceDia + 1, diaColapso.fechaHistorica(), cantidadObjetivo, diaColapso.factorPresion());
+            candidatas = modeloColapso.usaBloquesCompletos()
+                    ? cargarPlantillasBloque(fechaMuestra, (int) (indiceDia % 7))
+                    : cargarPlantillasFecha(fechaMuestra);
+            LOG.info("Colapso día {}: fecha histórica={}, pedidos objetivo={}, presión={}",
+                    indiceDia + 1, fechaMuestra, cantidadObjetivo, diaColapso.factorPresion());
         } else {
-            // P50 = pronóstico central de pedidos por día, no pedidos precargados.
-            // La variación acotada genera jornadas distintas sin perder la referencia P50.
-            int variacion = (int) Math.round(
-                    random.nextGaussian() * Math.sqrt(medianaPedidosDiarios));
-            int minimo = Math.max(0, (int) Math.floor(medianaPedidosDiarios * 0.75));
-            int maximo = Math.max(minimo,
-                    (int) Math.ceil(medianaPedidosDiarios * 1.25));
-            cantidadObjetivo = Math.max(minimo,
-                    Math.min(maximo, medianaPedidosDiarios + variacion));
+            // Para días observados se usa su volumen real. Para fechas sin dato
+            // exacto se toma el día histórico disponible más cercano, en pasado
+            // o futuro, priorizando el mismo día de semana.
+            fechaMuestra = seleccionarFechaHistoricaCompatible(fecha);
+            if (!fechaMuestra.equals(fecha)) {
+                long distancia = Math.abs(ChronoUnit.DAYS.between(fecha, fechaMuestra));
+                LOG.info("No hay pedidos observados para {}; se utiliza la fecha histórica más cercana {} ({} días de diferencia)",
+                        fecha, fechaMuestra, distancia);
+            }
+            candidatas = cargarPlantillasFecha(fechaMuestra);
+            cantidadObjetivo = candidatas.size();
         }
 
-        // Se respeta la distribución de los días de semana que se hayan cargado.
-        // Si no hay precedentes de ese día, se usa la muestra histórica completa.
-        List<PlantillaHistorica> candidatas = new ArrayList<>();
-        if (diaColapso != null) {
-            candidatas.addAll(plantillasPorDia.getOrDefault(diaColapso.fechaHistorica(), List.of()));
-        } else {
-            for (Map.Entry<LocalDate, List<PlantillaHistorica>> entry : plantillasPorDia.entrySet()) {
-                if (entry.getKey().getDayOfWeek() == fecha.getDayOfWeek()) {
-                    candidatas.addAll(entry.getValue());
-                }
-            }
-            if (candidatas.isEmpty()) candidatas = plantillasHistoricas;
+        // En ambos modelos se compara el mismo tramo horario del día histórico
+        // con el tramo que realmente ejecutará la simulación.
+        candidatas = filtrarPlantillasPorIntervalo(candidatas, fecha);
+
+        if (diaColapso == null) {
+            // No se aplica variación aleatoria al conteo diario: cada plantilla
+            // histórica representa un pedido y conserva su cantidad original.
+            // Así el total de unidades no queda por debajo del perfil observado
+            // por una segunda aleatorización del número de pedidos.
+            cantidadObjetivo = candidatas.size();
         }
+
+        if (candidatas.isEmpty() || cantidadObjetivo <= 0) {
+            LOG.info("Demanda del día {} basada en {}: 0 pedidos en el intervalo simulado",
+                    fecha, fechaMuestra);
+            return;
+        }
+
+        if (diaColapso != null && cantidadObjetivo >= BLOQUE_IDS_SINTETICOS) {
+            throw new IllegalStateException("La demanda supera el límite de identificadores diarios de la simulación");
+        }
+
+        long unidadesObjetivoHistorico = candidatas.stream()
+                .mapToLong(PlantillaHistorica::cantidad)
+                .sum();
+        LOG.info("Demanda día {} basada en {}: {} pedidos, {} unidades, intervalo {} a {}",
+                fecha, fechaMuestra, cantidadObjetivo, unidadesObjetivoHistorico,
+                configuracionDemanda.fechaHoraInicio().isAfter(fecha.atStartOfDay())
+                        && configuracionDemanda.fechaHoraInicio().toLocalDate().equals(fecha)
+                        ? configuracionDemanda.fechaHoraInicio().toLocalTime() : LocalTime.MIDNIGHT,
+                configuracionDemanda.fechaHoraFin().toLocalDate().equals(fecha)
+                        ? configuracionDemanda.fechaHoraFin().toLocalTime() : LocalTime.MAX);
 
         for (int i = 0; i < cantidadObjetivo; i++) {
-            // La base del colapso reproduce todos los pedidos del día elegido.
-            // El exceso se remuestrea de ese mismo día con identidades nuevas.
-            PlantillaHistorica muestra = diaColapso != null && i < candidatas.size()
-                    ? candidatas.get(i) : candidatas.get(random.nextInt(candidatas.size()));
+            // En operación diaria se utiliza cada observación una sola vez. En
+            // colapso se conserva el bloque histórico y solo se remuestrea cuando
+            // la presión exige más pedidos que los observados.
+            PlantillaHistorica muestra = diaColapso == null
+                    ? candidatas.get(i)
+                    : i < candidatas.size() ? candidatas.get(i)
+                    : candidatas.get(random.nextInt(candidatas.size()));
 
-            // Colapso conserva el horario del día remuestreado; los demás
-            // escenarios distribuyen las llegadas dentro de su franja histórica.
-            LocalTime hora = diaColapso != null ? muestra.horaLlegada() : LocalTime.of(
-                    muestra.horaLlegada().getHour(),
-                    random.nextInt(60),
-                    random.nextInt(60));
-            if (hora.equals(LocalTime.MIDNIGHT)) {
-                hora = LocalTime.of(0, 0, 1);
-            }
-            LocalDateTime llegada = fecha.atTime(hora);
+            LocalDateTime llegada = fecha.atTime(muestra.horaLlegada());
             if (llegada.isBefore(configuracionDemanda.fechaHoraInicio())
                     || !llegada.isBefore(configuracionDemanda.fechaHoraFin())) continue;
 
             long idTemporal = -Math.addExact(
                     Math.multiplyExact(indiceDia + 1L, BLOQUE_IDS_SINTETICOS),
                     i + 1L);
-            // No se copia la identidad del cliente de ninguna venta histórica.
             String clienteNuevo = "SIM-" + (indiceDia + 1L) + "-" + (i + 1L);
             PedidoSimulado nuevo = new PedidoSimulado(
                     idTemporal, clienteNuevo, muestra.cantidad(),
@@ -2517,7 +2639,6 @@ public class JdbcSimulacion implements RepositorioSimulacion {
     }
 
     private record PlantillaHistorica(
-            String cliente,
             int cantidad,
             TipoPrioridad prioridad,
             int horasLimite,
