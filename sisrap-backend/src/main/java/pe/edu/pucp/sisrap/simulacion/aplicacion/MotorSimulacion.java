@@ -54,6 +54,7 @@ import pe.edu.pucp.sisrap.simulacion.dominio.RepositorioSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.RecorridoVehiculo;
 import pe.edu.pucp.sisrap.simulacion.dominio.DiagnosticoPlanificacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.SnapshotSimulacion;
+import pe.edu.pucp.sisrap.simulacion.dominio.LoteMovimientosVehiculo;
 import pe.edu.pucp.sisrap.simulacion.dominio.VehiculoPersistido;
 import pe.edu.pucp.sisrap.simulacion.dominio.VehiculoSnapshot;
 import pe.edu.pucp.sisrap.simulacion.infraestructura.SseSimulacion;
@@ -85,8 +86,8 @@ public class MotorSimulacion {
             });
 
     private final Map<String, PlanUnidad> planes = new LinkedHashMap<>();
-    private static final int MAX_PASOS_VISUALES = 16;
-    private final Map<String, Deque<VehiculoSnapshot.PasoVisual>> pasosVisuales = new HashMap<>();
+    private final List<LoteMovimientosVehiculo.Movimiento> movimientosPendientesPublicacion =
+            new ArrayList<>(256);
     private final Map<String, Long> secuenciasVisuales = new HashMap<>();
     private final Map<String, PuntoSimulacion> posicionesPersistidas = new HashMap<>();
     private final Map<String, CargaAveriada> cargasAveriadas = new LinkedHashMap<>();
@@ -193,8 +194,8 @@ public class MotorSimulacion {
         planes.clear();
         envios.reiniciar();
         vistaEnvios = null;
-        pasosVisuales.clear();
         secuenciasVisuales.clear();
+        movimientosPendientesPublicacion.clear();
         posicionesPersistidas.clear();
         cargasAveriadas.clear();
         entregasEnCliente.clear();
@@ -357,6 +358,30 @@ public class MotorSimulacion {
         if (actualizarBloqueosActivos()) {
             publicarSnapshot(true);
         }
+    }
+
+    /**
+     * Sincroniza los cambios operativos realizados por el usuario durante una corrida.
+     *
+     * <p>Se invoca después de resolver averías o registrar/cancelar mantenimientos.
+     * Invalida los calendarios cacheados, actualiza la disponibilidad de la flota,
+     * interrumpe planes incompatibles y solicita una replanificación inmediata.
+     * No cambia el reloj simulado ni altera los parámetros del algoritmo.</p>
+     */
+    public synchronized void sincronizarEventosOperativos() {
+        if (estado != EstadoSimulacion.EJECUTANDO && estado != EstadoSimulacion.PAUSADA) {
+            return;
+        }
+        repositorio.invalidarCacheOperativo();
+        estadosVehiculosCache = repositorio.sincronizarYCargarDisponibilidad(reloj);
+        turnoUltimaSincronizacion = JornadaOperativa.inicioTurno(reloj);
+        cancelarPlanesInterrumpidos(estadosVehiculosCache);
+        actualizarCargasAveriadas(estadosVehiculosCache);
+        registrarEstadoRecorrido("CAMBIO_OPERATIVO", estadosVehiculosCache);
+        calendarioBloqueos = repositorio.cargarCalendarioBloqueos(reloj, reloj.plusHours(48));
+        actualizarBloqueosActivos();
+        programarPlanificacionInmediata();
+        publicarSnapshot(true);
     }
 
     public synchronized pe.edu.pucp.sisrap.pedido.dominio.PedidoOperativo registrarPedidoManual(
@@ -1518,12 +1543,12 @@ public class MotorSimulacion {
                     plan.camino.addAll(tramo.get().nodos());
                     plan.salidasCamino.addAll(tramo.get().salidas());
                 }
-                if(!plan.salidasCamino.isEmpty()) {
-                    LocalDateTime salida=plan.salidasCamino.peekFirst();
+                LocalDateTime inicioMovimiento = plan.salidasCamino.peekFirst();
+                if(inicioMovimiento != null) {
                     LocalDateTime disponible=instanteEvento(plan);
-                    if(salida.isAfter(disponible)) {
-                        if(salida.isAfter(reloj)) { plan.creditoHoras=0; break; }
-                        double espera=JornadaOperativa.horasEfectivas(disponible,salida);
+                    if(inicioMovimiento.isAfter(disponible)) {
+                        if(inicioMovimiento.isAfter(reloj)) { plan.creditoHoras=0; break; }
+                        double espera=JornadaOperativa.horasEfectivas(disponible,inicioMovimiento);
                         plan.creditoHoras=Math.max(0,plan.creditoHoras-espera);
                     }
                 }
@@ -1554,7 +1579,8 @@ public class MotorSimulacion {
                     plan.reoptimizarEnSiguienteNodo = false; programarPlanificacionInmediata();
                 }
                 indicadores.registrarTramo(plan.idVehiculo, plan.distanciaNodoKm);
-                registrarMovimientoRecorrido(plan);
+                LocalDateTime finMovimiento = instanteEvento(plan);
+                registrarMovimientoRecorrido(plan, inicioMovimiento, finMovimiento, horasPorNodo);
 
                 if (plan.camino.isEmpty() && mismaPosicion(plan.posicion, plan.destinoActual)) {
                     procesarLlegada(plan, finalizados);
@@ -1871,13 +1897,25 @@ public class MotorSimulacion {
                 plan.pedidoObjetivo == null ? null : plan.pedidoObjetivo.getIdPedido(), 0, false);
     }
 
-    private void registrarMovimientoRecorrido(PlanUnidad plan) {
+    private void registrarMovimientoRecorrido(PlanUnidad plan, LocalDateTime inicioMovimiento,
+                                              LocalDateTime finMovimiento, double horasPorNodo) {
         long secuencia = secuenciasVisuales.merge(plan.idVehiculo, 1L, Long::sum);
-        Deque<VehiculoSnapshot.PasoVisual> pasos = pasosVisuales.computeIfAbsent(
-                plan.idVehiculo, id -> new ArrayDeque<>());
-        pasos.addLast(new VehiculoSnapshot.PasoVisual(secuencia, plan.posicion.getX(), plan.posicion.getY()));
-        while (pasos.size() > MAX_PASOS_VISUALES) pasos.removeFirst();
-        registrarPuntoRecorrido(plan.idVehiculo, instanteEvento(plan), plan.posicion.getX(),
+        // La salida viene del calendario temporal del trayecto. Solo se usa
+        // el cálculo inverso como salvaguarda si no existe una salida asociada.
+        LocalDateTime inicio = inicioMovimiento;
+        if (inicio == null || inicio.isAfter(finMovimiento)) {
+            long duracionNanos = Math.max(1L, Math.round(horasPorNodo * NANOS_POR_HORA));
+            inicio = finMovimiento.minusNanos(duracionNanos);
+        }
+        movimientosPendientesPublicacion.add(new LoteMovimientosVehiculo.Movimiento(
+                plan.idVehiculo,
+                secuencia,
+                new PuntoSimulacion(plan.posicionAnterior.getX(), plan.posicionAnterior.getY()),
+                new PuntoSimulacion(plan.posicion.getX(), plan.posicion.getY()),
+                inicio,
+                finMovimiento));
+
+        registrarPuntoRecorrido(plan.idVehiculo, finMovimiento, plan.posicion.getX(),
                 plan.posicion.getY(), "EN_RUTA", plan.fase.name(), "MOVIMIENTO",
                 plan.stockTomado ? plan.cantidadNoEntregada() : 0,
                 plan.pedidoObjetivo == null ? null : plan.pedidoObjetivo.getIdPedido(),
@@ -2033,7 +2071,7 @@ public class MotorSimulacion {
                             porRecoger,
                             plan.idsNoEntregados().size(), xVisual, yVisual,
                             secuenciasVisuales.getOrDefault(plan.idVehiculo, 0L),
-                            List.copyOf(pasosVisuales.getOrDefault(plan.idVehiculo, new ArrayDeque<>())),
+                            List.of(),
                             plan.horaSalida, avance.horaLlegada(),
                             avance.recorridaKm(), avance.porRecorrerKm()));
         }
@@ -2054,7 +2092,7 @@ public class MotorSimulacion {
                 v.idVehiculo(), v.estado(), v.x(), v.y(), v.pedidoObjetivo(), v.caminoActual(),
                 v.capacidadPaquetes(), v.cargaActualPaquetes(), v.cargaPorRecogerPaquetes(),
                 v.entregasPendientes(), v.x(), v.y(), secuenciasVisuales.getOrDefault(id, 0L),
-                List.copyOf(pasosVisuales.getOrDefault(id, new ArrayDeque<>()))));
+                List.of()));
 
         var indicadoresActuales = indicadores.obtener(reloj,
                 new LinkedHashSet<>(planes.keySet()), resumen, true);
@@ -2077,7 +2115,12 @@ public class MotorSimulacion {
                                 : mensajeEstado + " | " + advertenciaRecorrido),
                 indicadoresActuales);
 
-        sse.publicar(snapshotActual);
+        LoteMovimientosVehiculo loteMovimientos = movimientosPendientesPublicacion.isEmpty()
+                ? null
+                : new LoteMovimientosVehiculo(idSimulacion,
+                        List.copyOf(movimientosPendientesPublicacion));
+        movimientosPendientesPublicacion.clear();
+        sse.publicar(snapshotActual, loteMovimientos);
         nanoUltimaPublicacion = ahora;
         renovarVistaEnvios(ahora);
     }

@@ -5,6 +5,27 @@ import type { Seleccion } from '../../hooks/useMapaOperacion';
 
 export type SemaforoFiltro = 'VERDE' | 'AMARILLO' | 'ROJO' | 'VACIO';
 
+interface MetricasPedidos {
+    listaPorSalir: PedidoOperativo[];
+    listaEntregados: PedidoOperativo[];
+    listaEnTransito: PedidoOperativo[];
+    qqPorSalir: number;
+    qqEntregados: number;
+    qqEnTransito: number;
+}
+
+const METRICAS_VACIAS: MetricasPedidos = {
+    listaPorSalir: [],
+    listaEntregados: [],
+    listaEnTransito: [],
+    qqPorSalir: 0,
+    qqEntregados: 0,
+    qqEnTransito: 0,
+};
+
+const TAMANO_PAGINA_DETALLE = 40;
+const claveUbicacion = (x: number, y: number) => `${x},${y}`;
+
 export function esAlmacenVisible(almacen: AlmacenOperativo, semaforos: SemaforoFiltro[]): boolean {
     const color = obtenerColorSemaforoAlmacen(almacen);
     return semaforos.includes(color === 'AMBAR' ? 'AMARILLO' : color);
@@ -35,6 +56,7 @@ export function ListaAlmacenes({
     const [horasVentana, setHorasVentana] = useState<number>(12);
     const [almacenExpandido, setAlmacenExpandido] = useState<string | null>(null);
     const [categoriaActiva, setCategoriaActiva] = useState<'POR_SALIR' | 'ENTREGADOS' | 'TRANSITO'>('POR_SALIR');
+    const [paginaDetalle, setPaginaDetalle] = useState(0);
 
     // D07: Estado local fallback si no viene desde un context/hook superior
     const [semaforoLocal, setSemaforoLocal] = useState<SemaforoFiltro[]>(['VERDE', 'AMARILLO', 'ROJO', 'VACIO']);
@@ -66,6 +88,69 @@ export function ListaAlmacenes({
             return coincideNombre && coincideTipo && coincideSemaforo;
         });
     }, [almacenes, busqueda, filtroTipo, semaforosActivos]);
+
+    // Calcula métricas en una sola pasada por los pedidos. El resultado se
+    // reutiliza en cada almacén en vez de filtrar toda la colección por tarjeta.
+    const metricasPorUbicacion = useMemo(() => {
+        const ventanaMs = horasVentana * 3_600_000;
+        const crearVacias = (): MetricasPedidos => ({
+            listaPorSalir: [],
+            listaEntregados: [],
+            listaEnTransito: [],
+            qqPorSalir: 0,
+            qqEntregados: 0,
+            qqEnTransito: 0,
+        });
+        const global = crearVacias();
+        const porUbicacion = new Map<string, MetricasPedidos>();
+
+        const agregar = (metricas: MetricasPedidos, pedido: PedidoOperativo, tipo: 'POR_SALIR' | 'ENTREGADO' | 'TRANSITO') => {
+            const cantidad = pedido.cantidadQq ?? 0;
+            if (tipo === 'POR_SALIR') {
+                metricas.listaPorSalir.push(pedido);
+                metricas.qqPorSalir += cantidad;
+            } else if (tipo === 'ENTREGADO') {
+                metricas.listaEntregados.push(pedido);
+                metricas.qqEntregados += cantidad;
+            } else {
+                metricas.listaEnTransito.push(pedido);
+                metricas.qqEnTransito += cantidad;
+            }
+        };
+
+        for (const pedido of pedidos) {
+            let tipo: 'POR_SALIR' | 'ENTREGADO' | 'TRANSITO' | null = null;
+            if (pedido.estado === 'PENDIENTE') {
+                const fecha = pedido.fechaLlegada;
+                const instante = Date.parse(fecha.includes('Z') ? fecha : `${fecha}Z`);
+                if (Number.isFinite(instante) && instante >= ahoraMs && instante <= ahoraMs + ventanaMs) {
+                    tipo = 'POR_SALIR';
+                }
+            } else if (pedido.estado === 'ENTREGADO' && pedido.fechaEntregaReal) {
+                const fecha = pedido.fechaEntregaReal;
+                const instante = Date.parse(fecha.includes('Z') ? fecha : `${fecha}Z`);
+                if (Number.isFinite(instante) && instante <= ahoraMs && instante >= ahoraMs - ventanaMs) {
+                    tipo = 'ENTREGADO';
+                }
+            } else if (pedido.estado === 'EN_RUTA') {
+                tipo = 'TRANSITO';
+            }
+            if (!tipo) continue;
+
+            agregar(global, pedido, tipo);
+            const clave = claveUbicacion(pedido.ubicacionX, pedido.ubicacionY);
+            let local = porUbicacion.get(clave);
+            if (!local) {
+                local = crearVacias();
+                porUbicacion.set(clave, local);
+            }
+            agregar(local, pedido, tipo);
+        }
+
+        // Los almacenes centrales conservan el comportamiento original:
+        // contabilizan todos los pedidos, sin filtrar por coordenada.
+        return { porUbicacion, global };
+    }, [pedidos, ahoraMs, horasVentana]);
 
     return (
         <div className="flex flex-col gap-3 p-3">
@@ -145,39 +230,27 @@ export function ListaAlmacenes({
                     const esSeleccionado = seleccion?.tipo === 'almacen' && seleccion.id === almacen.idAlmacen;
                     const estaExpandido = almacenExpandido === almacen.idAlmacen;
 
-                    const ventanaMs = horasVentana * 3_600_000;
-
-                    // Asignación de pedidos al almacén
-                    const pedidosDelAlmacen = pedidos.filter(p =>
-                        almacen.tipo === 'CENTRAL' ||
-                        (p.ubicacionX === almacen.ubicacionX && p.ubicacionY === almacen.ubicacionY)
-                    );
-
-                    // 1. REQUERIMIENTO 1: Envíos y paquetes por salir en las siguientes X horas
-                    const listaPorSalir = pedidosDelAlmacen.filter(p => {
-                        if (p.estado !== 'PENDIENTE') return false;
-                        const tLlegada = new Date(p.fechaLlegada.includes('Z') ? p.fechaLlegada : `${p.fechaLlegada}Z`).getTime();
-                        return tLlegada >= ahoraMs && tLlegada <= ahoraMs + ventanaMs;
-                    });
-                    const qqPorSalir = listaPorSalir.reduce((acc, p) => acc + (p.cantidadQq ?? 0), 0);
-
-                    // 2. REQUERIMIENTO 2: Envíos y paquetes entregados en las últimas X horas
-                    const listaEntregados = pedidosDelAlmacen.filter(p => {
-                        if (p.estado !== 'ENTREGADO' || !p.fechaEntregaReal) return false;
-                        const tEntrega = new Date(p.fechaEntregaReal.includes('Z') ? p.fechaEntregaReal : `${p.fechaEntregaReal}Z`).getTime();
-                        return tEntrega <= ahoraMs && tEntrega >= ahoraMs - ventanaMs;
-                    });
-                    const qqEntregados = listaEntregados.reduce((acc, p) => acc + (p.cantidadQq ?? 0), 0);
-
-                    // 3. Envíos y paquetes en tránsito activo
-                    const listaEnTransito = pedidosDelAlmacen.filter(p => p.estado === 'EN_RUTA');
-                    const qqEnTransito = listaEnTransito.reduce((acc, p) => acc + (p.cantidadQq ?? 0), 0);
+                    const metricas = almacen.tipo === 'CENTRAL'
+                        ? metricasPorUbicacion.global
+                        : metricasPorUbicacion.porUbicacion.get(claveUbicacion(almacen.ubicacionX, almacen.ubicacionY)) ?? METRICAS_VACIAS;
+                    const { listaPorSalir, listaEntregados, listaEnTransito, qqPorSalir, qqEntregados, qqEnTransito } = metricas;
 
                     const listaDetalle = categoriaActiva === 'POR_SALIR'
                         ? listaPorSalir
                         : categoriaActiva === 'ENTREGADOS'
                             ? listaEntregados
                             : listaEnTransito;
+                    const qqDetalle = categoriaActiva === 'POR_SALIR'
+                        ? qqPorSalir
+                        : categoriaActiva === 'ENTREGADOS'
+                            ? qqEntregados
+                            : qqEnTransito;
+                    const totalPaginasDetalle = Math.max(1, Math.ceil(listaDetalle.length / TAMANO_PAGINA_DETALLE));
+                    const paginaActualDetalle = Math.min(paginaDetalle, totalPaginasDetalle - 1);
+                    const listaDetalleVisible = listaDetalle.slice(
+                        paginaActualDetalle * TAMANO_PAGINA_DETALLE,
+                        (paginaActualDetalle + 1) * TAMANO_PAGINA_DETALLE
+                    );
 
                     return (
                         <div
@@ -211,6 +284,7 @@ export function ListaAlmacenes({
                                         e.stopPropagation();
                                         setAlmacenExpandido(estaExpandido && categoriaActiva === 'POR_SALIR' ? null : almacen.idAlmacen);
                                         setCategoriaActiva('POR_SALIR');
+                                        setPaginaDetalle(0);
                                     }}
                                     className={`p-1.5 rounded border transition-colors ${
                                         estaExpandido && categoriaActiva === 'POR_SALIR'
@@ -229,6 +303,7 @@ export function ListaAlmacenes({
                                         e.stopPropagation();
                                         setAlmacenExpandido(estaExpandido && categoriaActiva === 'ENTREGADOS' ? null : almacen.idAlmacen);
                                         setCategoriaActiva('ENTREGADOS');
+                                        setPaginaDetalle(0);
                                     }}
                                     className={`p-1.5 rounded border transition-colors ${
                                         estaExpandido && categoriaActiva === 'ENTREGADOS'
@@ -247,6 +322,7 @@ export function ListaAlmacenes({
                                         e.stopPropagation();
                                         setAlmacenExpandido(estaExpandido && categoriaActiva === 'TRANSITO' ? null : almacen.idAlmacen);
                                         setCategoriaActiva('TRANSITO');
+                                        setPaginaDetalle(0);
                                     }}
                                     className={`p-1.5 rounded border transition-colors ${
                                         estaExpandido && categoriaActiva === 'TRANSITO'
@@ -273,7 +349,7 @@ export function ListaAlmacenes({
                         {categoriaActiva === 'TRANSITO' && 'Envíos en Tránsito Activo'}
                     </span>
                                         <span className="text-[11px] text-slate-400 font-mono">
-                      {listaDetalle.length} envíos | {listaDetalle.reduce((a, b) => a + (b.cantidadQq ?? 0), 0)} qq
+                      {listaDetalle.length} envíos | {qqDetalle} qq
                     </span>
                                     </div>
 
@@ -283,7 +359,7 @@ export function ListaAlmacenes({
                                         </div>
                                     ) : (
                                         <div className="flex flex-col gap-1 max-h-36 overflow-y-auto pr-1">
-                                            {listaDetalle.map((p) => (
+                                            {listaDetalleVisible.map((p) => (
                                                 <div
                                                     key={p.idPedido}
                                                     onClick={() => alSeleccionar({ tipo: 'pedido', id: p.idPedido })}
@@ -299,6 +375,23 @@ export function ListaAlmacenes({
                                                     </div>
                                                 </div>
                                             ))}
+                                        </div>
+                                    )}
+                                    {totalPaginasDetalle > 1 && (
+                                        <div className="flex items-center justify-between text-[10px] text-slate-400">
+                                            <button
+                                                type="button"
+                                                disabled={paginaActualDetalle === 0}
+                                                onClick={() => setPaginaDetalle((p) => Math.max(0, p - 1))}
+                                                className="rounded border border-slate-700 px-2 py-1 disabled:opacity-40"
+                                            >Anterior</button>
+                                            <span>Página {paginaActualDetalle + 1} de {totalPaginasDetalle}</span>
+                                            <button
+                                                type="button"
+                                                disabled={paginaActualDetalle + 1 >= totalPaginasDetalle}
+                                                onClick={() => setPaginaDetalle((p) => Math.min(totalPaginasDetalle - 1, p + 1))}
+                                                className="rounded border border-slate-700 px-2 py-1 disabled:opacity-40"
+                                            >Siguiente</button>
                                         </div>
                                     )}
                                 </div>

@@ -135,4 +135,7 @@ public interface RepositorioSimulacion {
             LocalDateTime desde, LocalDateTime hasta) { return List.of(); }
 
     default LocalDateTime proximoEvento(LocalDateTime desde, LocalDateTime hasta) { return hasta; }
+
+    /** Invalida calendarios operativos precargados cuando cambia una incidencia o mantenimiento. */
+    default void invalidarCacheOperativo() { }
 }

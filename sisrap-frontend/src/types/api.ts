@@ -63,6 +63,22 @@ export interface VehiculoSnapshot {
   distanciaPorRecorrerKm?: number | null;
 }
 
+/** Tramo confirmado por el motor para reproducción local en Canvas. */
+export interface MovimientoVehiculo {
+  idVehiculo: string;
+  secuencia: number;
+  origen: PuntoSimulacion;
+  destino: PuntoSimulacion;
+  inicioSimulado: FechaHoraLocal;
+  finSimulado: FechaHoraLocal;
+}
+
+/** Lote acotado de tramos emitidos durante un ciclo del motor. */
+export interface LoteMovimientosVehiculo {
+  idSimulacion: number;
+  movimientos: MovimientoVehiculo[];
+}
+
 /** VentanaEnvios: filtro por tiempo, medido con el reloj simulado. */
 export type VentanaEnvios = 'TODOS' | 'ENTREGADOS' | 'POR_ENTREGAR';
 

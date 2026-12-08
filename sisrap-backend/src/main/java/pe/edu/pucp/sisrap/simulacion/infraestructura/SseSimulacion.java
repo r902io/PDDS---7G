@@ -14,13 +14,19 @@ import jakarta.annotation.PreDestroy;
 import org.springframework.http.server.ServerHttpResponse;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import pe.edu.pucp.sisrap.simulacion.dominio.LoteMovimientosVehiculo;
 import pe.edu.pucp.sisrap.simulacion.dominio.SnapshotSimulacion;
 
-/** El motor nunca espera por la red; cada cliente conserva solo el último estado. */
+/**
+ * Publica snapshots reemplazables y lotes de movimientos ordenados.
+ * El motor nunca espera por la red y cada cliente tiene una cola acotada.
+ */
 @Component
 public final class SseSimulacion {
+    private static final int MAX_LOTES_MOVIMIENTO_POR_CLIENTE = 128;
+
     private final Set<Cliente> clientes = ConcurrentHashMap.newKeySet();
-    private SnapshotSimulacion ultimo;
+    private volatile SnapshotSimulacion ultimo;
     private final ThreadPoolExecutor envios = new ThreadPoolExecutor(
             2, 2, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(64), r -> {
                 Thread hilo = new Thread(r, "sisrap-eventos");
@@ -42,19 +48,36 @@ public final class SseSimulacion {
         emitter.onCompletion(cliente::retirar);
         emitter.onTimeout(cliente::cerrar);
         emitter.onError(error -> cliente.retirar());
-        if (ultimo != null && snapshotActual != null
-                && java.util.Objects.equals(ultimo.idSimulacion(), snapshotActual.idSimulacion())
-                && ultimo.relojSimulado() != null && snapshotActual.relojSimulado() != null
-                && ultimo.relojSimulado().isAfter(snapshotActual.relojSimulado())) {
-            snapshotActual = ultimo;
+
+        SnapshotSimulacion vigente = ultimo;
+        if (vigente != null && snapshotActual != null
+                && java.util.Objects.equals(vigente.idSimulacion(), snapshotActual.idSimulacion())
+                && vigente.relojSimulado() != null && snapshotActual.relojSimulado() != null
+                && vigente.relojSimulado().isAfter(snapshotActual.relojSimulado())) {
+            snapshotActual = vigente;
         }
         if (snapshotActual != null) cliente.ofrecer(snapshotActual);
         return emitter;
     }
 
+    /** Compatibilidad para publicaciones que no contienen nuevos movimientos. */
     public synchronized void publicar(SnapshotSimulacion snapshot) {
+        publicar(snapshot, null);
+    }
+
+    /**
+     * Publica el lote antes del snapshot del mismo ciclo. El orden permite
+     * que el navegador programe los tramos y luego sincronice su reloj/estado.
+     */
+    public synchronized void publicar(SnapshotSimulacion snapshot,
+                                      LoteMovimientosVehiculo movimientos) {
         ultimo = snapshot;
-        for (Cliente cliente : clientes) cliente.ofrecer(snapshot);
+        for (Cliente cliente : clientes) {
+            if (movimientos != null && !movimientos.movimientos().isEmpty()) {
+                cliente.ofrecer(movimientos);
+            }
+            cliente.ofrecer(snapshot);
+        }
     }
 
     @PreDestroy
@@ -65,15 +88,29 @@ public final class SseSimulacion {
 
     private final class Cliente {
         private final SseEmitter emitter;
-        private final AtomicReference<SnapshotSimulacion> pendiente = new AtomicReference<>();
+        private final AtomicReference<SnapshotSimulacion> snapshotPendiente = new AtomicReference<>();
+        private final ArrayBlockingQueue<LoteMovimientosVehiculo> movimientos =
+                new ArrayBlockingQueue<>(MAX_LOTES_MOVIMIENTO_POR_CLIENTE);
+        private final AtomicBoolean resincronizar = new AtomicBoolean();
         private final AtomicBoolean enviando = new AtomicBoolean();
         private final AtomicBoolean cerrado = new AtomicBoolean();
 
         Cliente(SseEmitter emitter) { this.emitter = emitter; }
 
         void ofrecer(SnapshotSimulacion snapshot) {
-            if (cerrado.get()) return;
-            pendiente.set(snapshot);
+            if (cerrado.get() || snapshot == null) return;
+            snapshotPendiente.set(snapshot);
+            programar();
+        }
+
+        void ofrecer(LoteMovimientosVehiculo lote) {
+            if (cerrado.get() || lote == null || lote.movimientos().isEmpty()) return;
+            if (!movimientos.offer(lote)) {
+                // No se conserva una cola ilimitada ni se pierde silenciosamente
+                // la continuidad: se resincroniza con el snapshot más reciente.
+                movimientos.clear();
+                resincronizar.set(true);
+            }
             programar();
         }
 
@@ -89,26 +126,47 @@ public final class SseSimulacion {
 
         void enviar() {
             try {
-                SnapshotSimulacion snapshot = pendiente.getAndSet(null);
-                if (!cerrado.get() && snapshot != null)
-                    emitter.send(SseEmitter.event().name("snapshot").data(snapshot));
+                if (cerrado.get()) return;
+
+                if (resincronizar.getAndSet(false)) {
+                    SnapshotSimulacion vigente = ultimo;
+                    if (vigente != null && !cerrado.get()) {
+                        snapshotPendiente.set(null);
+                        emitter.send(SseEmitter.event().name("resync").data(vigente));
+                    }
+                } else {
+                    LoteMovimientosVehiculo lote = movimientos.poll();
+                    if (lote != null) {
+                        emitter.send(SseEmitter.event().name("movimientos").data(lote));
+                    } else {
+                        SnapshotSimulacion snapshot = snapshotPendiente.getAndSet(null);
+                        if (snapshot != null) {
+                            emitter.send(SseEmitter.event().name("snapshot").data(snapshot));
+                        }
+                    }
+                }
             } catch (IOException | RuntimeException e) {
                 cerrar();
             } finally {
                 enviando.set(false);
-                if (!cerrado.get() && pendiente.get() != null) programar();
+                if (!cerrado.get() && (resincronizar.get() || !movimientos.isEmpty()
+                        || snapshotPendiente.get() != null)) {
+                    programar();
+                }
             }
         }
 
         void retirar() {
             cerrado.set(true);
-            pendiente.set(null);
+            snapshotPendiente.set(null);
+            movimientos.clear();
             clientes.remove(this);
         }
 
         void cerrar() {
             if (cerrado.getAndSet(true)) return;
-            pendiente.set(null);
+            snapshotPendiente.set(null);
+            movimientos.clear();
             clientes.remove(this);
             try { emitter.complete(); } catch (RuntimeException ignored) { }
         }

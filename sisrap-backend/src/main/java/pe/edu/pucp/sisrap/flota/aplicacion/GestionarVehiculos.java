@@ -132,7 +132,9 @@ public final class GestionarVehiculos {
             throw new ConflictoVehiculoException(
                     "El vehículo continúa averiado hasta " + averia.horaRetornoEstimada());
         }
-        return repositorio.resolverAveria(idVehiculo, idIncidencia);
+        AveriaVehiculo resuelta = repositorio.resolverAveria(idVehiculo, idIncidencia);
+        motor.sincronizarEventosOperativos();
+        return resuelta;
     }
 
     public void actualizarDesdeSimulacion(
@@ -251,13 +253,15 @@ public final class GestionarVehiculos {
                 );
         }
 
-        return repositorio
+        MantenimientoVehiculo mantenimiento = repositorio
                 .registrarMantenimiento(
                         idVehiculo,
                         tipo,
                         fechaInicio,
                         fechaFin
                 );
+        motor.sincronizarEventosOperativos();
+        return mantenimiento;
         }
 
 
@@ -283,5 +287,6 @@ public final class GestionarVehiculos {
                 idVehiculo,
                 idMantenimiento
         );
+        motor.sincronizarEventosOperativos();
         }
 }

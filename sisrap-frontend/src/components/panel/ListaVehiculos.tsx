@@ -49,6 +49,7 @@ interface Busqueda {
 
 const ORDEN_INICIAL: Orden = { campo: 'horaLlegadaEstimada', sentido: 'asc' };
 const BUSQUEDA_INICIAL: Busqueda = { criterio: 'MINUTOS', referencia: 'DESTINO', min: '', max: '' };
+const TAMANO_PAGINA_VEHICULOS = 40;
 
 const COLUMNAS: Array<{ campo: CampoOrdenUnidad; etiqueta: string; ayuda: string }> = [
   { campo: 'ocupacion', etiqueta: 'Ocup.', ayuda: 'Porcentaje de ocupación (carga sobre capacidad)' },
@@ -83,10 +84,18 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
   const [filtros, setFiltros] = usePreferencia<FiltrosListaUT>('sisrap.lista-unidades.filtros', FILTROS_LISTA_UT_INICIAL, filtrosValidos);
   const [busqueda, setBusqueda] = useState<Busqueda>(BUSQUEDA_INICIAL);
   const [mostrarFiltros, setMostrarFiltros] = useState(false);
+  const [pagina, setPagina] = useState(0);
 
   const filas = useMemo(
     () => ordenarUnidades(filtrarPorRangos(vehiculos, filtros, rangos), orden.campo, orden.sentido),
     [vehiculos, filtros, orden.campo, orden.sentido, rangos]
+  );
+
+  const totalPaginas = Math.max(1, Math.ceil(filas.length / TAMANO_PAGINA_VEHICULOS));
+  const paginaActual = Math.min(pagina, totalPaginas - 1);
+  const filasPagina = useMemo(
+    () => filas.slice(paginaActual * TAMANO_PAGINA_VEHICULOS, (paginaActual + 1) * TAMANO_PAGINA_VEHICULOS),
+    [filas, paginaActual]
   );
 
   const min = busqueda.min.trim() === '' ? null : Number(busqueda.min);
@@ -108,10 +117,12 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
 
   const alOrdenar = (campo: CampoOrdenUnidad) => {
     const invertir = orden.campo === campo && orden.sentido === 'asc';
+    setPagina(0);
     setOrden({ campo, sentido: invertir ? 'desc' : 'asc' });
   };
 
   const alternarTipo = (tipo: TipoVehiculo) => {
+    setPagina(0);
     if (idSeleccionado) alSeleccionar(idSeleccionado);
     setFiltros({
       ...filtros,
@@ -119,6 +130,7 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
     });
   };
   const alternarSemaforo = (s: SemaforoFiltro) => {
+    setPagina(0);
     if (idSeleccionado) alSeleccionar(idSeleccionado);
     setFiltros({
       ...filtros,
@@ -126,6 +138,7 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
     });
   };
   const alternarRango = (id: RangoDistanciaId) => {
+    setPagina(0);
     if (idSeleccionado) alSeleccionar(idSeleccionado);
     setFiltros({
       ...filtros,
@@ -183,7 +196,7 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
           {busquedaActiva && (
             <button
               type="button"
-              onClick={() => setBusqueda({ ...busqueda, min: '', max: '' })}
+              onClick={() => { setPagina(0); setBusqueda({ ...busqueda, min: '', max: '' }); }}
               className="shrink-0 border border-borde rounded px-2 py-1 text-texto2 hover:text-texto"
               title="Limpiar la búsqueda"
             >
@@ -331,7 +344,7 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
                 </td>
               </tr>
             ) : (
-              filas.map((v) => {
+              filasPagina.map((v) => {
                 const resaltada = coincide.has(v.idVehiculo);
                 const seleccionada = idSeleccionado === v.idVehiculo;
                 return (
@@ -368,6 +381,14 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
             )}
           </tbody>
         </table>
+      </div>
+      <div className="flex items-center justify-between gap-2 px-1 text-[10px] text-texto2">
+        <span>Mostrando {filas.length === 0 ? 0 : paginaActual * TAMANO_PAGINA_VEHICULOS + 1}–{Math.min((paginaActual + 1) * TAMANO_PAGINA_VEHICULOS, filas.length)} de {filas.length} UT</span>
+        <div className="flex items-center gap-1">
+          <button type="button" disabled={paginaActual === 0} onClick={() => setPagina((p) => Math.max(0, p - 1))} className="rounded border border-borde px-2 py-1 disabled:opacity-40">Anterior</button>
+          <span className="font-mono">{paginaActual + 1}/{totalPaginas}</span>
+          <button type="button" disabled={paginaActual + 1 >= totalPaginas} onClick={() => setPagina((p) => Math.min(totalPaginas - 1, p + 1))} className="rounded border border-borde px-2 py-1 disabled:opacity-40">Siguiente</button>
+        </div>
       </div>
       <p className="mt-1.5 text-[10px] text-texto2 leading-snug">
         La búsqueda resalta coincidencias sin quitar filas; los filtros sí reducen la lista y se mantienen al cerrar el panel.

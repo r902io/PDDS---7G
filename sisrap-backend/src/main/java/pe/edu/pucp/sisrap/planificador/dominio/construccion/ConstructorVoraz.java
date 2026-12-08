@@ -7,9 +7,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.time.LocalDateTime;
 
 import pe.edu.pucp.sisrap.almacen.dominio.Almacen;
 import pe.edu.pucp.sisrap.pedido.dominio.Pedido;
+import pe.edu.pucp.sisrap.flota.dominio.Vehiculo;
+import pe.edu.pucp.sisrap.parametros.dominio.ReglasPlanificacion;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.ContextoPlanificacion;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.Ruta;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.Solucion;
@@ -98,23 +101,43 @@ public final class ConstructorVoraz {
 
     /** Cota optimista usada solo para ordenar y alertar; nunca autoriza un despacho. */
     public static double holguraOptimista(Pedido pedido, ContextoPlanificacion contexto) {
-        double mejor = Double.POSITIVE_INFINITY;
-        for (var v : contexto.getVehiculos()) {
-            if (!v.isDisponible() || v.getCapacidadPaquetes() < pedido.getCantidadQq()) continue;
-            for (var a : contexto.getAlmacenes()) {
-                if (!a.tieneStockDisponible() || (a.getCapacidadMaxima() != null
-                        && a.getStockActual() < pedido.getCantidadQq())) continue;
-                double distancia = v.getPosicionActual().distanciaManhattan(a.getUbicacion())
-                        + a.getUbicacion().distanciaManhattan(pedido.getUbicacion());
-                var llegada = pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa.avanzar(
-                        contexto.instante(), distancia * contexto.reglas().distanciaNodoKm()/v.getVelocidadKmh());
-                mejor = Math.min(mejor, java.time.Duration.between(contexto.instante(),llegada)
-                        .toNanos()/3_600_000_000_000.0);
-            }
+        double mejorMargen = Double.NEGATIVE_INFINITY;
+        for (var vehiculo : contexto.getVehiculos()) {
+            mejorMargen = Math.max(mejorMargen, holguraOptimista(
+                    pedido, vehiculo, contexto.getAlmacenes(), contexto.instante(), contexto.reglas()));
         }
-        double restante=java.time.Duration.between(contexto.instante(),pedido.getFechaLimite())
-                .toNanos()/3_600_000_000_000.0;
-        return Double.isFinite(mejor) ? restante-mejor : Double.NEGATIVE_INFINITY;
+        return mejorMargen;
+    }
+
+    /**
+     * Variante ligera para evaluar la disponibilidad futura de un único vehículo,
+     * sin construir un ContextoPlanificacion completo por cada vehículo y pedido.
+     */
+    public static double holguraOptimista(Pedido pedido, Vehiculo vehiculo,
+                                           List<Almacen> almacenes,
+                                           LocalDateTime instante,
+                                           ReglasPlanificacion reglas) {
+        if (pedido == null || vehiculo == null || almacenes == null
+                || instante == null || reglas == null
+                || !vehiculo.isDisponible()
+                || vehiculo.getCapacidadPaquetes() < pedido.getCantidadQq()) {
+            return Double.NEGATIVE_INFINITY;
+        }
+
+        double mejor = Double.POSITIVE_INFINITY;
+        for (Almacen almacen : almacenes) {
+            if (!almacen.tieneStockDisponible() || (almacen.getCapacidadMaxima() != null
+                    && almacen.getStockActual() < pedido.getCantidadQq())) continue;
+            double distancia = vehiculo.getPosicionActual().distanciaManhattan(almacen.getUbicacion())
+                    + almacen.getUbicacion().distanciaManhattan(pedido.getUbicacion());
+            LocalDateTime llegada = pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa.avanzar(
+                    instante, distancia * reglas.distanciaNodoKm() / vehiculo.getVelocidadKmh());
+            mejor = Math.min(mejor, java.time.Duration.between(instante, llegada)
+                    .toNanos() / 3_600_000_000_000.0);
+        }
+        double restante = java.time.Duration.between(instante, pedido.getFechaLimite())
+                .toNanos() / 3_600_000_000_000.0;
+        return Double.isFinite(mejor) ? restante - mejor : Double.NEGATIVE_INFINITY;
     }
 
     public static double holgura(Pedido pedido, ContextoPlanificacion contexto) {

@@ -1,4 +1,4 @@
-import type { IniciarSimulacionRequest, PaginaEnvios, ResultadoPersistido, SnapshotSimulacion, ResumenRecorridoVehiculo, DetalleRecorridoVehiculo, VentanaEnvios } from '../types/api';
+import type { IniciarSimulacionRequest, LoteMovimientosVehiculo, PaginaEnvios, ResultadoPersistido, SnapshotSimulacion, ResumenRecorridoVehiculo, DetalleRecorridoVehiculo, VentanaEnvios } from '../types/api';
 import { apiFetch } from './apiClient';
 
 /**
@@ -59,6 +59,8 @@ export type EstadoConexion = 'CONECTANDO' | 'ABIERTA' | 'RECONECTANDO';
 
 export interface ManejadoresEventos {
   alRecibir: (snapshot: SnapshotSimulacion) => void;
+  alRecibirMovimientos: (lote: LoteMovimientosVehiculo) => void;
+  alResincronizar: (snapshot: SnapshotSimulacion) => void;
   alCambiarConexion: (estado: EstadoConexion) => void;
   /** Hay una corrida activa: el backend publica un snapshot cada ~0,5 s. */
   esperaActividad: () => boolean;
@@ -115,6 +117,28 @@ export function suscribirEventos(manejadores: ManejadoresEventos): () => void {
         manejadores.alRecibir(JSON.parse((ev as MessageEvent<string>).data) as SnapshotSimulacion);
       } catch {
         // Un mensaje ilegible no reemplaza el último estado válido.
+      }
+    });
+
+    fuente.addEventListener('movimientos', (ev) => {
+      ultimoEvento = Date.now();
+      try {
+        manejadores.alRecibirMovimientos(
+          JSON.parse((ev as MessageEvent<string>).data) as LoteMovimientosVehiculo
+        );
+      } catch {
+        // Un lote ilegible se descarta; el siguiente snapshot permite resincronizar.
+      }
+    });
+
+    fuente.addEventListener('resync', (ev) => {
+      ultimoEvento = Date.now();
+      try {
+        manejadores.alResincronizar(
+          JSON.parse((ev as MessageEvent<string>).data) as SnapshotSimulacion
+        );
+      } catch {
+        // Se conserva el último estado correcto y el vigilante reintentará.
       }
     });
 

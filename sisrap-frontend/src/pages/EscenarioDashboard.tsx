@@ -208,7 +208,10 @@ function OperacionConSemaforo() {
     );
   }
 
-  const dimensiones = mapa.datos ? { anchoKm: mapa.datos.anchoKm, altoKm: mapa.datos.altoKm } : CIUDAD_ENUNCIADO;
+  const dimensiones = useMemo(
+    () => mapa.datos ? { anchoKm: mapa.datos.anchoKm, altoKm: mapa.datos.altoKm } : CIUDAD_ENUNCIADO,
+    [mapa.datos?.anchoKm, mapa.datos?.altoKm]
+  );
 
   return (
     <div className="flex-1 flex min-h-0 relative">

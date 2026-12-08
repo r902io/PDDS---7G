@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { FiltroFlujoVisual } from '../../estado/SimulacionContext';
 import type { AlmacenOperativo, BloqueoRespuesta, PedidoOperativo, VehiculoSnapshot } from '../../types/api';
 import { useMapCanvas, ZOOM_MAXIMO, type Dimensiones, type Objetivo, type Seleccion } from '../../hooks/useMapaOperacion';
@@ -38,11 +38,11 @@ let preferenciaLeyendaAbierta = true;
 
 const SIN_RUTAS: RutaDestacada[] = [];
 
-export function MapaCiudad(props: Props) {
+export const MapaCiudad = memo(function MapaCiudad(props: Props) {
     return <FiltroFlujoVisual visible={props.vehiculoVisible}>
         <MapaCiudadCanvas {...props} />
     </FiltroFlujoVisual>;
-}
+});
 
 function MapaCiudadCanvas(props: Props) {
     const { canvasRef, rutasCanvasRef, vehiculosCanvasRef, almacenesCanvasRef, hover, cursorKm, zoom, encuadrar, acercar, alejar, manejadores } = useMapCanvas({ ...props, rutasDestacadas: props.rutasDestacadas ?? SIN_RUTAS });

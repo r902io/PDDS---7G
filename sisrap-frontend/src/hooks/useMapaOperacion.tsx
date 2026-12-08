@@ -77,6 +77,7 @@ interface RutaPersistida {
 }
 
 const DURACION_CAMBIO_RUTA_MS = 320;
+const INTERVALO_DIBUJO_MS = 1_000 / 30;
 
 export function useMapCanvas(op: Opciones) {
   const rangos = useRangosSemaforo();
@@ -90,6 +91,7 @@ export function useMapCanvas(op: Opciones) {
   const redibujarRutas = useRef<(() => void) | null>(null);
   const relojVisualRef = useRef<HTMLSpanElement | null>(null);
   const ultimaMuestra = useRef<unknown>(null);
+  const ultimaResincronizacion = useRef(0);
   const animacionHabilitada = useRef(false);
   const gruposAnimados = useRef<Grupo[]>([]);
   const [tamano, setTamano] = useState({ w: 0, h: 0 });
@@ -164,7 +166,7 @@ export function useMapCanvas(op: Opciones) {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const dpr = Math.min(1.5, window.devicePixelRatio || 1);
     const ancho = Math.round(tamano.w * dpr);
     const alto = Math.round(tamano.h * dpr);
     if (canvas.width !== ancho) canvas.width = ancho;
@@ -239,7 +241,10 @@ export function useMapCanvas(op: Opciones) {
       const animar = (s ? s.estado === 'EJECUTANDO' : op.animar)
           && !document.hidden && !reducir;
       const muestra = s ?? op.vehiculos;
-      if (ultimaMuestra.current === muestra && animar && animacionHabilitada.current) return;
+      const versionResincronizacion = flujo?.resincronizacion ?? 0;
+      const forzarResincronizacion = versionResincronizacion !== ultimaResincronizacion.current;
+      if (ultimaMuestra.current === muestra && animar && animacionHabilitada.current
+          && !forzarResincronizacion) return;
       const corrida = s?.idSimulacion ?? op.corridaId;
       if (corridaVisual.current !== corrida) {
         polilineas.current.clear();
@@ -251,7 +256,8 @@ export function useMapCanvas(op: Opciones) {
       animacionHabilitada.current = animar;
       ultimaMuestra.current = muestra;
       animador.current.actualizar(s?.vehiculos ?? op.vehiculos, s?.idSimulacion ?? op.corridaId,
-          performance.now(), animar, s?.relojSimulado);
+          performance.now(), animar, s?.relojSimulado, forzarResincronizacion);
+      ultimaResincronizacion.current = versionResincronizacion;
       redibujarRutas.current?.();
       despertar.current?.();
     };
@@ -259,6 +265,19 @@ export function useMapCanvas(op: Opciones) {
     flujo?.oyentes.add(recibir);
     return () => { flujo?.oyentes.delete(recibir); };
   }, [flujo, op.vehiculos, op.corridaId, op.animar]);
+
+  // Los tramos llegan como eventos independientes del snapshot. El animador
+  // los reproduce localmente usando el reloj simulado como línea de tiempo.
+  useEffect(() => {
+    if (!flujo) return;
+    const recibirMovimientos = (lote: import('../types/api').LoteMovimientosVehiculo) => {
+      if (lote.idSimulacion !== corridaVisual.current) return;
+      animador.current.agregarMovimientos(lote.movimientos, performance.now());
+      despertar.current?.();
+    };
+    flujo.oyentesMovimiento.add(recibirMovimientos);
+    return () => { flujo.oyentesMovimiento.delete(recibirMovimientos); };
+  }, [flujo]);
 
   // Capa intermedia: rutas y bloqueos. Solo se redibuja cuando
   // cambia una muestra, la vista o los elementos que forman esta capa.
@@ -268,7 +287,7 @@ export function useMapCanvas(op: Opciones) {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const dpr = Math.min(1.5, window.devicePixelRatio || 1);
     const ancho = Math.round(tamano.w * dpr);
     const alto = Math.round(tamano.h * dpr);
     if (canvas.width !== ancho) canvas.width = ancho;
@@ -479,7 +498,7 @@ export function useMapCanvas(op: Opciones) {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const dpr = Math.min(1.5, window.devicePixelRatio || 1);
     const ancho = Math.round(tamano.w * dpr);
     const alto = Math.round(tamano.h * dpr);
     if (canvas.width !== ancho) canvas.width = ancho;
@@ -520,7 +539,7 @@ export function useMapCanvas(op: Opciones) {
     if (!canvas || tamano.w === 0 || tamano.h === 0) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const dpr = Math.min(1.5, window.devicePixelRatio || 1);
     const ancho = Math.round(tamano.w * dpr);
     const alto = Math.round(tamano.h * dpr);
     if (canvas.width !== ancho) canvas.width = ancho;
@@ -531,9 +550,16 @@ export function useMapCanvas(op: Opciones) {
 
     let frame = 0;
     let ultimoDibujoRutas = -Infinity;
+    let ultimoDibujo = -Infinity;
 
     const dibujar = (ahora: number) => {
       frame = 0;
+      if (ahora - ultimoDibujo < INTERVALO_DIBUJO_MS) {
+        if (animacionHabilitada.current && animador.current.enMovimiento(ahora)
+            && !document.hidden) frame = requestAnimationFrame(dibujar);
+        return;
+      }
+      ultimoDibujo = ahora;
       const reloj = animador.current.reloj(ahora);
       if (relojVisualRef.current && reloj) {
         const texto = 'Hora del mapa: ' + reloj.slice(11, 19);
@@ -655,6 +681,7 @@ export function useMapCanvas(op: Opciones) {
       cancelAnimationFrame(frame);
       frame = 0;
       if (!document.hidden) {
+        ultimoDibujo = -Infinity;
         const s = flujo?.actual;
         animador.current.actualizar(s?.vehiculos ?? op.vehiculos, s?.idSimulacion ?? op.corridaId,
             performance.now(), false, s?.relojSimulado);

@@ -13,6 +13,7 @@ import java.time.LocalTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -88,8 +89,10 @@ public class JdbcSimulacion implements RepositorioSimulacion {
     private final Map<Long, PedidoSimulado> pedidosSimulados = new LinkedHashMap<>();
     /** Índice temporal: evita recorrer todos los pedidos en cada avance del reloj. */
     private final NavigableMap<LocalDateTime, Set<Long>> pedidosPorLlegada = new TreeMap<>();
-    /** Índice temporal de vencimientos; las fechas vencidas se descartan con higher(). */
-    private final NavigableSet<LocalDateTime> vencimientosPedidos = new TreeSet<>();
+    /** Índice temporal de vencimientos y pedidos asociados. */
+    private final NavigableMap<LocalDateTime, Set<Long>> pedidosPorVencimiento = new TreeMap<>();
+    private LocalDateTime ultimoVencimientoMarcado;
+    private LocalDateTime ultimoVencimientoRevisado;
     private final Map<Long, FraccionPedido> fracciones = new LinkedHashMap<>();
     private long siguienteFraccion = -1L;
     private ConfiguracionSimulacion configuracionDemanda;
@@ -111,6 +114,18 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                                 LocalDateTime reloj, ResumenPedidosSimulacion valor) {}
     private ResumenCache resumenCache;
 
+    private record MantenimientoCache(String idVehiculo, LocalDateTime inicio, LocalDateTime fin) {}
+    private record CacheEventosOperativos(
+            List<AveriaVehiculo> averias,
+            List<MantenimientoCache> mantenimientos,
+            List<Bloqueo> bloqueos,
+            Map<Bloqueo, Set<String>> nodosPorBloqueo,
+            NavigableSet<LocalDateTime> instantes) {}
+
+    /** Datos inmutables de la corrida: se consultan una vez y se invalidan ante cambios operativos. */
+    private CacheEventosOperativos cacheEventosOperativos;
+    private Map<String, LocalTime> horariosRecarga;
+
     public JdbcSimulacion(DataSource fuente,
             pe.edu.pucp.sisrap.configuracionoperativa.infraestructura.JdbcConfiguracionEscenario escenarios) {
         this.fuente = fuente;
@@ -118,8 +133,159 @@ public class JdbcSimulacion implements RepositorioSimulacion {
     }
 
     @Override
+    public synchronized void invalidarCacheOperativo() {
+        cacheEventosOperativos = null;
+    }
+
+    private CacheEventosOperativos cacheEventos() {
+        if (cacheEventosOperativos != null) return cacheEventosOperativos;
+        if (configuracionIncidencias == null) {
+            cacheEventosOperativos = new CacheEventosOperativos(
+                    List.of(), List.of(), List.of(), Map.of(),
+                    Collections.unmodifiableNavigableSet(new TreeSet<>()));
+            return cacheEventosOperativos;
+        }
+
+        LocalDateTime inicio = configuracionIncidencias.fechaHoraInicio();
+        LocalDateTime fin = configuracionIncidencias.fechaHoraFin();
+
+        List<AveriaVehiculo> averias = new ArrayList<>();
+        Map<String, MantenimientoCache> mantenimientos = new LinkedHashMap<>();
+        Map<String, Bloqueo> bloqueos = new LinkedHashMap<>();
+        NavigableSet<LocalDateTime> instantes = new TreeSet<>();
+
+        try (Connection cn = fuente.getConnection()) {
+            try (PreparedStatement ps = cn.prepareStatement("""
+                    SELECT i.id_incidencia, i.fecha_ocurrencia,
+                           a.id_vehiculo, a.tipo_averia, a.ubicacion_x,
+                           a.ubicacion_y, a.hora_retorno_estimada
+                    FROM incidencia i
+                    JOIN averia a ON a.id_incidencia = i.id_incidencia
+                    WHERE i.activa = TRUE
+                      AND i.fecha_ocurrencia <= ?
+                      AND (a.hora_retorno_estimada IS NULL OR a.hora_retorno_estimada > ?)
+                    ORDER BY i.fecha_ocurrencia DESC, i.id_incidencia DESC
+                    """)) {
+                ps.setTimestamp(1, Timestamp.valueOf(fin));
+                ps.setTimestamp(2, Timestamp.valueOf(inicio));
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        Timestamp retorno = rs.getTimestamp("hora_retorno_estimada");
+                        AveriaVehiculo averia = new AveriaVehiculo(
+                                rs.getLong("id_incidencia"), rs.getString("id_vehiculo"),
+                                TipoAveria.valueOf(rs.getString("tipo_averia")),
+                                rs.getInt("ubicacion_x"), rs.getInt("ubicacion_y"),
+                                rs.getTimestamp("fecha_ocurrencia").toLocalDateTime(),
+                                retorno == null ? null : retorno.toLocalDateTime(), true);
+                        averias.add(averia);
+                        instantes.add(averia.fechaOcurrencia());
+                        if (averia.horaRetornoEstimada() != null) instantes.add(averia.horaRetornoEstimada());
+                        if (averia.tipoAveria() != TipoAveria.TIPO1_MENOR) {
+                            instantes.add(averia.fechaOcurrencia().plusHours(4));
+                        }
+                    }
+                }
+            }
+
+            try (PreparedStatement ps = cn.prepareStatement("""
+                    SELECT id_vehiculo, fecha_inicio, fecha_fin
+                    FROM mantenimiento_vehiculo
+                    WHERE activo = TRUE AND fecha_inicio < ? AND fecha_fin > ?
+                    ORDER BY fecha_inicio
+                    """)) {
+                ps.setTimestamp(1, Timestamp.valueOf(fin));
+                ps.setTimestamp(2, Timestamp.valueOf(inicio));
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        MantenimientoCache m = new MantenimientoCache(
+                                rs.getString(1), rs.getTimestamp(2).toLocalDateTime(),
+                                rs.getTimestamp(3).toLocalDateTime());
+                        mantenimientos.put(claveMantenimiento(m), m);
+                        instantes.add(m.inicio());
+                        instantes.add(m.fin());
+                    }
+                }
+            }
+
+            try (PreparedStatement ps = cn.prepareStatement("""
+                    SELECT b.id_incidencia, b.fecha_inicio, b.fecha_fin, bn.x, bn.y
+                    FROM bloqueo b
+                    JOIN incidencia i ON i.id_incidencia = b.id_incidencia
+                    JOIN bloqueo_nodo bn ON bn.id_incidencia = b.id_incidencia
+                    WHERE i.activa = TRUE AND b.fecha_inicio <= ? AND b.fecha_fin > ?
+                    ORDER BY b.id_incidencia, bn.orden
+                    """)) {
+                ps.setTimestamp(1, Timestamp.valueOf(fin));
+                ps.setTimestamp(2, Timestamp.valueOf(inicio));
+                Map<Long, List<Nodo>> nodos = new LinkedHashMap<>();
+                Map<Long, LocalDateTime> inicios = new HashMap<>(), fines = new HashMap<>();
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        long id = rs.getLong(1);
+                        inicios.put(id, rs.getTimestamp(2).toLocalDateTime());
+                        fines.put(id, rs.getTimestamp(3).toLocalDateTime());
+                        nodos.computeIfAbsent(id, k -> new ArrayList<>())
+                                .add(new Nodo(rs.getInt(4), rs.getInt(5)));
+                    }
+                }
+                nodos.forEach((id, vertices) -> {
+                    Bloqueo b = new Bloqueo(inicios.get(id), fines.get(id), vertices);
+                    bloqueos.put(claveBloqueo(b), b);
+                });
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("No se pudo precargar el calendario operativo", e);
+        }
+
+        // Los calendarios sintéticos son deterministas por semilla; se generan una sola vez por corrida.
+        if (programadorIncidencias != null) {
+            LocalDate desdeDia = inicio.toLocalDate().minusDays(
+                    programadorIncidencias.diasAntelacionBloqueos());
+            LocalDate hastaDia = fin.toLocalDate();
+            for (LocalDate dia = desdeDia; !dia.isAfter(hastaDia); dia = dia.plusDays(1)) {
+                var programacion = programadorIncidencias.generarDia(
+                        configuracionIncidencias.fechaInicio(), dia,
+                        configuracionIncidencias.semilla(), anchoIncidencias,
+                        altoIncidencias, idsIncidencias);
+                for (Bloqueo b : programacion.bloqueos()) {
+                    if (b.fin().isAfter(inicio) && !b.inicio().isAfter(fin)) {
+                        bloqueos.put(claveBloqueo(b), b);
+                        instantes.add(b.inicio());
+                        instantes.add(b.fin());
+                    }
+                }
+                for (var m : programacion.mantenimientos()) {
+                    if (m.fin().isAfter(inicio) && m.inicio().isBefore(fin)) {
+                        MantenimientoCache cache = new MantenimientoCache(
+                                m.idVehiculo(), m.inicio(), m.fin());
+                        mantenimientos.put(claveMantenimiento(cache), cache);
+                        instantes.add(m.inicio());
+                        instantes.add(m.fin());
+                    }
+                }
+            }
+        }
+
+        List<Bloqueo> bloqueosOrdenados = bloqueos.values().stream()
+                .sorted(Comparator.comparing(Bloqueo::inicio).thenComparing(Bloqueo::fin)).toList();
+        Map<Bloqueo, Set<String>> nodosPorBloqueo = new HashMap<>();
+        for (Bloqueo bloqueo : bloqueosOrdenados) {
+            nodosPorBloqueo.put(bloqueo, Set.copyOf(
+                    pe.edu.pucp.sisrap.planificador.dominio.modelo.BloqueosReticula
+                            .cerrarTramos(bloqueo.vertices())));
+        }
+        cacheEventosOperativos = new CacheEventosOperativos(
+                List.copyOf(averias), List.copyOf(mantenimientos.values()), bloqueosOrdenados,
+                Map.copyOf(nodosPorBloqueo),
+                Collections.unmodifiableNavigableSet(new TreeSet<>(instantes)));
+        return cacheEventosOperativos;
+    }
+
+    @Override
     public synchronized void prepararEjecucion(ConfiguracionSimulacion configuracion) {
         resumenCache = null;
+        invalidarCacheOperativo();
+        horariosRecarga = null;
         if (configuracion == null) {
             throw new IllegalArgumentException("La configuración de simulación es obligatoria");
         }
@@ -268,6 +434,7 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                 cn.commit();
                 bloqueosProgramados.removeAll(bloqueosDebidos);
                 mantenimientosProgramados.removeAll(atendidos);
+                if (cambios) invalidarCacheOperativo();
                 return cambios;
             } catch (RuntimeException | SQLException ex) {
                 cn.rollback();
@@ -284,27 +451,10 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                                                                LocalDateTime desde,
                                                                LocalDateTime hasta) {
         if (idVehiculo == null || desde == null || hasta == null || hasta.isBefore(desde)) return false;
-        try(Connection cn=fuente.getConnection(); PreparedStatement ps=cn.prepareStatement("""
-                SELECT 1 FROM mantenimiento_vehiculo WHERE id_vehiculo=? AND activo=TRUE
-                AND fecha_inicio<? AND fecha_fin>? LIMIT 1
-                """)) {
-            ps.setString(1,idVehiculo);ps.setTimestamp(2,Timestamp.valueOf(hasta));
-            ps.setTimestamp(3,Timestamp.valueOf(desde));
-            try(ResultSet rs=ps.executeQuery()){if(rs.next())return true;}
-        }catch(SQLException e){throw new IllegalStateException("No se pudo verificar mantenimiento previsto",e);}
-        if(programadorIncidencias==null) return false;
-        for (LocalDate dia = desde.toLocalDate().minusDays(1);
-             !dia.isAfter(hasta.toLocalDate()); dia = dia.plusDays(1)) {
-            for (var mantenimiento : programadorIncidencias.generarDia(
-                    configuracionIncidencias.fechaInicio(), dia,
-                    configuracionIncidencias.semilla(), anchoIncidencias,
-                    altoIncidencias, idsIncidencias).mantenimientos()) {
-                if (mantenimiento.idVehiculo().equals(idVehiculo)
-                        && mantenimiento.inicio().isBefore(hasta)
-                        && mantenimiento.fin().isAfter(desde)) return true;
-            }
-        }
-        return false;
+        return cacheEventos().mantenimientos().stream().anyMatch(m ->
+                m.idVehiculo().equals(idVehiculo)
+                        && m.inicio().isBefore(hasta)
+                        && m.fin().isAfter(desde));
     }
 
     private boolean vehiculoDisponible(Connection cn, String idVehiculo, LocalDateTime reloj) throws SQLException {
@@ -586,17 +736,38 @@ public class JdbcSimulacion implements RepositorioSimulacion {
     private void indexarPedido(PedidoSimulado pedido) {
         pedidosPorLlegada.computeIfAbsent(pedido.fechaLlegada, k -> new java.util.LinkedHashSet<>())
                 .add(pedido.id);
-        vencimientosPedidos.add(pedido.fechaLimite());
+        pedidosPorVencimiento.computeIfAbsent(pedido.fechaLimite(), k -> new java.util.LinkedHashSet<>())
+                .add(pedido.id);
+        if (ultimoVencimientoMarcado != null && !pedido.fechaLimite().isAfter(ultimoVencimientoMarcado)) {
+            ultimoVencimientoMarcado = pedido.fechaLimite().minusNanos(1);
+        }
+        if (ultimoVencimientoRevisado != null && !pedido.fechaLimite().isAfter(ultimoVencimientoRevisado)) {
+            ultimoVencimientoRevisado = pedido.fechaLimite().minusNanos(1);
+        }
     }
 
     private void cambiarIdIndexado(long anterior, PedidoSimulado pedido) {
-        Set<Long> ids = pedidosPorLlegada.get(pedido.fechaLlegada);
-        if (ids != null) {
-            ids.remove(anterior);
-            if (ids.isEmpty()) pedidosPorLlegada.remove(pedido.fechaLlegada);
+        Set<Long> idsLlegada = pedidosPorLlegada.get(pedido.fechaLlegada);
+        if (idsLlegada != null) {
+            idsLlegada.remove(anterior);
+            if (idsLlegada.isEmpty()) pedidosPorLlegada.remove(pedido.fechaLlegada);
         }
         pedidosPorLlegada.computeIfAbsent(pedido.fechaLlegada, k -> new java.util.LinkedHashSet<>())
                 .add(pedido.id);
+
+        Set<Long> idsVencimiento = pedidosPorVencimiento.get(pedido.fechaLimite());
+        if (idsVencimiento != null) {
+            idsVencimiento.remove(anterior);
+            if (idsVencimiento.isEmpty()) pedidosPorVencimiento.remove(pedido.fechaLimite());
+        }
+        pedidosPorVencimiento.computeIfAbsent(pedido.fechaLimite(), k -> new java.util.LinkedHashSet<>())
+                .add(pedido.id);
+        if (ultimoVencimientoMarcado != null && !pedido.fechaLimite().isAfter(ultimoVencimientoMarcado)) {
+            ultimoVencimientoMarcado = pedido.fechaLimite().minusNanos(1);
+        }
+        if (ultimoVencimientoRevisado != null && !pedido.fechaLimite().isAfter(ultimoVencimientoRevisado)) {
+            ultimoVencimientoRevisado = pedido.fechaLimite().minusNanos(1);
+        }
     }
 
     /** Registra únicamente pedidos cuyo instante de llegada ya ocurrió. */
@@ -615,7 +786,10 @@ public class JdbcSimulacion implements RepositorioSimulacion {
         }
         nuevos.sort(Comparator.comparing((PedidoSimulado p) -> p.fechaLlegada)
                 .thenComparingLong(p -> p.id));
-        if (nuevos.isEmpty()) return;
+        if (nuevos.isEmpty()) {
+            pedidosPorLlegada.headMap(reloj, true).clear();
+            return;
+        }
         try (Connection cn = fuente.getConnection()) {
             cn.setAutoCommit(false);
             try (PreparedStatement ps = cn.prepareStatement("""
@@ -650,6 +824,7 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                     pedidosSimulados.put(pedido.id, pedido);
                     cambiarIdIndexado(idAnterior, pedido);
                 }
+                pedidosPorLlegada.headMap(reloj, true).clear();
             } catch (SQLException | RuntimeException e) {
                 cn.rollback();
                 throw e;
@@ -1130,7 +1305,7 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                         .mapToInt(Vehiculo::getCapacidadPaquetes).max().orElse(0);
                 List<Pedido> pedidos = leerPedidosSimuladosPlanificables(
                         reloj, finVentana, ancho, alto, capacidadMaxima, capacidadDisponible);
-                Set<String> bloqueados = leerNodosBloqueados(cn, reloj);
+                Set<String> bloqueados = cargarNodosBloqueados(reloj);
 
                 ReglasPlanificacion reglas = ReglasPlanificacion.desde(
                         configuracion,
@@ -1163,60 +1338,20 @@ public class JdbcSimulacion implements RepositorioSimulacion {
 
     private Map<String, LocalDateTime> cargarDisponibilidadHasta(LocalDateTime desde, LocalDateTime hasta) {
         Map<String, LocalDateTime> limites = new HashMap<>();
-        if (programadorIncidencias != null) {
-            for (LocalDate dia = desde.toLocalDate(); !dia.isAfter(hasta.toLocalDate()); dia = dia.plusDays(1)) {
-                for (var m : programadorIncidencias.generarDia(configuracionIncidencias.fechaInicio(), dia,
-                        configuracionIncidencias.semilla(), anchoIncidencias, altoIncidencias, idsIncidencias).mantenimientos()) {
-                    if (m.fin().isAfter(desde) && !m.inicio().isAfter(hasta))
-                        limites.merge(m.idVehiculo(), m.inicio(), (a,b) -> a.isBefore(b) ? a : b);
-                }
+        for (MantenimientoCache m : cacheEventos().mantenimientos()) {
+            if (m.fin().isAfter(desde) && !m.inicio().isAfter(hasta)) {
+                limites.merge(m.idVehiculo(), m.inicio(), (a, b) -> a.isBefore(b) ? a : b);
             }
         }
-        try (Connection cn = fuente.getConnection(); PreparedStatement ps = cn.prepareStatement("""
-                SELECT id_vehiculo, MIN(fecha_inicio) FROM mantenimiento_vehiculo
-                WHERE activo=TRUE AND fecha_fin>? AND fecha_inicio<=? GROUP BY id_vehiculo
-                """)) {
-            ps.setTimestamp(1,Timestamp.valueOf(desde)); ps.setTimestamp(2,Timestamp.valueOf(hasta));
-            try (ResultSet rs = ps.executeQuery()) {
-                while(rs.next()) limites.merge(rs.getString(1), rs.getTimestamp(2).toLocalDateTime(),
-                        (a,b) -> a.isBefore(b) ? a : b);
-            }
-        } catch(SQLException e) { throw new IllegalStateException("No se pudo consultar la disponibilidad futura", e); }
         return Map.copyOf(limites);
     }
 
     @Override
     public synchronized List<Bloqueo> cargarCalendarioBloqueos(LocalDateTime desde, LocalDateTime hasta) {
-        Map<String,Bloqueo> todos = new LinkedHashMap<>();
-        if(programadorIncidencias!=null) {
-            for(LocalDate d=desde.toLocalDate().minusDays(programadorIncidencias.diasAntelacionBloqueos());!d.isAfter(hasta.toLocalDate());d=d.plusDays(1)) {
-                for(Bloqueo b:programadorIncidencias.generarDia(configuracionIncidencias.fechaInicio(),d,
-                        configuracionIncidencias.semilla(),anchoIncidencias,altoIncidencias,idsIncidencias).bloqueos()) {
-                    if(b.fin().isAfter(desde) && !b.inicio().isAfter(hasta)) todos.put(claveBloqueo(b),b);
-                }
-            }
-        }
-        try(Connection cn=fuente.getConnection(); PreparedStatement ps=cn.prepareStatement("""
-                SELECT b.id_incidencia,b.fecha_inicio,b.fecha_fin,bn.x,bn.y
-                FROM bloqueo b JOIN incidencia i ON i.id_incidencia=b.id_incidencia
-                JOIN bloqueo_nodo bn ON bn.id_incidencia=b.id_incidencia
-                WHERE i.activa=TRUE AND b.fecha_inicio<=? AND b.fecha_fin>?
-                ORDER BY b.id_incidencia,bn.orden
-                """)) {
-            ps.setTimestamp(1,Timestamp.valueOf(hasta)); ps.setTimestamp(2,Timestamp.valueOf(desde));
-            Map<Long,List<Nodo>> nodos=new LinkedHashMap<>();
-            Map<Long,LocalDateTime> inicios=new HashMap<>(), fines=new HashMap<>();
-            try(ResultSet rs=ps.executeQuery()) { while(rs.next()) {
-                long id=rs.getLong(1); inicios.put(id,rs.getTimestamp(2).toLocalDateTime());
-                fines.put(id,rs.getTimestamp(3).toLocalDateTime());
-                nodos.computeIfAbsent(id,k->new ArrayList<>()).add(new Nodo(rs.getInt(4),rs.getInt(5)));
-            }}
-            nodos.forEach((id,vertices)->{
-                Bloqueo b=new Bloqueo(inicios.get(id),fines.get(id),vertices);
-                todos.put(claveBloqueo(b),b);
-            });
-        } catch(SQLException e) { throw new IllegalStateException("No se pudo leer el calendario de bloqueos",e); }
-        return List.copyOf(todos.values());
+        if (desde == null || hasta == null || hasta.isBefore(desde)) return List.of();
+        return cacheEventos().bloqueos().stream()
+                .filter(b -> b.fin().isAfter(desde) && !b.inicio().isAfter(hasta))
+                .toList();
     }
 
     private static String claveBloqueo(Bloqueo b) {
@@ -1224,82 +1359,48 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                 .map(n->n.getX()+","+n.getY()).collect(java.util.stream.Collectors.joining(";"));
     }
 
+    private static String claveMantenimiento(MantenimientoCache m) {
+        return m.idVehiculo() + "/" + m.inicio() + "/" + m.fin();
+    }
+
     @Override
-    public synchronized LocalDateTime proximoEvento(LocalDateTime desde,LocalDateTime hasta) {
+    public synchronized LocalDateTime proximoEvento(LocalDateTime desde, LocalDateTime hasta) {
         asegurarDemandaGeneradaHasta(hasta.toLocalDate());
-        LocalDateTime siguiente=hasta;
+        LocalDateTime siguiente = hasta;
+
         LocalDateTime llegadaSiguiente = pedidosPorLlegada.higherKey(desde);
-        if (llegadaSiguiente != null && llegadaSiguiente.isBefore(siguiente)) {
-            siguiente = llegadaSiguiente;
-        }
-        LocalDateTime vencimientoSiguiente = vencimientosPedidos.higher(desde);
+        if (llegadaSiguiente != null && llegadaSiguiente.isBefore(siguiente)) siguiente = llegadaSiguiente;
+
+        LocalDateTime vencimientoSiguiente = pedidosPorVencimiento.higherKey(desde);
         if (vencimientoSiguiente != null) {
             LocalDateTime instanteIncumplimiento = vencimientoSiguiente.plusNanos(1);
             if (instanteIncumplimiento.isBefore(siguiente)) siguiente = instanteIncumplimiento;
         }
-        for (var averia : cargarAveriasActivas(desde).values()) {
-            LocalDateTime retorno=averia.horaRetornoEstimada();
-            if(retorno!=null && retorno.isAfter(desde) && retorno.isBefore(siguiente)) siguiente=retorno;
-            if(averia.tipoAveria()!=pe.edu.pucp.sisrap.flota.dominio.TipoAveria.TIPO1_MENOR) {
-                LocalDateTime traslado=averia.fechaOcurrencia().plusHours(4);
-                if(traslado.isAfter(desde) && traslado.isBefore(siguiente)) siguiente=traslado;
-            }
-        }
-        for(Bloqueo b:cargarCalendarioBloqueos(desde,hasta)) {
-            if(b.inicio().isAfter(desde) && b.inicio().isBefore(siguiente)) siguiente=b.inicio();
-            if(b.fin().isAfter(desde) && b.fin().isBefore(siguiente)) siguiente=b.fin();
-        }
-        if(programadorIncidencias!=null) {
-            for(LocalDate d=desde.toLocalDate().minusDays(1);!d.isAfter(hasta.toLocalDate());d=d.plusDays(1)) {
-                for(var m:programadorIncidencias.generarDia(configuracionIncidencias.fechaInicio(),d,
-                        configuracionIncidencias.semilla(),anchoIncidencias,altoIncidencias,idsIncidencias).mantenimientos()) {
-                    if(m.inicio().isAfter(desde)&&m.inicio().isBefore(siguiente)) siguiente=m.inicio();
-                    if(m.fin().isAfter(desde)&&m.fin().isBefore(siguiente)) siguiente=m.fin();
-                }
-            }
-        }
-        try(Connection cn=fuente.getConnection(); PreparedStatement ps=cn.prepareStatement("""
-                SELECT fecha_inicio,fecha_fin FROM mantenimiento_vehiculo
-                WHERE activo=TRUE AND fecha_inicio<=? AND fecha_fin>?
-                """)) {
-            ps.setTimestamp(1,Timestamp.valueOf(hasta));ps.setTimestamp(2,Timestamp.valueOf(desde));
-            try(ResultSet rs=ps.executeQuery()) {while(rs.next()) for(int i=1;i<=2;i++) {
-                LocalDateTime t=rs.getTimestamp(i).toLocalDateTime();
-                if(t.isAfter(desde)&&t.isBefore(siguiente)) siguiente=t;
-            }}
-        }catch(SQLException e){throw new IllegalStateException("No se pudieron consultar eventos operativos",e);}
+
+        LocalDateTime eventoOperativo = cacheEventos().instantes().higher(desde);
+        if (eventoOperativo != null && eventoOperativo.isBefore(siguiente)) siguiente = eventoOperativo;
         return siguiente;
     }
 
     @Override
-    public Set<String> cargarNodosBloqueados(LocalDateTime reloj) {
-        try (Connection cn = fuente.getConnection()) {
-            return leerNodosBloqueados(cn, reloj);
-        } catch (SQLException e) {
-            throw new IllegalStateException("No se pudieron consultar los bloqueos", e);
+    public synchronized Set<String> cargarNodosBloqueados(LocalDateTime reloj) {
+        CacheEventosOperativos cache = cacheEventos();
+        Set<String> salida = new HashSet<>();
+        for (Bloqueo bloqueo : cache.bloqueos()) {
+            if (bloqueo.activoEn(reloj)) {
+                salida.addAll(cache.nodosPorBloqueo().getOrDefault(bloqueo, Set.of()));
+            }
         }
+        return Set.copyOf(salida);
     }
 
     @Override
-    public int contarBloqueosActivos(LocalDateTime reloj) {
-        try (Connection cn = fuente.getConnection();
-             PreparedStatement ps = cn.prepareStatement("""
-                     SELECT COUNT(*)
-                     FROM incidencia i
-                     JOIN bloqueo b ON b.id_incidencia = i.id_incidencia
-                     WHERE i.activa = TRUE
-                       AND b.fecha_inicio <= ?
-                       AND b.fecha_fin > ?
-                     """)) {
-            ps.setTimestamp(1, Timestamp.valueOf(reloj));
-            ps.setTimestamp(2, Timestamp.valueOf(reloj));
-            try (ResultSet rs = ps.executeQuery()) {
-                rs.next();
-                return rs.getInt(1);
-            }
-        } catch (SQLException e) {
-            throw new IllegalStateException("No se pudieron contar los bloqueos", e);
+    public synchronized int contarBloqueosActivos(LocalDateTime reloj) {
+        int total = 0;
+        for (Bloqueo bloqueo : cacheEventos().bloqueos()) {
+            if (bloqueo.activoEn(reloj)) total++;
         }
+        return total;
     }
 
     @Override
@@ -1328,40 +1429,15 @@ public class JdbcSimulacion implements RepositorioSimulacion {
     }
 
     @Override
-    public Map<String, AveriaVehiculo> cargarAveriasActivas(LocalDateTime reloj) {
+    public synchronized Map<String, AveriaVehiculo> cargarAveriasActivas(LocalDateTime reloj) {
         Map<String, AveriaVehiculo> resultado = new HashMap<>();
-        try (Connection cn = fuente.getConnection();
-             PreparedStatement ps = cn.prepareStatement("""
-                     SELECT i.id_incidencia, i.fecha_ocurrencia,
-                            a.id_vehiculo, a.tipo_averia, a.ubicacion_x,
-                            a.ubicacion_y, a.hora_retorno_estimada
-                     FROM incidencia i
-                     JOIN averia a ON a.id_incidencia = i.id_incidencia
-                     WHERE i.activa = TRUE
-                       AND i.fecha_ocurrencia <= ?
-                       AND (a.hora_retorno_estimada IS NULL
-                            OR a.hora_retorno_estimada > ?)
-                     ORDER BY i.fecha_ocurrencia DESC
-                     """)) {
-            Timestamp instante = Timestamp.valueOf(reloj);
-            ps.setTimestamp(1, instante);
-            ps.setTimestamp(2, instante);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    String vehiculo = rs.getString("id_vehiculo");
-                    Timestamp retorno = rs.getTimestamp("hora_retorno_estimada");
-                    resultado.putIfAbsent(vehiculo, new AveriaVehiculo(
-                            rs.getLong("id_incidencia"), vehiculo,
-                            TipoAveria.valueOf(rs.getString("tipo_averia")),
-                            rs.getInt("ubicacion_x"), rs.getInt("ubicacion_y"),
-                            rs.getTimestamp("fecha_ocurrencia").toLocalDateTime(),
-                            retorno == null ? null : retorno.toLocalDateTime(), true));
-                }
-            }
-            return Map.copyOf(resultado);
-        } catch (SQLException e) {
-            throw new IllegalStateException("No se pudieron consultar las averías activas", e);
+        for (AveriaVehiculo averia : cacheEventos().averias()) {
+            LocalDateTime retorno = averia.horaRetornoEstimada();
+            if (averia.fechaOcurrencia().isAfter(reloj)
+                    || (retorno != null && !retorno.isAfter(reloj))) continue;
+            resultado.putIfAbsent(averia.idVehiculo(), averia);
         }
+        return Map.copyOf(resultado);
     }
 
     @Override
@@ -1497,6 +1573,8 @@ public class JdbcSimulacion implements RepositorioSimulacion {
 
                 cn.commit();
                 turnoAsignado = pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa.inicioTurno(reloj);
+                // Los eventos permanecen cacheados durante la corrida: las averías
+                // con retorno cumplido se filtran por reloj en cargarAveriasActivas.
                 return Map.copyOf(actualizados);
             } catch (RuntimeException | SQLException e) {
                 cn.rollback();
@@ -1709,15 +1787,35 @@ public class JdbcSimulacion implements RepositorioSimulacion {
     @Override
     public synchronized void marcarPedidosRetrasados(LocalDateTime reloj) {
         resumenCache = null;
-        for (PedidoSimulado pedido : pedidosSimulados.values()) {
-            if (pedido.id < 0 || !pedido.fechaLimite().isBefore(reloj) ||
-                    (pedido.fechaArribo != null && !pedido.fechaArribo.isAfter(pedido.fechaLimite()))) {
-                continue;
+        NavigableMap<LocalDateTime, Set<Long>> vencidos = ultimoVencimientoMarcado == null
+                ? pedidosPorVencimiento.headMap(reloj, false)
+                : pedidosPorVencimiento.subMap(ultimoVencimientoMarcado, false, reloj, false);
+        // El cursor representa la última fecha límite ya examinada, no el reloj.
+        // Si un evento coincide exactamente con un vencimiento, se debe revisar
+        // en el siguiente avance (la regla original es fechaLimite < reloj).
+        LocalDateTime ultimoVencimientoDisponible = pedidosPorVencimiento.lowerKey(reloj);
+        if (vencidos.isEmpty()) {
+            ultimoVencimientoMarcado = ultimoVencimientoDisponible;
+            return;
+        }
+
+        List<PedidoSimulado> candidatos = new ArrayList<>();
+        for (Set<Long> ids : vencidos.values()) {
+            for (Long id : ids) {
+                if (id == null || id < 0) continue;
+                PedidoSimulado pedido = pedidosSimulados.get(id);
+                if (pedido != null && (pedido.fechaArribo == null
+                        || pedido.fechaArribo.isAfter(pedido.fechaLimite()))) {
+                    candidatos.add(pedido);
+                }
             }
+        }
+        ultimoVencimientoMarcado = ultimoVencimientoDisponible;
+
+        for (PedidoSimulado pedido : candidatos) {
             if (!pedido.fracciones.isEmpty()) {
                 for (FraccionPedido fraccion : pedido.fracciones) {
-                    // Conservar EN_RUTA: el vencimiento contractual no descarga ni
-                    // retira físicamente la mercancía del vehículo.
+                    // EN_RUTA se conserva hasta que exista un evento de reencolado.
                     if (fraccion.fechaArribo == null
                             && fraccion.estado != EstadoPedido.ENTREGADO
                             && fraccion.estado != EstadoPedido.EN_RUTA) {
@@ -1737,24 +1835,50 @@ public class JdbcSimulacion implements RepositorioSimulacion {
     @Override
     public synchronized java.util.Optional<IncumplimientoPedido> primerVencimientoEntre(
             LocalDateTime desde, LocalDateTime hasta) {
-        return pedidosSimulados.values().stream()
-                .filter(p -> p.id > 0 && !p.fechaLlegada.isAfter(hasta))
-                .filter(p -> p.fechaLimite().isAfter(desde) && !p.fechaLimite().isAfter(hasta))
-                .filter(p -> p.fechaArribo == null || p.fechaArribo.isAfter(p.fechaLimite()))
-                .map(p -> new IncumplimientoPedido(p.id, p.fechaLimite().plusNanos(1)))
-                .min(Comparator.comparing(IncumplimientoPedido::instante)
-                        .thenComparingLong(IncumplimientoPedido::idPedido));
+        NavigableMap<LocalDateTime, Set<Long>> rango = pedidosPorVencimiento.subMap(
+                desde, false, hasta, true);
+        IncumplimientoPedido primero = null;
+        for (var entrada : rango.entrySet()) {
+            for (Long id : entrada.getValue()) {
+                if (id == null || id <= 0) continue;
+                PedidoSimulado pedido = pedidosSimulados.get(id);
+                if (pedido == null || pedido.fechaLlegada.isAfter(hasta)
+                        || (pedido.fechaArribo != null
+                            && !pedido.fechaArribo.isAfter(pedido.fechaLimite()))) continue;
+                IncumplimientoPedido candidato = new IncumplimientoPedido(
+                        pedido.id, pedido.fechaLimite().plusNanos(1));
+                if (primero == null || candidato.instante().isBefore(primero.instante())
+                        || (candidato.instante().equals(primero.instante())
+                            && candidato.idPedido() < primero.idPedido())) primero = candidato;
+            }
+        }
+        return java.util.Optional.ofNullable(primero);
     }
 
     @Override
     public synchronized java.util.Optional<IncumplimientoPedido> primerIncumplimiento(
             LocalDateTime reloj) {
-        return pedidosSimulados.values().stream()
-                .filter(p -> p.id > 0 && p.fechaLimite().isBefore(reloj))
-                .filter(p -> p.fechaArribo == null || p.fechaArribo.isAfter(p.fechaLimite()))
-                .map(p -> new IncumplimientoPedido(p.id, p.fechaLimite().plusNanos(1)))
-                .min(Comparator.comparing(IncumplimientoPedido::instante)
-                        .thenComparingLong(IncumplimientoPedido::idPedido));
+        NavigableMap<LocalDateTime, Set<Long>> vencidos = ultimoVencimientoRevisado == null
+                ? pedidosPorVencimiento.headMap(reloj, false)
+                : pedidosPorVencimiento.subMap(ultimoVencimientoRevisado, false, reloj, false);
+        LocalDateTime ultimoVencimientoDisponible = pedidosPorVencimiento.lowerKey(reloj);
+        IncumplimientoPedido primero = null;
+        for (var entrada : vencidos.entrySet()) {
+            for (Long id : entrada.getValue()) {
+                if (id == null || id <= 0) continue;
+                PedidoSimulado pedido = pedidosSimulados.get(id);
+                if (pedido == null || pedido.fechaLlegada.isAfter(reloj)
+                        || (pedido.fechaArribo != null
+                            && !pedido.fechaArribo.isAfter(pedido.fechaLimite()))) continue;
+                IncumplimientoPedido candidato = new IncumplimientoPedido(
+                        pedido.id, pedido.fechaLimite().plusNanos(1));
+                if (primero == null || candidato.instante().isBefore(primero.instante())
+                        || (candidato.instante().equals(primero.instante())
+                            && candidato.idPedido() < primero.idPedido())) primero = candidato;
+            }
+        }
+        ultimoVencimientoRevisado = ultimoVencimientoDisponible;
+        return java.util.Optional.ofNullable(primero);
     }
 
     @Override
@@ -1936,46 +2060,47 @@ public class JdbcSimulacion implements RepositorioSimulacion {
     }
 
     @Override
-    public void recargarAlmacenesSiCorresponde(
+    public synchronized void recargarAlmacenesSiCorresponde(
             LocalDateTime desde,
             LocalDateTime hasta) {
+        if (desde == null || hasta == null || !hasta.isAfter(desde)) return;
 
-        if (desde == null || hasta == null || !hasta.isAfter(desde)) {
-            return;
+        if (horariosRecarga == null) {
+            Map<String, LocalTime> horarios = new HashMap<>();
+            try (Connection cn = fuente.getConnection();
+                 PreparedStatement ps = cn.prepareStatement("""
+                         SELECT id_almacen, hora_recarga
+                         FROM almacen
+                         WHERE tipo = 'INTERMEDIO' AND hora_recarga IS NOT NULL
+                         """);
+                 ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Time hora = rs.getTime("hora_recarga");
+                    if (hora != null) horarios.put(rs.getString("id_almacen"), hora.toLocalTime());
+                }
+                horariosRecarga = Map.copyOf(horarios);
+            } catch (SQLException e) {
+                throw new IllegalStateException("No se pudieron consultar los horarios de recarga", e);
+            }
         }
 
+        List<String> recargar = new ArrayList<>();
+        for (var horario : horariosRecarga.entrySet()) {
+            if (cruzaHora(desde, hasta, horario.getValue())) recargar.add(horario.getKey());
+        }
+        if (recargar.isEmpty()) return;
+
         try (Connection cn = fuente.getConnection();
-             PreparedStatement ps = cn.prepareStatement("""
-                     SELECT id_almacen, hora_recarga
-                     FROM almacen
-                     WHERE tipo = 'INTERMEDIO'
-                       AND hora_recarga IS NOT NULL
-                     """);
-             ResultSet rs = ps.executeQuery()) {
-
-            List<String> recargar = new ArrayList<>();
-            while (rs.next()) {
-                Time t = rs.getTime("hora_recarga");
-                if (t != null && cruzaHora(desde, hasta, t.toLocalTime())) {
-                    recargar.add(rs.getString("id_almacen"));
-                }
+             PreparedStatement update = cn.prepareStatement("""
+                     UPDATE almacen
+                     SET stock_actual = capacidad_maxima
+                     WHERE id_almacen = ?
+                     """)) {
+            for (String id : recargar) {
+                update.setString(1, id);
+                update.addBatch();
             }
-
-            if (recargar.isEmpty()) {
-                return;
-            }
-
-            try (PreparedStatement update = cn.prepareStatement("""
-                    UPDATE almacen
-                    SET stock_actual = capacidad_maxima
-                    WHERE id_almacen = ?
-                    """)) {
-                for (String id : recargar) {
-                    update.setString(1, id);
-                    update.addBatch();
-                }
-                update.executeBatch();
-            }
+            update.executeBatch();
         } catch (SQLException e) {
             throw new IllegalStateException("No se pudo recargar almacenes", e);
         }
@@ -2267,7 +2392,9 @@ public class JdbcSimulacion implements RepositorioSimulacion {
 
         pedidosSimulados.clear();
         pedidosPorLlegada.clear();
-        vencimientosPedidos.clear();
+        pedidosPorVencimiento.clear();
+        ultimoVencimientoMarcado = null;
+        ultimoVencimientoRevisado = null;
         fracciones.clear();
         siguienteFraccion = -1L;
         turnoAsignado = null;
@@ -2481,7 +2608,9 @@ public class JdbcSimulacion implements RepositorioSimulacion {
     private synchronized void limpiarDemandaSimulada() {
         pedidosSimulados.clear();
         pedidosPorLlegada.clear();
-        vencimientosPedidos.clear();
+        pedidosPorVencimiento.clear();
+        ultimoVencimientoMarcado = null;
+        ultimoVencimientoRevisado = null;
         fracciones.clear();
         siguienteFraccion = -1L;
         configuracionDemanda = null;
@@ -2492,6 +2621,8 @@ public class JdbcSimulacion implements RepositorioSimulacion {
         inicioCacheBloquePlantillas = null;
         cachePlantillasBloque = Map.of();
         modeloColapso = null;
+        invalidarCacheOperativo();
+        horariosRecarga = null;
     }
 
     /** Genera, de forma determinista, los días que el reloj ya alcanzó. */
