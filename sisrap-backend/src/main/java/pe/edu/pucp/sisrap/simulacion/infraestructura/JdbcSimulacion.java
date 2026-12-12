@@ -132,7 +132,8 @@ public class JdbcSimulacion implements RepositorioSimulacion {
             List<Bloqueo> bloqueos,
             Map<Bloqueo, Set<String>> nodosPorBloqueo,
             NavigableSet<LocalDateTime> instantes,
-            NavigableSet<LocalDateTime> instantesBloqueos) {}
+            NavigableSet<LocalDateTime> instantesBloqueos,
+            NavigableSet<LocalDateTime> instantesDisponibilidad) {}
 
     /** Datos inmutables de la corrida: se consultan una vez y se invalidan ante cambios operativos. */
     private CacheEventosOperativos cacheEventosOperativos;
@@ -167,6 +168,7 @@ public class JdbcSimulacion implements RepositorioSimulacion {
             cacheEventosOperativos = new CacheEventosOperativos(
                     List.of(), List.of(), List.of(), Map.of(),
                     Collections.unmodifiableNavigableSet(new TreeSet<>()),
+                    Collections.unmodifiableNavigableSet(new TreeSet<>()),
                     Collections.unmodifiableNavigableSet(new TreeSet<>()));
             return cacheEventosOperativos;
         }
@@ -179,6 +181,8 @@ public class JdbcSimulacion implements RepositorioSimulacion {
         Map<String, Bloqueo> bloqueos = new LinkedHashMap<>();
         NavigableSet<LocalDateTime> instantes = new TreeSet<>();
         NavigableSet<LocalDateTime> instantesBloqueos = new TreeSet<>();
+        // Averías y mantenimientos: en cada uno de estos instantes cambia el estado de una unidad.
+        NavigableSet<LocalDateTime> instantesDisponibilidad = new TreeSet<>();
 
         try (Connection cn = fuente.getConnection()) {
             try (PreparedStatement ps = cn.prepareStatement("""
@@ -204,11 +208,11 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                                 rs.getTimestamp("fecha_ocurrencia").toLocalDateTime(),
                                 retorno == null ? null : retorno.toLocalDateTime(), true);
                         averias.add(averia);
-                        instantes.add(averia.fechaOcurrencia());
-                        if (averia.horaRetornoEstimada() != null) instantes.add(averia.horaRetornoEstimada());
-                        if (averia.tipoAveria() != TipoAveria.TIPO1_MENOR) {
-                            instantes.add(averia.fechaOcurrencia().plusMinutes(Math.round(parametrosAverias.horasAntesTrasladoCentral() * 60)));
-                        }
+                        instantesDisponibilidad.add(averia.fechaOcurrencia());
+                        if (averia.horaRetornoEstimada() != null)
+                            instantesDisponibilidad.add(averia.horaRetornoEstimada());
+                        parametrosAverias.traslado(averia.tipoAveria(), averia.fechaOcurrencia())
+                                .ifPresent(instantesDisponibilidad::add);
                     }
                 }
             }
@@ -227,8 +231,8 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                                 rs.getString(1), rs.getTimestamp(2).toLocalDateTime(),
                                 rs.getTimestamp(3).toLocalDateTime());
                         mantenimientos.put(claveMantenimiento(m), m);
-                        instantes.add(m.inicio());
-                        instantes.add(m.fin());
+                        instantesDisponibilidad.add(m.inicio());
+                        instantesDisponibilidad.add(m.fin());
                     }
                 }
             }
@@ -291,8 +295,8 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                         MantenimientoCache cache = new MantenimientoCache(
                                 m.idVehiculo(), m.inicio(), m.fin());
                         mantenimientos.put(claveMantenimiento(cache), cache);
-                        instantes.add(m.inicio());
-                        instantes.add(m.fin());
+                        instantesDisponibilidad.add(m.inicio());
+                        instantesDisponibilidad.add(m.fin());
                     }
                 }
             }
@@ -306,11 +310,13 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                     pe.edu.pucp.sisrap.planificador.dominio.modelo.BloqueosReticula
                             .cerrarTramos(bloqueo.vertices())));
         }
+        instantes.addAll(instantesDisponibilidad);
         cacheEventosOperativos = new CacheEventosOperativos(
                 List.copyOf(averias), List.copyOf(mantenimientos.values()), bloqueosOrdenados,
                 Map.copyOf(nodosPorBloqueo),
                 Collections.unmodifiableNavigableSet(new TreeSet<>(instantes)),
-                Collections.unmodifiableNavigableSet(new TreeSet<>(instantesBloqueos)));
+                Collections.unmodifiableNavigableSet(new TreeSet<>(instantesBloqueos)),
+                Collections.unmodifiableNavigableSet(new TreeSet<>(instantesDisponibilidad)));
         return cacheEventosOperativos;
     }
 
@@ -1477,6 +1483,12 @@ public class JdbcSimulacion implements RepositorioSimulacion {
         return siguiente;
     }
 
+    @Override
+    public synchronized boolean cambiaDisponibilidadEntre(LocalDateTime desde, LocalDateTime hasta) {
+        LocalDateTime siguiente = cacheEventos().instantesDisponibilidad().higher(desde);
+        return siguiente != null && !siguiente.isAfter(hasta);
+    }
+
     private void actualizarCacheBloqueos(LocalDateTime reloj) {
         CacheEventosOperativos cache = cacheEventos();
         if (reloj == null) return;
@@ -1579,10 +1591,7 @@ public class JdbcSimulacion implements RepositorioSimulacion {
     public synchronized Map<String, AveriaVehiculo> cargarAveriasActivas(LocalDateTime reloj) {
         Map<String, AveriaVehiculo> resultado = new HashMap<>();
         for (AveriaVehiculo averia : cacheEventos().averias()) {
-            LocalDateTime retorno = averia.horaRetornoEstimada();
-            if (averia.fechaOcurrencia().isAfter(reloj)
-                    || (retorno != null && !retorno.isAfter(reloj))) continue;
-            resultado.putIfAbsent(averia.idVehiculo(), averia);
+            if (averia.vigenteEn(reloj)) resultado.putIfAbsent(averia.idVehiculo(), averia);
         }
         return Map.copyOf(resultado);
     }
@@ -3104,8 +3113,8 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                     TipoAveria tipo = TipoAveria.valueOf(rs.getString("tipo_averia"));
                     LocalDateTime ocurrencia = rs.getTimestamp("fecha_ocurrencia")
                             .toLocalDateTime();
-                    boolean trasladoCentral = tipo != TipoAveria.TIPO1_MENOR
-                            && !reloj.isBefore(ocurrencia.plusMinutes(Math.round(parametrosAverias.horasAntesTrasladoCentral() * 60)));
+                    boolean trasladoCentral = parametrosAverias.traslado(tipo, ocurrencia)
+                            .filter(traslado -> !reloj.isBefore(traslado)).isPresent();
                     int x = trasladoCentral ? central[0] : rs.getInt("ubicacion_x");
                     int y = trasladoCentral ? central[1] : rs.getInt("ubicacion_y");
                     salida.putIfAbsent(rs.getString("id_vehiculo"),

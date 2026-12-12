@@ -6,6 +6,7 @@ import java.util.NoSuchElementException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
+import org.springframework.dao.InvalidDataAccessApiUsageException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -31,6 +32,12 @@ public final class ErroresOperativosApi {
         String descripcion = e instanceof IllegalArgumentException && e.getMessage() != null
                 ? e.getMessage() : "Los datos de la solicitud no son válidos";
         return ResponseEntity.badRequest().body(Map.of("error", descripcion));
+    }
+
+    /** Spring envuelve lo que rechaza un repositorio: si es un dato inválido, se informa el motivo. */
+    @ExceptionHandler(InvalidDataAccessApiUsageException.class)
+    public ResponseEntity<Map<String, String>> datoRechazado(InvalidDataAccessApiUsageException e) {
+        return e.getCause() instanceof IllegalArgumentException causa ? peticionInvalida(causa) : errorInterno(e);
     }
 
     @ExceptionHandler(NoSuchElementException.class)

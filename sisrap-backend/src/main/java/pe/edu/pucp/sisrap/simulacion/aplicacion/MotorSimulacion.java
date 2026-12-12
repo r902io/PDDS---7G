@@ -3,7 +3,7 @@ package pe.edu.pucp.sisrap.simulacion.aplicacion;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.LocalTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -347,20 +347,7 @@ public class MotorSimulacion {
 
     /** Calcula la fecha de retorno conforme a los parámetros del escenario activo. */
     public synchronized LocalDateTime calcularRetornoAveria(TipoAveria tipo, LocalDateTime ocurrencia) {
-        if (tipo == null || ocurrencia == null) {
-            throw new IllegalArgumentException("El tipo y la fecha de ocurrencia de la avería son obligatorios");
-        }
-        return switch (tipo) {
-            case TIPO1_MENOR -> ocurrencia.plusSeconds(Math.round(parametrosAverias.horasTipo1() * 3600));
-            case TIPO2_INTERMEDIA -> JornadaOperativa.finTurno(ocurrencia)
-                    .plusMinutes(Math.round(parametrosAverias.horasDespuesFinTurnoTipo2() * 60));
-            case TIPO3_MAYOR -> {
-                LocalDateTime plazo = ocurrencia.plusDays(parametrosAverias.diasTipo3());
-                LocalDateTime retorno = plazo.toLocalDate().atTime(LocalTime.parse(parametrosAverias.horaRetornoTipo3()));
-                if (retorno.isBefore(plazo)) retorno = retorno.plusDays(1);
-                yield retorno;
-            }
-        };
+        return parametrosAverias.retorno(tipo, ocurrencia);
     }
 
     /**
@@ -389,14 +376,16 @@ public class MotorSimulacion {
             repositorio.actualizarPosiciones(Map.of(idVehiculo,
                     new PuntoSimulacion(plan.posicion.getX(), plan.posicion.getY())));
         }
-        AveriaVehiculo averia = guardarAveria.apply(reloj);
-        Map<String, AveriaVehiculo> averiasActualizadas = new HashMap<>(averiasActivasSnapshot);
-        averiasActualizadas.put(idVehiculo, averia);
-        averiasActivasSnapshot = Map.copyOf(averiasActualizadas);
+        // La base redondea las fracciones del reloj: sin truncarlas, la avería podría quedar
+        // un instante después del reloj y la sincronización la tomaría como futura.
+        AveriaVehiculo averia = guardarAveria.apply(reloj.truncatedTo(ChronoUnit.SECONDS));
         if (plan != null) {
             registrarEventoRecorrido(plan, "AVERIA");
             interrumpirPorAveria(plan, averia);
         }
+        // El traslado y el retorno de esta avería son eventos nuevos del calendario.
+        repositorio.invalidarCacheOperativo();
+        sincronizarFlota();
         programarPlanificacionInmediata();
         mensajeEstado = "Avería " + averia.tipoAveria()
                 + " en " + idVehiculo + ": revisión de pedidos a bordo";
@@ -450,15 +439,20 @@ public class MotorSimulacion {
             return;
         }
         repositorio.invalidarCacheOperativo();
+        sincronizarFlota();
+        actualizarCalendarioBloqueos(repositorio.cargarCalendarioBloqueos(reloj, reloj.plusHours(48)));
+        actualizarBloqueosActivos();
+        programarPlanificacionInmediata();
+        publicarSnapshot(true);
+    }
+
+    /** Relee la disponibilidad de la flota y la aplica a los planes y a las cargas detenidas. */
+    private void sincronizarFlota() {
         estadosVehiculosCache = repositorio.sincronizarYCargarDisponibilidad(reloj);
         turnoUltimaSincronizacion = JornadaOperativa.inicioTurno(reloj);
         cancelarPlanesInterrumpidos(estadosVehiculosCache);
         actualizarCargasAveriadas(estadosVehiculosCache);
         registrarEstadoRecorrido("CAMBIO_OPERATIVO", estadosVehiculosCache);
-        actualizarCalendarioBloqueos(repositorio.cargarCalendarioBloqueos(reloj, reloj.plusHours(48)));
-        actualizarBloqueosActivos();
-        programarPlanificacionInmediata();
-        publicarSnapshot(true);
     }
 
     public synchronized pe.edu.pucp.sisrap.pedido.dominio.PedidoOperativo registrarPedidoManual(
@@ -636,13 +630,12 @@ public class MotorSimulacion {
             actualizarCalendarioBloqueos(repositorio.cargarCalendarioBloqueos(reloj,reloj.plusHours(48)));
             programarPlanificacionInmediata();
         }
-        LocalDateTime turnoActual = JornadaOperativa.inicioTurno(reloj);
-        if (incidenciasActivadas || !turnoActual.equals(turnoUltimaSincronizacion)) {
-            estadosVehiculosCache = repositorio.sincronizarYCargarDisponibilidad(reloj);
-            turnoUltimaSincronizacion = turnoActual;
-            cancelarPlanesInterrumpidos(estadosVehiculosCache);
-            actualizarCargasAveriadas(estadosVehiculosCache);
-            registrarEstadoRecorrido("CAMBIO_OPERATIVO", estadosVehiculosCache);
+        // El reloj se detiene justo en cada traslado, retorno o fin de mantenimiento:
+        // la unidad debe cambiar de estado en ese instante, no en el siguiente turno.
+        if (incidenciasActivadas
+                || !JornadaOperativa.inicioTurno(reloj).equals(turnoUltimaSincronizacion)
+                || repositorio.cambiaDisponibilidadEntre(relojAnterior, reloj)) {
+            sincronizarFlota();
         }
         Map<String, VehiculoPersistido> estadosVehiculos = estadosVehiculosCache;
 
@@ -1599,34 +1592,42 @@ public class MotorSimulacion {
             if ("EN_AVERIA".equals(persistido.estado())) {
                 AveriaVehiculo averia = averias.get(plan.idVehiculo);
                 if (averia == null) {
-                    throw new IllegalStateException(
-                            "No se encontró la avería activa de " + plan.idVehiculo);
+                    // El estado y el calendario se contradicen. Un dato de una sola unidad
+                    // no debe terminar la corrida: se informa y la unidad sigue su ruta.
+                    LOG.warn("Corrida {}: {} figura averiada pero su avería no está en el calendario",
+                            idSimulacion, plan.idVehiculo);
+                    continue;
                 }
                 interrumpirPorAveria(plan, averia);
             } else if ("EN_MANTENIMIENTO".equals(persistido.estado()) && !plan.retornoMantenimiento) {
-                liberarReservaDeRescate(plan);
-                if (!plan.stockTomado) {
-                    planes.remove(plan.idVehiculo);
-                    if (plan.origenRescate == null) reencolarPedidos(plan);
-                } else {
-                    if (plan.fase == FaseUnidad.ATENDIENDO) {
-                        for (Pedido entrega : plan.entregasEnParada)
-                            entregasEnCliente.add(new EntregaEnCliente(entrega.getIdPedido(), plan.servicioRestanteHoras));
-                        plan.entregasEnParada.clear(); plan.pedidoObjetivo = null;
-                    } else if (plan.pedidoObjetivo != null) {
-                        plan.pedidosPendientes.addFirst(plan.pedidoObjetivo); plan.pedidoObjetivo = null;
-                    }
-                    var c = repositorio.cargarContexto(perfil,reloj,configuracion.fechaHoraFin()).contexto();
-                    plan.almacenRetorno = c.getAlmacenes().stream().filter(a -> a.getCapacidadMaxima()==null)
-                            .findFirst().orElseThrow();
-                    plan.retornoMantenimiento = true;
-                    plan.fase = FaseUnidad.RETORNANDO; plan.destinoActual = null;
-                    plan.camino.clear(); plan.salidasCamino.clear(); plan.creditoHoras = 0;
-                    plan.trasvaseRestanteHoras = 0;
-                }
-                programarPlanificacionInmediata();
+                retirarAMantenimiento(plan);
             }
         }
+    }
+
+    /** La unidad deja su ruta y lleva al central lo que todavía tiene a bordo. */
+    private void retirarAMantenimiento(PlanUnidad plan) {
+        liberarReservaDeRescate(plan);
+        if (!plan.stockTomado) {
+            planes.remove(plan.idVehiculo);
+            if (plan.origenRescate == null) reencolarPedidos(plan);
+        } else {
+            if (plan.fase == FaseUnidad.ATENDIENDO) {
+                for (Pedido entrega : plan.entregasEnParada)
+                    entregasEnCliente.add(new EntregaEnCliente(entrega.getIdPedido(), plan.servicioRestanteHoras));
+                plan.entregasEnParada.clear(); plan.pedidoObjetivo = null;
+            } else if (plan.pedidoObjetivo != null) {
+                plan.pedidosPendientes.addFirst(plan.pedidoObjetivo); plan.pedidoObjetivo = null;
+            }
+            var c = repositorio.cargarContexto(perfil,reloj,configuracion.fechaHoraFin()).contexto();
+            plan.almacenRetorno = c.getAlmacenes().stream().filter(a -> a.getCapacidadMaxima()==null)
+                    .findFirst().orElseThrow();
+            plan.retornoMantenimiento = true;
+            plan.fase = FaseUnidad.RETORNANDO; plan.destinoActual = null;
+            plan.camino.clear(); plan.salidasCamino.clear(); plan.creditoHoras = 0;
+            plan.trasvaseRestanteHoras = 0;
+        }
+        programarPlanificacionInmediata();
     }
 
     private void interrumpirPorAveria(PlanUnidad plan, AveriaVehiculo averia) {
@@ -1680,7 +1681,7 @@ public class MotorSimulacion {
         for (CargaAveriada carga : new ArrayList<>(cargasAveriadas.values())) {
             if (carga.averia.tipoAveria() == TipoAveria.TIPO1_MENOR) {
                 VehiculoPersistido v = estados.get(carga.averia.idVehiculo());
-                if (v != null && "DISPONIBLE".equals(v.estado())) {
+                if (v != null && !"EN_AVERIA".equals(v.estado()) && !carga.averia.vigenteEn(reloj)) {
                     cancelarRecogidasEnCurso(carga);
                     if (!carga.pendientes.isEmpty()) {
                         PlanUnidad original = carga.planSuspendido;
@@ -1694,13 +1695,14 @@ public class MotorSimulacion {
                         original.salidasCamino.clear();
                         original.creditoHoras = 0;
                         planes.put(original.idVehiculo, original);
-                        repositorio.actualizarEstadoVehiculo(original.idVehiculo, "EN_RUTA");
+                        // Si al terminar la reparación ya le tocaba mantenimiento, no sigue la ruta.
+                        if ("EN_MANTENIMIENTO".equals(v.estado())) retirarAMantenimiento(original);
+                        else repositorio.actualizarEstadoVehiculo(original.idVehiculo, "EN_RUTA");
                     }
                     completadas.add(carga.averia.idVehiculo());
                     programarPlanificacionInmediata();
                 }
-            } else if (!carga.trasladadaAlCentral
-                    && !reloj.isBefore(carga.averia.fechaOcurrencia().plusMinutes(Math.round(parametrosAverias.horasAntesTrasladoCentral() * 60)))) {
+            } else if (!carga.trasladadaAlCentral && !reloj.isBefore(trasladoAlCentral(carga.averia))) {
                 cancelarRecogidasEnCurso(carga);
                 ContextoOperativo operativo = repositorio.cargarContexto(
                         perfil, reloj, configuracion.fechaHoraFin());
@@ -1717,6 +1719,11 @@ public class MotorSimulacion {
             }
         }
         for (String id : completadas) cargasAveriadas.remove(id);
+    }
+
+    /** Solo para los tipos 2 y 3: el tipo 1 se repara en el lugar y conserva su carga. */
+    private LocalDateTime trasladoAlCentral(AveriaVehiculo averia) {
+        return parametrosAverias.traslado(averia.tipoAveria(), averia.fechaOcurrencia()).orElseThrow();
     }
 
     private void cancelarRecogidasEnCurso(CargaAveriada carga) {
@@ -1778,7 +1785,7 @@ public class MotorSimulacion {
                 LocalDateTime salida=JornadaOperativa.avanzar(recogida.get().llegada(), parametrosAverias.duracionTrasvaseHoras());
                 LocalDateTime limite=carga.averia.tipoAveria()==TipoAveria.TIPO1_MENOR
                         ? carga.averia.horaRetornoEstimada() : carga.trasladadaAlCentral ? null
-                        : carga.averia.fechaOcurrencia().plusMinutes(Math.round(parametrosAverias.horasAntesTrasladoCentral() * 60));
+                        : trasladoAlCentral(carga.averia);
                 if(limite!=null && salida.isAfter(limite)) continue;
                 Ruta ruta=new Ruta(v,punto,v.getPosicionActual(),true,reloj,contexto.reglas());
                 ruta.setNodosBloqueados(bloqueados); ruta.setCalendarioBloqueos(calendarioBloqueos);

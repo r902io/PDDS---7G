@@ -12,6 +12,7 @@ import { Cargando, ErrorCarga } from '../components/ui/Avisos';
 import { IconoCalendario, IconoColapso, IconoCorrecto, IconoIniciar, IconoReloj, IconoOjo } from '../components/iconos';
 import { ESCENARIOS, ORDEN_ESCENARIOS, corridaActiva } from '../utilitarios/escenarios';
 import { diaSimulado, formatoFecha, formatoHora, hoyLocal } from '../utilitarios/formato';
+import { PARAMETROS_AVERIAS_INICIALES, reglaAveria, type ParametrosAverias } from '../utilitarios/averias';
 import { HistorialPedidos } from '../components/HistorialPedidos';
 import { CalendariosCaso } from '../components/CalendariosCaso';
 
@@ -32,24 +33,6 @@ const NOMBRES_FLOTA: Record<TipoFlota, string> = {
   AUTO: 'autos',
   MOTO: 'motos',
   BICICLETA: 'bicicletas',
-};
-
-type ParametrosAverias = {
-  horasTipo1: number;
-  horasDespuesFinTurnoTipo2: number;
-  diasTipo3: number;
-  horaRetornoTipo3: string;
-  horasAntesTrasladoCentral: number;
-  duracionTrasvaseHoras: number;
-};
-
-const PARAMETROS_AVERIAS_INICIALES: ParametrosAverias = {
-  horasTipo1: 2,
-  horasDespuesFinTurnoTipo2: 8,
-  diasTipo3: 2,
-  horaRetornoTipo3: '15:00',
-  horasAntesTrasladoCentral: 4,
-  duracionTrasvaseHoras: 0.5,
 };
 
 type PlantillaEscenario = ConfiguracionOperativa & {
@@ -76,8 +59,9 @@ function validarParametrosAverias(p: ParametrosAverias): string | null {
     return 'La duración de la avería tipo 3 debe estar entre 1 y 30 días.';
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(p.horaRetornoTipo3))
     return 'La hora de retorno de la avería tipo 3 debe tener formato HH:mm.';
-  if (!Number.isFinite(p.horasAntesTrasladoCentral) || p.horasAntesTrasladoCentral < 0 || p.horasAntesTrasladoCentral > 720)
-    return 'La espera previa al traslado al almacén central debe estar entre 0 y 720 horas.';
+  for (const [numero, espera] of [[2, p.horasAntesTrasladoTipo2], [3, p.horasAntesTrasladoTipo3]])
+    if (!Number.isFinite(espera) || espera < 0 || espera > 720)
+      return `El tiempo en el lugar de la avería tipo ${numero} debe estar entre 0 y 720 horas.`;
   if (!Number.isFinite(p.duracionTrasvaseHoras) || p.duracionTrasvaseHoras < 0.05 || p.duracionTrasvaseHoras > 24)
     return 'La duración del trasvase debe estar entre 0.05 y 24 horas.';
   return null;
@@ -207,7 +191,9 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
     horasDespuesFinTurnoTipo2: numero(leer('averias.tipo2.horas', averiasBase.horasDespuesFinTurnoTipo2)),
     diasTipo3: numero(leer('averias.tipo3.dias', averiasBase.diasTipo3)),
     horaRetornoTipo3: ediciones['averias.tipo3.hora'] ?? averiasBase.horaRetornoTipo3,
-    horasAntesTrasladoCentral: numero(leer('averias.traslado.espera', averiasBase.horasAntesTrasladoCentral)),
+    horasAntesTrasladoCentral: averiasBase.horasAntesTrasladoCentral,
+    horasAntesTrasladoTipo2: numero(leer('averias.tipo2.espera', averiasBase.horasAntesTrasladoTipo2)),
+    horasAntesTrasladoTipo3: numero(leer('averias.tipo3.espera', averiasBase.horasAntesTrasladoTipo3)),
     duracionTrasvaseHoras: numero(leer('averias.traslado.duracion', averiasBase.duracionTrasvaseHoras)),
   };
   const borrador: PlantillaEscenario | null = configuracionBackend ? {
@@ -386,33 +372,37 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   <div className="rounded-md border border-borde bg-bg p-3 space-y-2">
                     <h5 className="font-semibold text-amber-500">Tipo 1 - Leve</h5>
-                    <label className="block text-xs text-texto2">Tiempo de inoperatividad (horas)
-                      <EntradaNumero etiqueta="Tiempo de inoperatividad de la avería tipo 1 en horas" valor={leer('averias.tipo1.horas', averiasBase.horasTipo1)} cambiar={v => cambiar('averias.tipo1.horas', v)} disabled={!editables} minimo={0.1} maximo={720} paso={0.1} ancho="w-24" />
+                    <label className="flex items-center justify-between gap-2 text-xs text-texto2">En el lugar (horas)
+                      <EntradaNumero etiqueta="Horas en el lugar de la avería tipo 1" valor={leer('averias.tipo1.horas', averiasBase.horasTipo1)} cambiar={v => cambiar('averias.tipo1.horas', v)} disabled={!editables} minimo={0.1} maximo={720} paso={0.1} ancho="w-24" />
                     </label>
-                    <p className="text-[11px] text-texto2">La unidad permanece en el punto de avería hasta su retorno.</p>
+                    <p className="text-[11px] leading-snug text-texto2">{reglaAveria('TIPO1_MENOR', parametrosAverias)}</p>
                   </div>
                   <div className="rounded-md border border-borde bg-bg p-3 space-y-2">
                     <h5 className="font-semibold text-orange-500">Tipo 2 - Moderada</h5>
-                    <label className="block text-xs text-texto2">Horas después del fin del turno
-                      <EntradaNumero etiqueta="Horas adicionales después de finalizar el turno para la avería tipo 2" valor={leer('averias.tipo2.horas', averiasBase.horasDespuesFinTurnoTipo2)} cambiar={v => cambiar('averias.tipo2.horas', v)} disabled={!editables} minimo={0} maximo={720} paso={0.5} ancho="w-24" />
+                    <label className="flex items-center justify-between gap-2 text-xs text-texto2">En el lugar (horas)
+                      <EntradaNumero etiqueta="Horas en el lugar de la avería tipo 2 antes de pasar al taller" valor={leer('averias.tipo2.espera', averiasBase.horasAntesTrasladoTipo2)} cambiar={v => cambiar('averias.tipo2.espera', v)} disabled={!editables} minimo={0} maximo={720} paso={0.5} ancho="w-24" />
                     </label>
-                    <p className="text-[11px] text-texto2">Se calcula desde el fin del turno en curso.</p>
+                    <label className="flex items-center justify-between gap-2 text-xs text-texto2">Retorno después del fin del turno (horas)
+                      <EntradaNumero etiqueta="Horas después del fin del turno en que retorna la avería tipo 2" valor={leer('averias.tipo2.horas', averiasBase.horasDespuesFinTurnoTipo2)} cambiar={v => cambiar('averias.tipo2.horas', v)} disabled={!editables} minimo={0} maximo={720} paso={0.5} ancho="w-24" />
+                    </label>
+                    <p className="text-[11px] leading-snug text-texto2">{reglaAveria('TIPO2_INTERMEDIA', parametrosAverias)}</p>
                   </div>
                   <div className="rounded-md border border-borde bg-bg p-3 space-y-2">
                     <h5 className="font-semibold text-rose-600">Tipo 3 - Grave</h5>
-                    <label className="block text-xs text-texto2">Días de inoperatividad
-                      <EntradaNumero etiqueta="Días de inoperatividad de la avería tipo 3" valor={leer('averias.tipo3.dias', averiasBase.diasTipo3)} cambiar={v => cambiar('averias.tipo3.dias', v)} disabled={!editables} minimo={1} maximo={30} ancho="w-20" />
+                    <label className="flex items-center justify-between gap-2 text-xs text-texto2">En el lugar (horas)
+                      <EntradaNumero etiqueta="Horas en el lugar de la avería tipo 3 antes de pasar al taller" valor={leer('averias.tipo3.espera', averiasBase.horasAntesTrasladoTipo3)} cambiar={v => cambiar('averias.tipo3.espera', v)} disabled={!editables} minimo={0} maximo={720} paso={0.5} ancho="w-24" />
                     </label>
-                    <label className="block text-xs text-texto2">Hora de retorno
-                      <input type="time" aria-label="Hora de retorno de la avería tipo 3" value={ediciones['averias.tipo3.hora'] ?? averiasBase.horaRetornoTipo3} onChange={e => cambiar('averias.tipo3.hora', e.target.value)} disabled={!editables} className={`${inputNumero} w-28`} />
+                    <label className="flex items-center justify-between gap-2 text-xs text-texto2">Días hasta el retorno
+                      <EntradaNumero etiqueta="Días hasta el retorno de la avería tipo 3" valor={leer('averias.tipo3.dias', averiasBase.diasTipo3)} cambiar={v => cambiar('averias.tipo3.dias', v)} disabled={!editables} minimo={1} maximo={30} ancho="w-24" />
                     </label>
+                    <label className="flex items-center justify-between gap-2 text-xs text-texto2">Hora de retorno
+                      <input type="time" aria-label="Hora de retorno de la avería tipo 3" value={parametrosAverias.horaRetornoTipo3} onChange={e => cambiar('averias.tipo3.hora', e.target.value)} disabled={!editables} className={`${inputNumero} w-28`} />
+                    </label>
+                    <p className="text-[11px] leading-snug text-texto2">{reglaAveria('TIPO3_MAYOR', parametrosAverias)}</p>
                   </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                  <label className="flex flex-wrap items-center gap-2 text-xs text-texto2">Espera para trasladar la carga al almacén central (horas)
-                    <EntradaNumero etiqueta="Horas antes de trasladar la carga averiada al almacén central" valor={leer('averias.traslado.espera', averiasBase.horasAntesTrasladoCentral)} cambiar={v => cambiar('averias.traslado.espera', v)} disabled={!editables} minimo={0} maximo={720} paso={0.5} ancho="w-20" />
-                  </label>
-                  <label className="flex flex-wrap items-center gap-2 text-xs text-texto2">Duración del trasvase (horas)
+                <div className="pt-1">
+                  <label className="flex flex-wrap items-center gap-2 text-xs text-texto2">Duración del trasvase de paquetes a otra unidad (horas)
                     <EntradaNumero etiqueta="Duración del trasvase de carga en horas" valor={leer('averias.traslado.duracion', averiasBase.duracionTrasvaseHoras)} cambiar={v => cambiar('averias.traslado.duracion', v)} disabled={!editables} minimo={0.05} maximo={24} paso={0.05} ancho="w-20" />
                   </label>
                 </div>

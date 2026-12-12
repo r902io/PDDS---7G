@@ -139,6 +139,12 @@ public interface RepositorioSimulacion {
 
     default LocalDateTime proximoEvento(LocalDateTime desde, LocalDateTime hasta) { return hasta; }
 
+    /**
+     * Indica si después de {@code desde} y hasta {@code hasta} empieza o termina una
+     * avería o un mantenimiento, o si una unidad averiada pasa al taller.
+     */
+    default boolean cambiaDisponibilidadEntre(LocalDateTime desde, LocalDateTime hasta) { return false; }
+
     /** Invalida calendarios operativos precargados cuando cambia una incidencia o mantenimiento. */
     default void invalidarCacheOperativo() { }
 }

@@ -3,11 +3,14 @@ package pe.edu.pucp.sisrap.configuracionoperativa.infraestructura;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Types;
+import java.time.Duration;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.format.DateTimeParseException;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import javax.sql.DataSource;
 import org.springframework.stereotype.Repository;
@@ -15,6 +18,8 @@ import tools.jackson.databind.json.JsonMapper;
 import pe.edu.pucp.sisrap.configuracionoperativa.dominio.ConfiguracionOperativa;
 import pe.edu.pucp.sisrap.configuracionoperativa.dominio.ConfiguracionOperativa.AlmacenConfigurado;
 import pe.edu.pucp.sisrap.configuracionoperativa.dominio.ConfiguracionOperativa.TipoFlotaConfigurado;
+import pe.edu.pucp.sisrap.flota.dominio.TipoAveria;
+import pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa;
 import pe.edu.pucp.sisrap.simulacion.dominio.EscenarioSimulacion;
 import pe.edu.pucp.sisrap.simulacion.infraestructura.EsquemaDatosSimulacion;
 import pe.edu.pucp.sisrap.pedido.infraestructura.EsquemaHistoricosEscenario;
@@ -43,28 +48,71 @@ public class JdbcConfiguracionEscenario {
         }
     }
 
-    /** Parámetros de averías propios de cada escenario; los valores iniciales
-     * mantienen el comportamiento que tenía el motor antes de hacerlos editables. */
+    /**
+     * Parámetros de averías propios de cada escenario; los valores iniciales
+     * mantienen el comportamiento que tenía el motor antes de hacerlos editables.
+     *
+     * <p>La espera antes del traslado se define por tipo. Las plantillas guardadas
+     * antes de separarla solo traen {@code horasAntesTrasladoCentral}: en ese caso
+     * los tipos 2 y 3 usan ese valor compartido.</p>
+     */
     public record ParametrosAverias(
             double horasTipo1,
             double horasDespuesFinTurnoTipo2,
             int diasTipo3,
             String horaRetornoTipo3,
             double horasAntesTrasladoCentral,
-            double duracionTrasvaseHoras) {
+            double duracionTrasvaseHoras,
+            Double horasAntesTrasladoTipo2,
+            Double horasAntesTrasladoTipo3) {
         public ParametrosAverias {
             if (horaRetornoTipo3 == null || horaRetornoTipo3.isBlank()) horaRetornoTipo3 = "15:00";
+            if (horasAntesTrasladoTipo2 == null) horasAntesTrasladoTipo2 = horasAntesTrasladoCentral;
+            if (horasAntesTrasladoTipo3 == null) horasAntesTrasladoTipo3 = horasAntesTrasladoCentral;
         }
         public static ParametrosAverias predeterminados() {
-            return new ParametrosAverias(2.0, 8.0, 2, "15:00", 4.0, 0.5);
+            return new ParametrosAverias(2.0, 8.0, 2, "15:00", 4.0, 0.5, null, null);
         }
+
+        /** Momento en que la unidad vuelve a estar disponible. */
+        public LocalDateTime retorno(TipoAveria tipo, LocalDateTime ocurrencia) {
+            if (tipo == null || ocurrencia == null) {
+                throw new IllegalArgumentException("El tipo y la fecha de ocurrencia de la avería son obligatorios");
+            }
+            return switch (tipo) {
+                case TIPO1_MENOR -> ocurrencia.plus(horas(horasTipo1));
+                case TIPO2_INTERMEDIA -> JornadaOperativa.finTurno(ocurrencia).plus(horas(horasDespuesFinTurnoTipo2));
+                case TIPO3_MAYOR -> {
+                    LocalDateTime plazo = ocurrencia.plusDays(diasTipo3);
+                    LocalDateTime retorno = plazo.toLocalDate().atTime(LocalTime.parse(horaRetornoTipo3));
+                    yield retorno.isBefore(plazo) ? retorno.plusDays(1) : retorno;
+                }
+            };
+        }
+
+        /**
+         * Momento en que la unidad pasa del lugar del incidente al taller del almacén
+         * central. El tipo 1 se repara en el lugar, por eso no tiene traslado.
+         */
+        public Optional<LocalDateTime> traslado(TipoAveria tipo, LocalDateTime ocurrencia) {
+            return switch (tipo) {
+                case TIPO1_MENOR -> Optional.empty();
+                case TIPO2_INTERMEDIA -> Optional.of(ocurrencia.plus(horas(horasAntesTrasladoTipo2)));
+                case TIPO3_MAYOR -> Optional.of(ocurrencia.plus(horas(horasAntesTrasladoTipo3)));
+            };
+        }
+
+        private static Duration horas(double valor) {
+            return Duration.ofSeconds(Math.round(valor * 3600));
+        }
+
         public void validar() {
-            if (!Double.isFinite(horasTipo1) || horasTipo1 < 0.1 || horasTipo1 > 720
-                    || !Double.isFinite(horasDespuesFinTurnoTipo2) || horasDespuesFinTurnoTipo2 < 0
-                    || horasDespuesFinTurnoTipo2 > 720 || diasTipo3 < 1 || diasTipo3 > 30
-                    || !Double.isFinite(horasAntesTrasladoCentral) || horasAntesTrasladoCentral < 0
-                    || horasAntesTrasladoCentral > 720 || !Double.isFinite(duracionTrasvaseHoras)
-                    || duracionTrasvaseHoras < 0.05 || duracionTrasvaseHoras > 24) {
+            if (!enRango(horasTipo1, 0.1, 720) || !enRango(horasDespuesFinTurnoTipo2, 0, 720)
+                    || diasTipo3 < 1 || diasTipo3 > 30
+                    || !enRango(horasAntesTrasladoCentral, 0, 720)
+                    || !enRango(horasAntesTrasladoTipo2, 0, 720)
+                    || !enRango(horasAntesTrasladoTipo3, 0, 720)
+                    || !enRango(duracionTrasvaseHoras, 0.05, 24)) {
                 throw new IllegalArgumentException("Los parámetros de duración y traslado de averías están fuera de rango");
             }
             try {
@@ -72,6 +120,10 @@ public class JdbcConfiguracionEscenario {
             } catch (DateTimeParseException e) {
                 throw new IllegalArgumentException("La hora de retorno de la avería tipo 3 debe tener formato HH:mm", e);
             }
+        }
+
+        private static boolean enRango(double valor, double minimo, double maximo) {
+            return Double.isFinite(valor) && valor >= minimo && valor <= maximo;
         }
     }
 
