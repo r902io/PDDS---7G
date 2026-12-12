@@ -258,8 +258,8 @@ function Operacion({ contenedor }: { contenedor: RefObject<HTMLDivElement | null
               relojSimulado={snapshot.relojSimulado}
               seleccion={seleccion}
               alSeleccionar={alternarSeleccion}
-              semaforoAlmacenes={filtros.semaforoAlmacenes}
-              onToggleSemaforoAlmacen={(s) => controlFiltros.alternar('semaforoAlmacenes', s)}
+              niveles={filtros.semaforoAlmacenes}
+              alternarNivel={(nivel) => controlFiltros.alternar('semaforoAlmacenes', nivel)}
             />
           ) : almacenes.error ? (
             <ErrorCarga titulo="No se pudieron leer los almacenes" error={almacenes.error} reintentar={almacenes.recargar} />

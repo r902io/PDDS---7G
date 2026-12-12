@@ -1,413 +1,271 @@
 import { useMemo, useState } from 'react';
 import type { AlmacenOperativo, PedidoOperativo, SemaforoFiltro } from '../../types/api';
 import { useRangosAlmacenes } from '../../estado/SemaforoVehiculos';
-import { clasificarAlmacen, esAlmacenVisible } from '../../utilitarios/almacenes';
-import { ocupacionAlmacenes } from '../../utilitarios/ocupacion';
-import { COLOR_SEMAFORO } from '../../utilitarios/semaforo';
 import type { Seleccion } from '../../hooks/useMapaOperacion';
-import { IndicadorSemaforoGlobal } from './IndicadorSemaforoGlobal';
+import { clasificarAlmacen, esAlmacenVisible, esIlimitado } from '../../utilitarios/almacenes';
 import { formatoEntero } from '../../utilitarios/formato';
+import { ocupacionAlmacenes } from '../../utilitarios/ocupacion';
+import { COLOR_SEMAFORO, NOMBRE_NIVEL } from '../../utilitarios/semaforo';
+import { BotonesSemaforo } from './BotonesSemaforo';
+import { IndicadorSemaforoGlobal } from './IndicadorSemaforoGlobal';
 
-interface MetricasPedidos {
-    listaPorSalir: PedidoOperativo[];
-    listaEntregados: PedidoOperativo[];
-    listaEnTransito: PedidoOperativo[];
-    qqPorSalir: number;
-    qqEntregados: number;
-    qqEnTransito: number;
-}
+type Categoria = 'POR_SALIR' | 'ENTREGADOS' | 'TRANSITO';
+type Grupo = { pedidos: PedidoOperativo[]; paquetes: number };
+type Metricas = Record<Categoria, Grupo>;
 
-const METRICAS_VACIAS: MetricasPedidos = {
-    listaPorSalir: [],
-    listaEntregados: [],
-    listaEnTransito: [],
-    qqPorSalir: 0,
-    qqEntregados: 0,
-    qqEnTransito: 0,
-};
-
+const HORIZONTES = [4, 8, 12, 24];
 const TAMANO_PAGINA_DETALLE = 40;
+
+const CATEGORIAS: Array<{ id: Categoria; clase: string; corto: (horas: number) => string; titulo: (horas: number) => string }> = [
+  { id: 'POR_SALIR', clase: 'text-ambar', corto: (h) => `Por salir (+${h} h)`, titulo: (h) => `Por salir en las próximas ${h} h` },
+  { id: 'ENTREGADOS', clase: 'text-mint', corto: (h) => `Entregados (−${h} h)`, titulo: (h) => `Entregados en las últimas ${h} h` },
+  { id: 'TRANSITO', clase: 'text-azul', corto: () => 'En tránsito', titulo: () => 'En tránsito' },
+];
+
+const sinPedidos = (): Metricas => ({
+  POR_SALIR: { pedidos: [], paquetes: 0 },
+  ENTREGADOS: { pedidos: [], paquetes: 0 },
+  TRANSITO: { pedidos: [], paquetes: 0 },
+});
+const METRICAS_VACIAS = sinPedidos();
+
 const claveUbicacion = (x: number, y: number) => `${x},${y}`;
+/** Fechas sin zona llevadas a un mismo eje numérico. */
+const instante = (iso: string) => Date.parse(iso.endsWith('Z') ? iso : `${iso}Z`);
 
 interface Props {
-    almacenes: AlmacenOperativo[];
-    pedidos?: PedidoOperativo[];
-    relojSimulado?: string | null;
-    seleccion: Seleccion;
-    alSeleccionar: (s: Seleccion) => void;
-    // D07: Props opcionales para integración global de filtros
-    semaforoAlmacenes?: SemaforoFiltro[];
-    onToggleSemaforoAlmacen?: (estado: SemaforoFiltro) => void;
+  almacenes: AlmacenOperativo[];
+  pedidos: PedidoOperativo[];
+  relojSimulado: string | null;
+  seleccion: Seleccion;
+  alSeleccionar: (s: Seleccion) => void;
+  /** Niveles visibles: es el mismo filtro que el de la ventana del mapa. */
+  niveles: SemaforoFiltro[];
+  alternarNivel: (nivel: SemaforoFiltro) => void;
 }
 
-export function ListaAlmacenes({
-                                   almacenes,
-                                   pedidos = [],
-                                   relojSimulado,
-                                   seleccion,
-                                   alSeleccionar,
-                                   semaforoAlmacenes: semaforoProp,
-                                   onToggleSemaforoAlmacen,
-                               }: Props) {
-    const rangos = useRangosAlmacenes();
-    const [busqueda, setBusqueda] = useState('');
-    const [filtroTipo, setFiltroTipo] = useState<'TODOS' | 'CENTRAL' | 'INTERMEDIO'>('TODOS');
-    const [horasVentana, setHorasVentana] = useState<number>(12);
-    const [almacenExpandido, setAlmacenExpandido] = useState<string | null>(null);
-    const [categoriaActiva, setCategoriaActiva] = useState<'POR_SALIR' | 'ENTREGADOS' | 'TRANSITO'>('POR_SALIR');
-    const [paginaDetalle, setPaginaDetalle] = useState(0);
+export function ListaAlmacenes({ almacenes, pedidos, relojSimulado, seleccion, alSeleccionar, niveles, alternarNivel }: Props) {
+  const rangos = useRangosAlmacenes();
+  const [busqueda, setBusqueda] = useState('');
+  const [tipo, setTipo] = useState<'TODOS' | AlmacenOperativo['tipo']>('TODOS');
+  const [horas, setHoras] = useState(12);
+  const [detalle, setDetalle] = useState<{ idAlmacen: string; categoria: Categoria } | null>(null);
 
-    // D07: Estado local fallback si no viene desde un context/hook superior
-    const [semaforoLocal, setSemaforoLocal] = useState<SemaforoFiltro[]>(['VERDE', 'AMARILLO', 'ROJO', 'VACIO']);
+  // No depende de los filtros: resume todos los almacenes intermedios.
+  const stock = useMemo(() => ocupacionAlmacenes(almacenes, rangos), [almacenes, rangos]);
 
-    const semaforosActivos = semaforoProp ?? semaforoLocal;
-    const toggleSemaforo = (estado: SemaforoFiltro) => {
-        if (onToggleSemaforoAlmacen) {
-            onToggleSemaforoAlmacen(estado);
-        } else {
-            setSemaforoLocal(prev =>
-                prev.includes(estado) ? prev.filter(s => s !== estado) : [...prev, estado]
-            );
-        }
-    };
+  const visibles = useMemo(() => almacenes.filter((a) =>
+    a.nombre.toLowerCase().includes(busqueda.trim().toLowerCase())
+      && (tipo === 'TODOS' || a.tipo === tipo)
+      && esAlmacenVisible(a, niveles, rangos)
+  ), [almacenes, busqueda, tipo, niveles, rangos]);
 
-    // No depende de los filtros de búsqueda, tipo o nivel aplicados a las tarjetas.
-    const stock = useMemo(() => ocupacionAlmacenes(almacenes, rangos), [almacenes, rangos]);
+  const ahora = relojSimulado ? instante(relojSimulado) : null;
+  const metricas = useMemo(() => agruparPedidos(pedidos, ahora, horas), [pedidos, ahora, horas]);
 
-    // Convierte fecha ISO/Local a Timestamp
-    const ahoraMs = useMemo(() => {
-        if (!relojSimulado) return Date.now();
-        const iso = relojSimulado.includes('Z') ? relojSimulado : `${relojSimulado}Z`;
-        return new Date(iso).getTime();
-    }, [relojSimulado]);
+  return (
+    <div className="space-y-3">
+      <IndicadorSemaforoGlobal
+        titulo="Ocupación de almacenes"
+        ocupacion={stock}
+        medida="almacenes"
+        detalle={`${formatoEntero(stock.paquetes)} de ${formatoEntero(stock.capacidad)} paquetes en ${stock.intermedios} intermedios. El central es ilimitado.`}
+      />
 
-    const almacenesFiltrados = useMemo(() => {
-        return almacenes.filter((a) => {
-            const coincideNombre = a.nombre.toLowerCase().includes(busqueda.toLowerCase());
-            const coincideTipo = filtroTipo === 'TODOS' || a.tipo === filtroTipo;
-            // D07: Validación del semáforo de capacidad del almacén
-            const coincideSemaforo = esAlmacenVisible(a, semaforosActivos, rangos);
-            return coincideNombre && coincideTipo && coincideSemaforo;
-        });
-    }, [almacenes, busqueda, filtroTipo, semaforosActivos, rangos]);
-
-    // Calcula métricas en una sola pasada por los pedidos. El resultado se
-    // reutiliza en cada almacén en vez de filtrar toda la colección por tarjeta.
-    const metricasPorUbicacion = useMemo(() => {
-        const ventanaMs = horasVentana * 3_600_000;
-        const crearVacias = (): MetricasPedidos => ({
-            listaPorSalir: [],
-            listaEntregados: [],
-            listaEnTransito: [],
-            qqPorSalir: 0,
-            qqEntregados: 0,
-            qqEnTransito: 0,
-        });
-        const global = crearVacias();
-        const porUbicacion = new Map<string, MetricasPedidos>();
-
-        const agregar = (metricas: MetricasPedidos, pedido: PedidoOperativo, tipo: 'POR_SALIR' | 'ENTREGADO' | 'TRANSITO') => {
-            const cantidad = pedido.cantidadQq ?? 0;
-            if (tipo === 'POR_SALIR') {
-                metricas.listaPorSalir.push(pedido);
-                metricas.qqPorSalir += cantidad;
-            } else if (tipo === 'ENTREGADO') {
-                metricas.listaEntregados.push(pedido);
-                metricas.qqEntregados += cantidad;
-            } else {
-                metricas.listaEnTransito.push(pedido);
-                metricas.qqEnTransito += cantidad;
-            }
-        };
-
-        for (const pedido of pedidos) {
-            let tipo: 'POR_SALIR' | 'ENTREGADO' | 'TRANSITO' | null = null;
-            if (pedido.estado === 'PENDIENTE') {
-                const fecha = pedido.fechaLlegada;
-                const instante = Date.parse(fecha.includes('Z') ? fecha : `${fecha}Z`);
-                if (Number.isFinite(instante) && instante >= ahoraMs && instante <= ahoraMs + ventanaMs) {
-                    tipo = 'POR_SALIR';
-                }
-            } else if (pedido.estado === 'ENTREGADO' && pedido.fechaEntregaReal) {
-                const fecha = pedido.fechaEntregaReal;
-                const instante = Date.parse(fecha.includes('Z') ? fecha : `${fecha}Z`);
-                if (Number.isFinite(instante) && instante <= ahoraMs && instante >= ahoraMs - ventanaMs) {
-                    tipo = 'ENTREGADO';
-                }
-            } else if (pedido.estado === 'EN_RUTA') {
-                tipo = 'TRANSITO';
-            }
-            if (!tipo) continue;
-
-            agregar(global, pedido, tipo);
-            const clave = claveUbicacion(pedido.ubicacionX, pedido.ubicacionY);
-            let local = porUbicacion.get(clave);
-            if (!local) {
-                local = crearVacias();
-                porUbicacion.set(clave, local);
-            }
-            agregar(local, pedido, tipo);
-        }
-
-        // Los almacenes centrales conservan el comportamiento original:
-        // contabilizan todos los pedidos, sin filtrar por coordenada.
-        return { porUbicacion, global };
-    }, [pedidos, ahoraMs, horasVentana]);
-
-    return (
-        <div className="flex flex-col gap-3 p-3">
-            <IndicadorSemaforoGlobal
-                titulo="Ocupación de almacenes"
-                ocupacion={stock}
-                medida="almacenes"
-                detalle={`${formatoEntero(stock.paquetes)} de ${formatoEntero(stock.capacidad)} paquetes en ${stock.intermedios} intermedios. El central es ilimitado.`}
-            />
-            {/* Controles: Búsqueda y Selector de Horizonte X Horas */}
-            <div className="flex flex-col gap-2">
-                <div className="flex gap-2">
-                    <input
-                        type="text"
-                        placeholder="Buscar almacén..."
-                        value={busqueda}
-                        onChange={(e) => setBusqueda(e.target.value)}
-                        className="px-3 py-1.5 text-sm bg-slate-900 border border-slate-700 rounded text-white w-full"
-                    />
-                    <select
-                        value={filtroTipo}
-                        onChange={(e) => setFiltroTipo(e.target.value as any)}
-                        className="px-2 py-1.5 text-sm bg-slate-900 border border-slate-700 rounded text-white"
-                    >
-                        <option value="TODOS">Todos</option>
-                        <option value="CENTRAL">Central</option>
-                        <option value="INTERMEDIO">Intermedio</option>
-                    </select>
-                </div>
-
-                {/* D07: Botonera interactiva de filtro por Semáforo de Almacén */}
-                <div className="flex flex-col gap-1.5 text-xs bg-slate-900/80 p-2 rounded border border-slate-800 text-slate-300">
-                    <span className="text-[11px] font-semibold text-slate-400">Estado Capacidad:</span>
-                    <div className="flex justify-between gap-1">
-                        {[
-                            { id: 'VERDE', label: 'Verde', color: '#34d399' },
-                            { id: 'AMARILLO', label: 'Amarillo', color: '#fbbf24' },
-                            { id: 'ROJO', label: 'Rojo', color: '#fb7185' },
-                            { id: 'VACIO', label: 'Vacío', color: '#94a3b8' },
-                        ].map((item) => {
-                            const activo = semaforosActivos.includes(item.id as SemaforoFiltro);
-                            return (
-                                <button
-                                    key={item.id}
-                                    type="button"
-                                    onClick={() => toggleSemaforo(item.id as SemaforoFiltro)}
-                                    aria-pressed={activo}
-                                    className="flex-1 flex items-center justify-center px-2 py-1.5 rounded text-[10px] font-semibold border transition-colors"
-                                    style={{
-                                        color: item.color,
-                                        backgroundColor: activo ? `${item.color}20` : `${item.color}08`,
-                                        borderColor: activo ? `${item.color}B3` : `${item.color}45`,
-                                        opacity: activo ? 1 : 0.62,
-                                    }}
-                                >
-                                    {item.label}
-                                </button>
-                            );
-                        })}
-                    </div>
-                </div>
-
-                {/* Requerimiento 1 y 2: Selector de Ventana de X Horas */}
-                <div className="flex items-center justify-between text-xs bg-slate-900/80 p-2 rounded border border-slate-800 text-slate-300">
-                    <span>Horizonte de análisis (hrs):</span>
-                    <select
-                        value={horasVentana}
-                        onChange={(e) => setHorasVentana(Number(e.target.value))}
-                        className="px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white font-bold"
-                    >
-                        <option value={4}>4 horas</option>
-                        <option value={8}>8 horas</option>
-                        <option value={12}>12 horas</option>
-                        <option value={24}>24 horas</option>
-                    </select>
-                </div>
-            </div>
-
-            {/* Lista de Almacenes con métricas y acceso desplegable */}
-            <div className="flex flex-col gap-2 max-h-[520px] overflow-y-auto pr-1">
-                {almacenesFiltrados.map((almacen) => {
-                    const colorHex = COLOR_SEMAFORO[clasificarAlmacen(almacen, rangos)];
-                    const esSeleccionado = seleccion?.tipo === 'almacen' && seleccion.id === almacen.idAlmacen;
-                    const estaExpandido = almacenExpandido === almacen.idAlmacen;
-
-                    const metricas = almacen.tipo === 'CENTRAL'
-                        ? metricasPorUbicacion.global
-                        : metricasPorUbicacion.porUbicacion.get(claveUbicacion(almacen.ubicacionX, almacen.ubicacionY)) ?? METRICAS_VACIAS;
-                    const { listaPorSalir, listaEntregados, listaEnTransito, qqPorSalir, qqEntregados, qqEnTransito } = metricas;
-
-                    const listaDetalle = categoriaActiva === 'POR_SALIR'
-                        ? listaPorSalir
-                        : categoriaActiva === 'ENTREGADOS'
-                            ? listaEntregados
-                            : listaEnTransito;
-                    const qqDetalle = categoriaActiva === 'POR_SALIR'
-                        ? qqPorSalir
-                        : categoriaActiva === 'ENTREGADOS'
-                            ? qqEntregados
-                            : qqEnTransito;
-                    const totalPaginasDetalle = Math.max(1, Math.ceil(listaDetalle.length / TAMANO_PAGINA_DETALLE));
-                    const paginaActualDetalle = Math.min(paginaDetalle, totalPaginasDetalle - 1);
-                    const listaDetalleVisible = listaDetalle.slice(
-                        paginaActualDetalle * TAMANO_PAGINA_DETALLE,
-                        (paginaActualDetalle + 1) * TAMANO_PAGINA_DETALLE
-                    );
-
-                    return (
-                        <div
-                            key={almacen.idAlmacen}
-                            className={`flex flex-col gap-2 p-3 rounded-lg border cursor-pointer transition-all ${
-                                esSeleccionado ? 'bg-slate-800 border-indigo-500 shadow-lg' : 'bg-slate-800/60 border-slate-700/60 hover:bg-slate-800'
-                            }`}
-                            onClick={() => alSeleccionar({ tipo: 'almacen', id: almacen.idAlmacen })}
-                        >
-                            {/* El semáforo se representa únicamente en el valor del stock. */}
-                            <div className="flex items-center">
-                                <div>
-                                    <div className="font-semibold text-sm text-white">{almacen.nombre}</div>
-                                    <div className="text-xs text-slate-400">
-                                        Stock: <span
-                                            className="font-semibold"
-                                            style={almacen.stockActual == null ? undefined : { color: colorHex }}
-                                        >
-                                            {almacen.stockActual ?? 'Ilimitado'}
-                                        </span>
-                                        {almacen.capacidadMaxima ? ` / ${almacen.capacidadMaxima}` : ''}
-                                    </div>
-                                </div>
-                            </div>
-
-                            {/* Botones de acceso rápido a las métricas */}
-                            <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-slate-700/60 text-center text-[11px]">
-                                <button
-                                    type="button"
-                                    onClick={(e) => {
-                                        e.stopPropagation();
-                                        setAlmacenExpandido(estaExpandido && categoriaActiva === 'POR_SALIR' ? null : almacen.idAlmacen);
-                                        setCategoriaActiva('POR_SALIR');
-                                        setPaginaDetalle(0);
-                                    }}
-                                    className={`p-1.5 rounded border transition-colors ${
-                                        estaExpandido && categoriaActiva === 'POR_SALIR'
-                                            ? 'bg-amber-950/80 border-amber-500 text-amber-300'
-                                            : 'bg-slate-900/60 border-slate-800 hover:bg-slate-900 text-slate-300'
-                                    }`}
-                                >
-                                    <span className="block text-[10px] text-slate-400">Por salir (+{horasVentana}h)</span>
-                                    <span className="font-bold text-amber-400">{listaPorSalir.length} envíos</span>
-                                    <span className="block text-[10px] text-slate-400">{qqPorSalir} qq</span>
-                                </button>
-
-                                <button
-                                    type="button"
-                                    onClick={(e) => {
-                                        e.stopPropagation();
-                                        setAlmacenExpandido(estaExpandido && categoriaActiva === 'ENTREGADOS' ? null : almacen.idAlmacen);
-                                        setCategoriaActiva('ENTREGADOS');
-                                        setPaginaDetalle(0);
-                                    }}
-                                    className={`p-1.5 rounded border transition-colors ${
-                                        estaExpandido && categoriaActiva === 'ENTREGADOS'
-                                            ? 'bg-emerald-950/80 border-emerald-500 text-emerald-300'
-                                            : 'bg-slate-900/60 border-slate-800 hover:bg-slate-900 text-slate-300'
-                                    }`}
-                                >
-                                    <span className="block text-[10px] text-slate-400">Entregados (-{horasVentana}h)</span>
-                                    <span className="font-bold text-emerald-400">{listaEntregados.length} envíos</span>
-                                    <span className="block text-[10px] text-slate-400">{qqEntregados} qq</span>
-                                </button>
-
-                                <button
-                                    type="button"
-                                    onClick={(e) => {
-                                        e.stopPropagation();
-                                        setAlmacenExpandido(estaExpandido && categoriaActiva === 'TRANSITO' ? null : almacen.idAlmacen);
-                                        setCategoriaActiva('TRANSITO');
-                                        setPaginaDetalle(0);
-                                    }}
-                                    className={`p-1.5 rounded border transition-colors ${
-                                        estaExpandido && categoriaActiva === 'TRANSITO'
-                                            ? 'bg-sky-950/80 border-sky-500 text-sky-300'
-                                            : 'bg-slate-900/60 border-slate-800 hover:bg-slate-900 text-slate-300'
-                                    }`}
-                                >
-                                    <span className="block text-[10px] text-slate-400">En Tránsito</span>
-                                    <span className="font-bold text-sky-400">{listaEnTransito.length} envíos</span>
-                                    <span className="block text-[10px] text-slate-400">{qqEnTransito} qq</span>
-                                </button>
-                            </div>
-
-                            {/* PANEL DE ACCESO A LISTADO DE ENVÍOS Y PAQUETES (DESPLEGABLE) */}
-                            {estaExpandido && (
-                                <div
-                                    className="flex flex-col gap-2 mt-1 pt-2 border-t border-slate-700 bg-slate-950 p-2.5 rounded-md text-xs"
-                                    onClick={(e) => e.stopPropagation()}
-                                >
-                                    <div className="flex items-center justify-between border-b border-slate-800 pb-1">
-                    <span className="font-semibold text-slate-200">
-                      {categoriaActiva === 'POR_SALIR' && `Envíos por Salir (Próximas ${horasVentana}h)`}
-                        {categoriaActiva === 'ENTREGADOS' && `Envíos Entregados (Últimas ${horasVentana}h)`}
-                        {categoriaActiva === 'TRANSITO' && 'Envíos en Tránsito Activo'}
-                    </span>
-                                        <span className="text-[11px] text-slate-400 font-mono">
-                      {listaDetalle.length} envíos | {qqDetalle} qq
-                    </span>
-                                    </div>
-
-                                    {listaDetalle.length === 0 ? (
-                                        <div className="text-slate-500 italic text-center py-2 text-[11px]">
-                                            No hay paquetes ni envíos registrados en este rango de tiempo.
-                                        </div>
-                                    ) : (
-                                        <div className="flex flex-col gap-1 max-h-36 overflow-y-auto pr-1">
-                                            {listaDetalleVisible.map((p) => (
-                                                <div
-                                                    key={p.idPedido}
-                                                    onClick={() => alSeleccionar({ tipo: 'pedido', id: p.idPedido })}
-                                                    className="flex items-center justify-between bg-slate-900 hover:bg-slate-850 p-1.5 rounded border border-slate-800 text-[11px] transition-colors"
-                                                >
-                                                    <div>
-                                                        <span className="font-semibold text-slate-200">Pedido #{p.idPedido}</span>
-                                                        <span className="text-slate-400 ml-2">({p.idCliente})</span>
-                                                    </div>
-                                                    <div className="text-right">
-                                                        <span className="font-bold text-indigo-400">{p.cantidadQq} qq</span>
-                                                        <span className="text-slate-500 text-[10px] block">{p.estado}</span>
-                                                    </div>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    )}
-                                    {totalPaginasDetalle > 1 && (
-                                        <div className="flex items-center justify-between text-[10px] text-slate-400">
-                                            <button
-                                                type="button"
-                                                disabled={paginaActualDetalle === 0}
-                                                onClick={() => setPaginaDetalle((p) => Math.max(0, p - 1))}
-                                                className="rounded border border-slate-700 px-2 py-1 disabled:opacity-40"
-                                            >Anterior</button>
-                                            <span>Página {paginaActualDetalle + 1} de {totalPaginasDetalle}</span>
-                                            <button
-                                                type="button"
-                                                disabled={paginaActualDetalle + 1 >= totalPaginasDetalle}
-                                                onClick={() => setPaginaDetalle((p) => Math.min(totalPaginasDetalle - 1, p + 1))}
-                                                className="rounded border border-slate-700 px-2 py-1 disabled:opacity-40"
-                                            >Siguiente</button>
-                                        </div>
-                                    )}
-                                </div>
-                            )}
-                        </div>
-                    );
-                })}
-            </div>
+      <div className="space-y-2">
+        <div className="flex gap-2">
+          <input
+            type="search"
+            placeholder="Buscar almacén"
+            aria-label="Buscar almacén"
+            value={busqueda}
+            onChange={(e) => setBusqueda(e.target.value)}
+            className="min-w-0 flex-1 rounded-md border border-borde bg-bg px-2 py-1.5 text-xs text-texto placeholder:text-texto2 focus:border-mint focus:outline-none"
+          />
+          <select
+            aria-label="Tipo de almacén"
+            value={tipo}
+            onChange={(e) => setTipo(e.target.value as typeof tipo)}
+            className="rounded-md border border-borde bg-bg px-2 py-1.5 text-xs text-texto"
+          >
+            <option value="TODOS">Todos</option>
+            <option value="CENTRAL">Central</option>
+            <option value="INTERMEDIO">Intermedio</option>
+          </select>
         </div>
-    );
+        <BotonesSemaforo medida="almacenes" rangos={rangos} activos={niveles} alternar={alternarNivel} />
+        <label className="flex items-center justify-between gap-2 text-texto2">
+          Horizonte de análisis
+          <select value={horas} onChange={(e) => setHoras(Number(e.target.value))} className="rounded-md border border-borde bg-bg px-2 py-1 text-xs text-texto">
+            {HORIZONTES.map((h) => <option key={h} value={h}>{h} horas</option>)}
+          </select>
+        </label>
+      </div>
+
+      {visibles.length === 0 && <p className="py-3 text-center text-texto2">Ningún almacén cumple los filtros.</p>}
+      <ul className="space-y-2">
+        {visibles.map((almacen) => (
+          <li key={almacen.idAlmacen}>
+            <TarjetaAlmacen
+              almacen={almacen}
+              color={COLOR_SEMAFORO[clasificarAlmacen(almacen, rangos)]}
+              nivel={NOMBRE_NIVEL.almacenes[clasificarAlmacen(almacen, rangos)]}
+              metricas={almacen.tipo === 'CENTRAL'
+                ? metricas.global
+                : metricas.porUbicacion.get(claveUbicacion(almacen.ubicacionX, almacen.ubicacionY)) ?? METRICAS_VACIAS}
+              horas={horas}
+              seleccionado={seleccion?.tipo === 'almacen' && seleccion.id === almacen.idAlmacen}
+              categoria={detalle?.idAlmacen === almacen.idAlmacen ? detalle.categoria : null}
+              alElegirCategoria={(categoria) => setDetalle(categoria && { idAlmacen: almacen.idAlmacen, categoria })}
+              alSeleccionar={alSeleccionar}
+            />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/**
+ * Clasifica los pedidos en una sola pasada. El central reúne todos; un
+ * almacén intermedio, los que coinciden con su ubicación.
+ */
+function agruparPedidos(pedidos: PedidoOperativo[], ahora: number | null, horas: number) {
+  const global = sinPedidos();
+  const porUbicacion = new Map<string, Metricas>();
+  if (ahora == null) return { global, porUbicacion };
+
+  const ventana = horas * 3_600_000;
+  const categoriaDe = (p: PedidoOperativo): Categoria | null => {
+    if (p.estado === 'EN_RUTA') return 'TRANSITO';
+    if (p.estado === 'PENDIENTE') {
+      const t = instante(p.fechaLlegada);
+      return t >= ahora && t <= ahora + ventana ? 'POR_SALIR' : null;
+    }
+    if (p.estado === 'ENTREGADO' && p.fechaEntregaReal) {
+      const t = instante(p.fechaEntregaReal);
+      return t <= ahora && t >= ahora - ventana ? 'ENTREGADOS' : null;
+    }
+    return null;
+  };
+
+  for (const pedido of pedidos) {
+    const categoria = categoriaDe(pedido);
+    if (!categoria) continue;
+    const clave = claveUbicacion(pedido.ubicacionX, pedido.ubicacionY);
+    let local = porUbicacion.get(clave);
+    if (!local) porUbicacion.set(clave, (local = sinPedidos()));
+    for (const metricas of [global, local]) {
+      metricas[categoria].pedidos.push(pedido);
+      metricas[categoria].paquetes += pedido.cantidadQq ?? 0;
+    }
+  }
+  return { global, porUbicacion };
+}
+
+function TarjetaAlmacen({ almacen, color, nivel, metricas, horas, seleccionado, categoria, alElegirCategoria, alSeleccionar }: {
+  almacen: AlmacenOperativo;
+  color: string;
+  nivel: string;
+  metricas: Metricas;
+  horas: number;
+  seleccionado: boolean;
+  categoria: Categoria | null;
+  alElegirCategoria: (categoria: Categoria | null) => void;
+  alSeleccionar: (s: Seleccion) => void;
+}) {
+  const ilimitado = esIlimitado(almacen);
+  return (
+    <article className={`rounded-lg border bg-panel2 ${seleccionado ? 'border-mint' : 'border-borde'}`}>
+      <button
+        type="button"
+        onClick={() => alSeleccionar({ tipo: 'almacen', id: almacen.idAlmacen })}
+        aria-pressed={seleccionado}
+        title="Ubicar en el mapa"
+        className="flex w-full items-baseline justify-between gap-3 rounded-t-lg px-3 pt-2.5 pb-2 text-left hover:bg-panel"
+      >
+        <span className="text-sm font-semibold text-texto">{almacen.nombre}</span>
+        <span className="text-texto2">
+          {ilimitado ? (
+            'Stock ilimitado'
+          ) : (
+            <>
+              <span className="font-semibold tabular-nums" style={{ color }}>{formatoEntero(almacen.stockActual)}</span>
+              {' '}de <span className="tabular-nums">{formatoEntero(almacen.capacidadMaxima)}</span> paq ·{' '}
+              <span className="font-semibold" style={{ color }}>{nivel}</span>
+            </>
+          )}
+        </span>
+      </button>
+
+      <div className="grid grid-cols-3 gap-1.5 px-3 pb-2.5">
+        {CATEGORIAS.map((c) => {
+          const abierta = categoria === c.id;
+          const grupo = metricas[c.id];
+          return (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => alElegirCategoria(abierta ? null : c.id)}
+              aria-expanded={abierta}
+              className={`rounded-md border px-1 py-1.5 text-center text-[11px] text-texto2 ${abierta ? 'border-texto2 bg-panel' : 'border-borde bg-bg hover:border-texto2'}`}
+            >
+              <span className="block whitespace-nowrap">{c.corto(horas)}</span>
+              <span className={`block text-xs font-bold ${c.clase}`}>{formatoEntero(grupo.pedidos.length)} envíos</span>
+              <span className="block">{formatoEntero(grupo.paquetes)} paq</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {categoria && (
+        <DetalleEnvios
+          key={categoria}
+          titulo={CATEGORIAS.find((c) => c.id === categoria)!.titulo(horas)}
+          grupo={metricas[categoria]}
+          alElegirPedido={(id) => alSeleccionar({ tipo: 'pedido', id })}
+        />
+      )}
+    </article>
+  );
+}
+
+function DetalleEnvios({ titulo, grupo, alElegirPedido }: { titulo: string; grupo: Grupo; alElegirPedido: (id: number) => void }) {
+  const [pagina, setPagina] = useState(0);
+  const paginas = Math.max(1, Math.ceil(grupo.pedidos.length / TAMANO_PAGINA_DETALLE));
+  const actual = Math.min(pagina, paginas - 1);
+  const inicio = actual * TAMANO_PAGINA_DETALLE;
+  return (
+    <div className="space-y-2 border-t border-borde px-3 py-2.5">
+      <p className="flex items-baseline justify-between gap-2">
+        <span className="font-semibold text-texto">{titulo}</span>
+        <span className="font-mono text-[11px] text-texto2">{formatoEntero(grupo.pedidos.length)} envíos, {formatoEntero(grupo.paquetes)} paq</span>
+      </p>
+      {grupo.pedidos.length === 0 ? (
+        <p className="py-1 text-center text-[11px] text-texto2">No hay envíos en este rango de tiempo.</p>
+      ) : (
+        <ul className="max-h-48 space-y-1 overflow-y-auto overscroll-contain pr-1">
+          {grupo.pedidos.slice(inicio, inicio + TAMANO_PAGINA_DETALLE).map((p) => (
+            <li key={p.idPedido}>
+              <button
+                type="button"
+                onClick={() => alElegirPedido(p.idPedido)}
+                className="flex w-full items-baseline justify-between gap-2 rounded-md border border-borde bg-bg px-2 py-1 text-left text-[11px] hover:border-texto2"
+              >
+                <span className="min-w-0 truncate"><span className="font-mono font-semibold text-texto">#{p.idPedido}</span> <span className="text-texto2">{p.idCliente}</span></span>
+                <span className="shrink-0 font-mono text-texto">{formatoEntero(p.cantidadQq)} paq</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {paginas > 1 && (
+        <div className="flex items-center justify-between text-[11px] text-texto2">
+          <button type="button" disabled={actual === 0} onClick={() => setPagina(actual - 1)} className="rounded border border-borde px-2 py-1 disabled:opacity-40">Anterior</button>
+          <span>Página {actual + 1} de {paginas}</span>
+          <button type="button" disabled={actual + 1 >= paginas} onClick={() => setPagina(actual + 1)} className="rounded border border-borde px-2 py-1 disabled:opacity-40">Siguiente</button>
+        </div>
+      )}
+    </div>
+  );
 }

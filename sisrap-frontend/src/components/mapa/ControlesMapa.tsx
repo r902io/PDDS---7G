@@ -32,7 +32,7 @@ export function ControlesMapa({ zoom, encuadrar, acercar, alejar, pantalla, leye
         <section
           id="ventana-mapa"
           aria-label={ventana === 'leyenda' ? 'Leyenda' : 'Filtros'}
-          className="mb-2 flex max-h-[min(70vh,560px)] w-[340px] max-w-full flex-col rounded-lg border border-borde bg-panel/95 shadow-2xl"
+          className={`mb-2 flex max-h-[min(70vh,560px)] max-w-full flex-col rounded-lg border border-borde bg-panel/95 shadow-2xl ${ventana === 'leyenda' ? 'w-[520px]' : 'w-[340px]'}`}
         >
           <header className="flex shrink-0 items-center justify-between border-b border-borde py-1.5 pl-3 pr-2">
             <h2 className="text-sm font-semibold text-texto">{ventana === 'leyenda' ? 'Leyenda' : 'Filtros'}</h2>
@@ -40,7 +40,7 @@ export function ControlesMapa({ zoom, encuadrar, acercar, alejar, pantalla, leye
               <IconoCerrar tamano={15} />
             </button>
           </header>
-          <div className="relative min-h-0 overflow-y-auto p-3 text-xs">{ventana === 'leyenda' ? leyenda : filtros}</div>
+          <div className="@container relative min-h-0 overflow-y-auto p-3 text-xs">{ventana === 'leyenda' ? leyenda : filtros}</div>
         </section>
       )}
 
@@ -70,7 +70,7 @@ export function ControlesMapa({ zoom, encuadrar, acercar, alejar, pantalla, leye
             <IconoCapas tamano={16} /> <span>Leyenda</span>
           </Control>
           <Control
-            etiqueta={filtrosActivos > 0 ? `Filtros, ${filtrosActivos} activos` : 'Filtros'}
+            etiqueta={filtrosActivos > 0 ? `Filtros, ${filtrosActivos} ${filtrosActivos === 1 ? 'activo' : 'activos'}` : 'Filtros'}
             alPulsar={() => alternar('filtros')}
             abierto={ventana === 'filtros'}
           >

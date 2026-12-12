@@ -1,50 +1,43 @@
-import type { FiltrosOperacion, SemaforoFiltro, TipoFlota } from '../../types/api';
+import type { ReactNode } from 'react';
 import type { useFiltrosOperacion } from '../../estado/filtros';
-
-const TIPOS: Array<{ id: TipoFlota; texto: string }> = [
-  { id: 'AUTO', texto: 'Autos' },
-  { id: 'MOTO', texto: 'Motos' },
-  { id: 'BICICLETA', texto: 'Bicicletas' },
-];
-const CARGA: Array<{ id: SemaforoFiltro; texto: string; clase: string }> = [
-  { id: 'VACIO', texto: 'Vacía', clase: 'text-texto2' },
-  { id: 'VERDE', texto: 'Baja', clase: 'text-mint' },
-  { id: 'AMARILLO', texto: 'Media', clase: 'text-ambar' },
-  { id: 'ROJO', texto: 'Alta', clase: 'text-rojo' },
-];
+import { useRangosAlmacenes, useRangosSemaforo } from '../../estado/SemaforoVehiculos';
+import { BotonesSemaforo, BotonesTipoUnidad } from '../panel/BotonesSemaforo';
 
 /** Contenido de la ventana "Filtros" del mapa. Lo que se oculta aquí se oculta también en las listas. */
 export function VentanaFiltros({ filtros, alternar, restablecer, activos }: ReturnType<typeof useFiltrosOperacion>) {
-  const boton = (activo: boolean, clase: string) =>
-    `flex-1 rounded border px-2 py-1.5 text-xs font-semibold ${clase} ${activo ? 'border-current bg-panel2' : 'border-borde opacity-60'}`;
+  const rangosUnidades = useRangosSemaforo();
+  const rangosAlmacenes = useRangosAlmacenes();
   return (
     <div className="space-y-3">
       <Grupo titulo="Tipo de unidad">
-        {TIPOS.map(({ id, texto }) => (
-          <button key={id} type="button" aria-pressed={filtros.tiposVehiculo.includes(id)} onClick={() => alternar('tiposVehiculo', id)}
-            className={boton(filtros.tiposVehiculo.includes(id), 'text-texto')}>{texto}</button>
-        ))}
+        <BotonesTipoUnidad activos={filtros.tiposVehiculo} alternar={(t) => alternar('tiposVehiculo', t)} />
       </Grupo>
-      {(['semaforoVehiculos', 'semaforoAlmacenes'] as Array<Exclude<keyof FiltrosOperacion, 'tiposVehiculo'>>).map((campo) => (
-        <Grupo key={campo} titulo={campo === 'semaforoVehiculos' ? 'Carga de unidades' : 'Ocupación de almacenes'}>
-          {CARGA.map(({ id, texto, clase }) => (
-            <button key={id} type="button" aria-pressed={filtros[campo].includes(id)} onClick={() => alternar(campo, id)}
-              className={boton(filtros[campo].includes(id), clase)}>{texto}</button>
-          ))}
-        </Grupo>
-      ))}
-      <button type="button" onClick={restablecer} disabled={activos === 0} className="text-xs text-azul underline disabled:text-texto2 disabled:no-underline">
-        Restablecer
-      </button>
+      <Grupo titulo="Carga de unidades">
+        <BotonesSemaforo medida="unidades" rangos={rangosUnidades} activos={filtros.semaforoVehiculos} alternar={(n) => alternar('semaforoVehiculos', n)} />
+      </Grupo>
+      <Grupo titulo="Ocupación de almacenes">
+        <BotonesSemaforo medida="almacenes" rangos={rangosAlmacenes} activos={filtros.semaforoAlmacenes} alternar={(n) => alternar('semaforoAlmacenes', n)} />
+      </Grupo>
+      <div className="flex items-center justify-between gap-3 border-t border-borde pt-2">
+        <p className="text-[11px] leading-snug text-texto2">Valen para el mapa y para las listas del panel.</p>
+        <button
+          type="button"
+          onClick={restablecer}
+          disabled={activos === 0}
+          className="shrink-0 rounded-md border border-borde px-2.5 py-1 font-medium text-texto enabled:hover:border-texto2 disabled:text-texto2/60"
+        >
+          Restablecer
+        </button>
+      </div>
     </div>
   );
 }
 
-function Grupo({ titulo, children }: { titulo: string; children: React.ReactNode }) {
+function Grupo({ titulo, children }: { titulo: string; children: ReactNode }) {
   return (
     <div>
-      <h3 className="mb-1.5 text-xs font-semibold text-texto2">{titulo}</h3>
-      <div className="flex gap-1.5">{children}</div>
+      <h3 className="mb-1.5 font-semibold text-texto">{titulo}</h3>
+      {children}
     </div>
   );
 }

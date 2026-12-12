@@ -1,11 +1,13 @@
 import { useRangosSemaforo, clasificarVehiculo, filtrarPorRangos } from '../../estado/SemaforoVehiculos';
 import { memo, useMemo, useState } from 'react';
 import type { VehiculoSnapshot } from '../../types/api';
+import { BotonesSemaforo, BotonesTipoUnidad } from './BotonesSemaforo';
 import { IndicadorSemaforoGlobal } from './IndicadorSemaforoGlobal';
 import type { SemaforoFiltro } from '../../types/api';
 import { usePreferencia } from '../../hooks/usePreferencia';
 import { formatoDecimal, formatoEntero, formatoHora, partesFechaHora } from '../../utilitarios/formato';
 import { ocupacionFlota } from '../../utilitarios/ocupacion';
+import { COLOR_SEMAFORO, describirNivel } from '../../utilitarios/semaforo';
 import {
   CAMPOS_ORDEN_UNIDADES,
   colorDeVehiculo,
@@ -15,9 +17,6 @@ import {
   valorBusqueda,
   RANGOS_DISTANCIA_KM,
   FILTROS_LISTA_UT_INICIAL,
-  ORDEN_TIPOS,
-  ETIQUETA_TIPO,
-  COLOR_TIPO,
   type CampoOrdenUnidad,
   type SentidoOrden,
   type FiltrosListaUT,
@@ -60,13 +59,6 @@ const COLUMNAS: Array<{ campo: CampoOrdenUnidad; etiqueta: string; ayuda: string
   { campo: 'horaLlegadaEstimada', etiqueta: 'Llegada', ayuda: 'Hora de llegada a su destino inmediato, cliente o almacén' },
   { campo: 'distanciaPorRecorrerKm', etiqueta: 'Por rec.', ayuda: 'Kilómetros que faltan para llegar a su destino' },
   { campo: 'distanciaRecorridaKm', etiqueta: 'Recorr.', ayuda: 'Kilómetros recorridos desde su salida' },
-];
-
-const SEMAFOROS: Array<{ id: SemaforoFiltro; etiqueta: string; color: string }> = [
-  { id: 'VACIO', etiqueta: 'Vacío', color: '#9ca3af' },
-  { id: 'VERDE', etiqueta: 'Baja', color: '#22c55e' },
-  { id: 'AMARILLO', etiqueta: 'Media', color: '#f59e0b' },
-  { id: 'ROJO', etiqueta: 'Alta', color: '#ef4444' },
 ];
 
 function ordenValido(valor: unknown): boolean {
@@ -229,49 +221,13 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, vehiculo
           <div className="px-2 pb-2 space-y-2">
             
             <div>
-              <span className="text-[10px] text-texto2 block mb-1">Tipo de UT</span>
-              <div className="flex gap-1">
-                {ORDEN_TIPOS.map((tipo) => {
-                  const activo = filtros.tipos.includes(tipo);
-                  return (
-                    <button
-                      key={tipo}
-                      type="button"
-                      onClick={() => alternarTipo(tipo)}
-                      aria-pressed={activo}
-                      className={`flex-1 py-1 rounded text-[10px] font-semibold border transition-colors ${
-                        activo ? 'border-texto text-texto' : 'border-borde text-texto2 opacity-50'
-                      }`}
-                      style={activo ? { backgroundColor: `${COLOR_TIPO[tipo]}22` } : undefined}
-                    >
-                      {ETIQUETA_TIPO[tipo]}
-                    </button>
-                  );
-                })}
-              </div>
+              <span className="text-[11px] text-texto2 block mb-1">Tipo de unidad</span>
+              <BotonesTipoUnidad activos={filtros.tipos} alternar={alternarTipo} />
             </div>
-            
+
             <div>
-              <span className="text-[10px] text-texto2 block mb-1">Semáforo de capacidad</span>
-              <div className="flex gap-1">
-                {SEMAFOROS.map((s) => {
-                  const activo = filtros.semaforos.includes(s.id);
-                  return (
-                    <button
-                      key={s.id}
-                      type="button"
-                      onClick={() => alternarSemaforo(s.id)}
-                      aria-pressed={activo}
-                      className={`flex-1 flex items-center justify-center gap-1 py-1 rounded text-[10px] font-semibold border transition-colors ${
-                        activo ? 'border-texto text-texto' : 'border-borde text-texto2 opacity-50'
-                      }`}
-                    >
-                      <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: s.color }} />
-                      {s.etiqueta}
-                    </button>
-                  );
-                })}
-              </div>
+              <span className="text-[11px] text-texto2 block mb-1">Carga</span>
+              <BotonesSemaforo medida="unidades" rangos={rangos} activos={filtros.semaforos} alternar={alternarSemaforo} />
             </div>
             
             <div>
@@ -391,16 +347,15 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, vehiculo
 const SinDato = () => <span className="text-[10px] text-texto2 italic">Sin dato</span>;
 
 function CeldaOcupacion({ v }: { v: VehiculoSnapshot }) {
+  const rangos = useRangosSemaforo();
   const pct = ocupacionVehiculo(v);
-  const sem = clasificarVehiculo(v, useRangosSemaforo());
-  const color = SEMAFOROS.find((s) => s.id === sem)?.color ?? '#9ca3af';
+  const nivel = clasificarVehiculo(v, rangos);
   return (
     <td className="px-0.5 py-1 text-right align-top whitespace-nowrap">
       {pct == null ? (
         <SinDato />
       ) : (
-        <span className="inline-flex items-center justify-end gap-1 font-mono text-texto">
-          <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: color }} />
+        <span className="font-mono font-semibold" style={{ color: COLOR_SEMAFORO[nivel] }} title={describirNivel('unidades', nivel, rangos)}>
           {formatoDecimal(pct)}%
         </span>
       )}
