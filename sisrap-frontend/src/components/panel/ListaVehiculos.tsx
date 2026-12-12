@@ -83,28 +83,34 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
   const [filtros, setFiltros] = usePreferencia<FiltrosListaUT>('sisrap.lista-unidades.filtros', FILTROS_LISTA_UT_INICIAL, filtrosValidos);
   const [busqueda, setBusqueda] = useState<Busqueda>(BUSQUEDA_INICIAL);
   const [mostrarFiltros, setMostrarFiltros] = useState(false);
+  const minTexto = busqueda.min.trim();
+  const maxTexto = busqueda.max.trim();
+  const min = minTexto === '' ? null : Number(minTexto);
+  const max = maxTexto === '' ? null : Number(maxTexto);
+  const minValido = min != null && Number.isFinite(min);
+  const maxValido = max != null && Number.isFinite(max);
+  const busquedaActiva = minValido || maxValido;
 
-  const filas = useMemo(
-    () => ordenarUnidades(filtrarPorRangos(vehiculos, filtros, rangos), orden.campo, orden.sentido),
-    [vehiculos, filtros, orden.campo, orden.sentido, rangos]
-  );
+  // Los filtros permanentes y la búsqueda por distancia/minutos reducen la lista.
+  // La tabla conserva un contenedor con scroll para no desbordar el panel izquierdo.
+  const filas = useMemo(() => {
+    let resultado = filtrarPorRangos(vehiculos, filtros, rangos);
 
-  const min = busqueda.min.trim() === '' ? null : Number(busqueda.min);
-  const max = busqueda.max.trim() === '' ? null : Number(busqueda.max);
-  const busquedaActiva = min != null || max != null;
-
-  const coincide = useMemo(() => {
-    const set = new Set<string>();
-    if (!busquedaActiva) return set;
-    for (const v of filas) {
-      const val = valorBusqueda(v, busqueda.criterio, busqueda.referencia, reloj);
-      if (val == null) continue;
-      if (min != null && val < min) continue;
-      if (max != null && val > max) continue;
-      set.add(v.idVehiculo);
+    if (busquedaActiva) {
+      resultado = resultado.filter((v) => {
+        const valor = valorBusqueda(v, busqueda.criterio, busqueda.referencia, reloj);
+        if (valor == null) return false;
+        if (minValido && valor < min!) return false;
+        if (maxValido && valor > max!) return false;
+        return true;
+      });
     }
-    return set;
-  }, [filas, busqueda.criterio, busqueda.referencia, reloj, min, max, busquedaActiva]);
+
+    return ordenarUnidades(resultado, orden.campo, orden.sentido);
+  }, [
+    vehiculos, filtros, rangos, orden.campo, orden.sentido,
+    busqueda.criterio, busqueda.referencia, reloj, min, max, minValido, maxValido, busquedaActiva,
+  ]);
 
   const alOrdenar = (campo: CampoOrdenUnidad) => {
     const invertir = orden.campo === campo && orden.sentido === 'asc';
@@ -136,9 +142,8 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
   const unidadMin = busqueda.criterio === 'MINUTOS' ? 'min' : 'km';
 
   return (
-    <div className="space-y-2" onChangeCapture={() => { if (idSeleccionado) alSeleccionar(idSeleccionado); }}> 
-      
-      <div className="bg-panel2/70 border border-borde rounded-md p-2 space-y-1.5">
+    <div className="h-full min-h-0 flex flex-col gap-2" onChangeCapture={() => { if (idSeleccionado) alSeleccionar(idSeleccionado); }}> 
+      <div className="shrink-0 bg-panel2/70 border border-borde rounded-md p-2 space-y-1.5">
         <span className="text-[10px] font-bold text-texto2 block">BUSCAR POR DISTANCIA</span>
         <div className="flex flex-wrap gap-1">
           <select
@@ -193,13 +198,13 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
         </div>
         {busquedaActiva && (
           <p className="text-[10px] text-texto2">
-            {coincide.size} UT resaltada{coincide.size === 1 ? '' : 's'} de {filas.length}.
+            {filas.length} UT coinciden con la búsqueda.
           </p>
         )}
       </div>
 
       
-      <div className="bg-panel2/70 border border-borde rounded-md">
+      <div className="shrink-0 bg-panel2/70 border border-borde rounded-md">
         <button
           type="button"
           onClick={() => { setMostrarFiltros((v) => !v); if (idSeleccionado) alSeleccionar(idSeleccionado); }}
@@ -296,7 +301,7 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
       </div>
 
       
-      <div className="max-h-72 overflow-y-auto border border-borde rounded-md">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain border border-borde rounded-md">
         <table className="w-full table-fixed text-[11px] border-collapse">
           <thead>
             <tr>
@@ -332,7 +337,6 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
               </tr>
             ) : (
               filas.map((v) => {
-                const resaltada = coincide.has(v.idVehiculo);
                 const seleccionada = idSeleccionado === v.idVehiculo;
                 return (
                   <tr
@@ -341,7 +345,7 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
                     title={`${v.idVehiculo}, ${etiquetaEstadoVehiculo(v.estado)}. Clic para ubicarla en el mapa.`}
                     className={`cursor-pointer border-b border-borde/50 last:border-b-0 hover:bg-panel ${
                       seleccionada ? 'bg-panel outline outline-1 -outline-offset-1 outline-mint' : ''
-                    } ${resaltada && !seleccionada ? 'bg-ambar/10' : ''}`}
+                    }`}
                   >
                     <td className="px-1 py-1 align-top">
                       <button
@@ -369,10 +373,6 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
           </tbody>
         </table>
       </div>
-      <p className="mt-1.5 text-[10px] text-texto2 leading-snug">
-        La búsqueda resalta coincidencias sin quitar filas; los filtros sí reducen la lista y se mantienen al cerrar el panel.
-        El origen es el almacén central del que sale cada UT.
-      </p>
     </div>
   );
 });

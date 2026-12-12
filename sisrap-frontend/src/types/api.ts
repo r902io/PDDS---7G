@@ -63,6 +63,43 @@ export interface VehiculoSnapshot {
   distanciaPorRecorrerKm?: number | null;
 }
 
+/** Tramo confirmado por el motor para reproducción local en Canvas. */
+export interface MovimientoVehiculo {
+  idVehiculo: string;
+  secuencia: number;
+  origen: PuntoSimulacion;
+  destino: PuntoSimulacion;
+  inicioSimulado: FechaHoraLocal;
+  finSimulado: FechaHoraLocal;
+}
+
+/** Lote acotado de tramos emitidos durante un ciclo del motor. */
+export interface LoteMovimientosVehiculo {
+  idSimulacion: number;
+  movimientos: MovimientoVehiculo[];
+}
+
+/** Evento leído desde el registro compartido de una corrida. */
+export interface EventoSimulacion {
+  idEvento: number;
+  tipo: 'MOVIMIENTOS' | 'ESTADO';
+  relojSimulado: FechaHoraLocal;
+  contenido: LoteMovimientosVehiculo | SnapshotSimulacion;
+}
+
+export interface PaginaEventosSimulacion {
+  eventos: EventoSimulacion[];
+  siguienteCursor: number;
+  hayMas: boolean;
+}
+
+/** Notificación SSE pequeña; el contenido completo se recupera por cursor. */
+export interface NotificacionSimulacion {
+  snapshot: SnapshotSimulacion;
+  ultimoIdEvento: number;
+  instanteServidorEpochMs: number;
+}
+
 /** VentanaEnvios: filtro por tiempo, medido con el reloj simulado. */
 export type VentanaEnvios = 'TODOS' | 'ENTREGADOS' | 'POR_ENTREGAR';
 
@@ -156,6 +193,8 @@ export interface SnapshotSimulacion {
   vehiculos: VehiculoSnapshot[];
   mensaje: string | null;
   indicadores?: IndicadoresOperacion | null;
+  /** Cambia ante operaciones forzadas para refrescar averías y bloqueos sin polling. */
+  revisionOperativa: number;
 }
 
 export interface IndicadoresOperacion {

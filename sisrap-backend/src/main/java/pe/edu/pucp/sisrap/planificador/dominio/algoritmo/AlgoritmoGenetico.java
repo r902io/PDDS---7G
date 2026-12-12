@@ -6,11 +6,16 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
+import java.time.Duration;
+import java.time.LocalDateTime;
 
+import pe.edu.pucp.sisrap.almacen.dominio.Almacen;
+import pe.edu.pucp.sisrap.flota.dominio.Vehiculo;
 import pe.edu.pucp.sisrap.parametros.dominio.ParametrosAlgoritmo;
 import pe.edu.pucp.sisrap.pedido.dominio.Pedido;
 import pe.edu.pucp.sisrap.planificador.dominio.construccion.ConstructorVoraz;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.ContextoPlanificacion;
+import pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.Individuo;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.PuntoConvergencia;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.Ruta;
@@ -37,51 +42,230 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
     private boolean quedaTiempo() {
         return !Thread.currentThread().isInterrupted() && System.nanoTime() < finBusqueda;
     }
-    private final java.util.Map<Solucion, Calidad> calidades = new java.util.IdentityHashMap<>();
     private List<Pedido> urgentes = List.of();
     private final java.util.Map<Long, Integer> ordenUrgente = new java.util.HashMap<>();
-
-    private record Calidad(int violaciones, int tardios, int noAsignados,
-                           List<Boolean> cobertura, double retraso, double margen) { }
 
     /** El flujo experimental conserva su selección y construcción originales. */
     private void prepararContexto(ContextoPlanificacion contexto) {
         contextoOperativo = contexto.respetarPosicionVehiculo() ? contexto : null;
-        calidades.clear();
         ordenUrgente.clear();
         if (contextoOperativo == null) return;
         urgentes = ConstructorVoraz.ordenarPorUrgencia(contexto);
         for (int i = 0; i < urgentes.size(); i++) ordenUrgente.put(urgentes.get(i).getIdPedido(), i);
     }
 
-    private double horasHastaLimite(Pedido pedido) {
-        return java.time.Duration.between(contextoOperativo.instante(), pedido.getFechaLimite())
-                .toNanos() / 3_600_000_000_000.0;
+    /**
+     * Orden preliminar de vehículos: primero los que pueden cumplir el plazo y,
+     * entre ellos, los de menor costo estimado. El orden solo acelera la búsqueda;
+     * la selección definitiva sigue calculando la ruta completa y comparando
+     * tardanzas y costo real.
+     *
+     * Antes se ordenaba exclusivamente por tiempo de viaje. Como la planificación
+     * operativa tiene un presupuesto de ejecución acotado, el recorrido se agotaba al
+     * evaluar autos/motos rápidos y muchas veces ni siquiera alcanzaba a evaluar
+     * bicicletas, aunque estas pudieran cumplir un pedido de 36 horas por mucho
+     * menos dinero.
+     */
+    private record PrioridadVehiculo(int indice, double retrasoEstimadoHoras,
+                                     double costoEstimado, double tarifaPorKm,
+                                     double llegadaEstimadaHoras) { }
+
+    private List<Integer> ordenarRutasPorPlazoYCosto(List<Ruta> rutas, Pedido pedido) {
+        List<PrioridadVehiculo> prioridades = new ArrayList<>(rutas.size());
+        for (int i = 0; i < rutas.size(); i++) {
+            prioridades.add(estimarPrioridadVehiculo(i, rutas.get(i), pedido));
+        }
+        prioridades.sort((a, b) -> {
+            boolean aCumple = a.retrasoEstimadoHoras() <= 1e-9;
+            boolean bCumple = b.retrasoEstimadoHoras() <= 1e-9;
+            int c = Boolean.compare(bCumple, aCumple); // factibles primero
+            if (c != 0) return c;
+            // Cuando ambos cumplen, el costo manda; la rapidez solo desempata.
+            if (aCumple) {
+                c = Double.compare(a.costoEstimado(), b.costoEstimado());
+                if (c != 0) return c;
+                // Si el costo total estimado empata, desempata a favor de la
+                // tarifa/km menor antes de privilegiar la rapidez del vehículo.
+                c = Double.compare(a.tarifaPorKm(), b.tarifaPorKm());
+                if (c != 0) return c;
+                c = Double.compare(a.llegadaEstimadaHoras(), b.llegadaEstimadaHoras());
+            } else {
+                // Si ninguno cumple, minimizar primero el incumplimiento y después el costo.
+                c = Double.compare(a.retrasoEstimadoHoras(), b.retrasoEstimadoHoras());
+                if (c != 0) return c;
+                c = Double.compare(a.costoEstimado(), b.costoEstimado());
+                if (c != 0) return c;
+                c = Double.compare(a.tarifaPorKm(), b.tarifaPorKm());
+                if (c != 0) return c;
+                c = Double.compare(a.llegadaEstimadaHoras(), b.llegadaEstimadaHoras());
+            }
+            return c != 0 ? c : Integer.compare(a.indice(), b.indice());
+        });
+        return prioridades.stream().map(PrioridadVehiculo::indice).toList();
+    }
+
+    /** Estimación barata usada únicamente para decidir qué candidatos evaluar primero. */
+    private PrioridadVehiculo estimarPrioridadVehiculo(int indice, Ruta ruta, Pedido pedido) {
+        Vehiculo vehiculo = ruta.getVehiculo();
+        if (!vehiculo.isDisponible()
+                || ruta.cargaTotal() + pedido.getCantidadQq() > vehiculo.getCapacidadPaquetes()) {
+            return new PrioridadVehiculo(indice, Double.POSITIVE_INFINITY,
+                    Double.POSITIVE_INFINITY, vehiculo.getCostoPorKm(), Double.POSITIVE_INFINITY);
+        }
+
+        double mejorRetraso = Double.POSITIVE_INFINITY;
+        double mejorCosto = Double.POSITIVE_INFINITY;
+        double mejorLlegada = Double.POSITIVE_INFINITY;
+        double kmPorNodo = contextoOperativo.reglas().distanciaNodoKm();
+        LocalDateTime instante = contextoOperativo.instante();
+
+        if (ruta.getSecuenciaPedidos().isEmpty()) {
+            for (Almacen almacen : contextoOperativo.getAlmacenes()) {
+                if (!almacen.tieneStockDisponible()) continue;
+                if (almacen.getCapacidadMaxima() != null
+                        && (almacen.getStockActual() == null
+                        || almacen.getStockActual() < pedido.getCantidadQq())) continue;
+
+                double nodosHastaPedido = vehiculo.getPosicionActual()
+                        .distanciaManhattan(almacen.getUbicacion())
+                        + almacen.getUbicacion().distanciaManhattan(pedido.getUbicacion());
+                double horasViaje = nodosHastaPedido * kmPorNodo / vehiculo.getVelocidadKmh();
+                LocalDateTime llegada = JornadaOperativa.avanzar(instante, horasViaje);
+                if (llegada.isBefore(pedido.getFechaLlegada())) llegada = pedido.getFechaLlegada();
+
+                double retraso = Math.max(0.0, Duration.between(pedido.getFechaLimite(), llegada)
+                        .toNanos() / 3_600_000_000_000.0);
+                double distanciaTotalNodos = nodosHastaPedido;
+                if (contextoOperativo.reglas().incluirRetorno()) {
+                    double retorno = contextoOperativo.getAlmacenes().stream()
+                            .filter(Almacen::tieneStockDisponible)
+                            .mapToDouble(a -> pedido.getUbicacion().distanciaManhattan(a.getUbicacion()))
+                            .min().orElse(0.0);
+                    distanciaTotalNodos += retorno;
+                }
+                double costo = distanciaTotalNodos * kmPorNodo * vehiculo.getCostoPorKm();
+                double llegadaHoras = Duration.between(instante, llegada)
+                        .toNanos() / 3_600_000_000_000.0;
+                if (compararPrioridad(retraso, costo, llegadaHoras,
+                        mejorRetraso, mejorCosto, mejorLlegada) < 0) {
+                    mejorRetraso = retraso;
+                    mejorCosto = costo;
+                    mejorLlegada = llegadaHoras;
+                }
+            }
+        } else {
+            // Para una ruta ya ocupada se estima el costo marginal de insertar
+            // el nuevo pedido en cada posición de la secuencia actual. También
+            // se conserva el retraso que ya acumulan los pedidos de esa ruta.
+            ruta.recalcular();
+            List<Pedido> secuencia = ruta.getSecuenciaPedidos();
+            Almacen origen = ruta.getAlmacenOrigen();
+            for (int posicion = 0; posicion <= secuencia.size(); posicion++) {
+                LocalDateTime momento = instante;
+                pe.edu.pucp.sisrap.geografia.dominio.Nodo anterior = ruta.isPasarPorAlmacenOrigen()
+                        ? origen.getUbicacion() : ruta.getPosicionInicio();
+                double distanciaPrefijoNodos = 0.0;
+                if (ruta.isPasarPorAlmacenOrigen()) {
+                    double tramoInicial = ruta.getPosicionInicio().distanciaManhattan(origen.getUbicacion());
+                    distanciaPrefijoNodos += tramoInicial;
+                    momento = JornadaOperativa.avanzar(momento,
+                            tramoInicial * kmPorNodo / vehiculo.getVelocidadKmh());
+                }
+                for (int j = 0; j < posicion; j++) {
+                    Pedido previo = secuencia.get(j);
+                    double tramo = anterior.distanciaManhattan(previo.getUbicacion());
+                    distanciaPrefijoNodos += tramo;
+                    momento = JornadaOperativa.avanzar(momento,
+                            tramo * kmPorNodo / vehiculo.getVelocidadKmh());
+                    if (momento.isBefore(previo.getFechaLlegada())) momento = previo.getFechaLlegada();
+                    momento = JornadaOperativa.avanzar(momento, contextoOperativo.reglas().servicioHoras());
+                    anterior = previo.getUbicacion();
+                }
+                double tramoNuevo = anterior.distanciaManhattan(pedido.getUbicacion());
+                LocalDateTime llegada = JornadaOperativa.avanzar(momento,
+                        tramoNuevo * kmPorNodo / vehiculo.getVelocidadKmh());
+                if (llegada.isBefore(pedido.getFechaLlegada())) llegada = pedido.getFechaLlegada();
+                // Para ordenar candidatos solo se mide el retraso marginal
+                // del pedido nuevo; no se castiga otra vez a rutas que ya
+                // tenían entregas tardías antes de esta inserción.
+                double retraso = Math.max(0.0, Duration.between(pedido.getFechaLimite(), llegada)
+                        .toNanos() / 3_600_000_000_000.0);
+
+                pe.edu.pucp.sisrap.geografia.dominio.Nodo siguiente = posicion < secuencia.size()
+                        ? secuencia.get(posicion).getUbicacion()
+                        : contextoOperativo.reglas().incluirRetorno()
+                            ? ruta.getAlmacenRetorno().getUbicacion() : null;
+                double deltaNodos = tramoNuevo;
+                if (siguiente != null) {
+                    deltaNodos += pedido.getUbicacion().distanciaManhattan(siguiente)
+                            - anterior.distanciaManhattan(siguiente);
+                }
+                double costo = deltaNodos * kmPorNodo * vehiculo.getCostoPorKm();
+                double llegadaHoras = Duration.between(instante, llegada)
+                        .toNanos() / 3_600_000_000_000.0;
+                if (compararPrioridad(retraso, costo, llegadaHoras,
+                        mejorRetraso, mejorCosto, mejorLlegada) < 0) {
+                    mejorRetraso = retraso;
+                    mejorCosto = costo;
+                    mejorLlegada = llegadaHoras;
+                }
+            }
+        }
+
+        if (!Double.isFinite(mejorRetraso)) {
+            return new PrioridadVehiculo(indice, Double.POSITIVE_INFINITY,
+                    Double.POSITIVE_INFINITY, vehiculo.getCostoPorKm(), Double.POSITIVE_INFINITY);
+        }
+        return new PrioridadVehiculo(indice, mejorRetraso, mejorCosto,
+                vehiculo.getCostoPorKm(), mejorLlegada);
+    }
+
+    private static int compararPrioridad(double retrasoA, double costoA, double llegadaA,
+                                         double retrasoB, double costoB, double llegadaB) {
+        boolean cumpleA = retrasoA <= 1e-9;
+        boolean cumpleB = retrasoB <= 1e-9;
+        int c = Boolean.compare(cumpleB, cumpleA);
+        if (c != 0) return c;
+        if (cumpleA) {
+            c = Double.compare(costoA, costoB);
+            return c != 0 ? c : Double.compare(llegadaA, llegadaB);
+        }
+        c = Double.compare(retrasoA, retrasoB);
+        if (c != 0) return c;
+        c = Double.compare(costoA, costoB);
+        return c != 0 ? c : Double.compare(llegadaA, llegadaB);
+    }
+
+    private record ResumenPlazos(int pedidosTardios, double retrasoTotal) { }
+
+    private static ResumenPlazos resumirPlazos(Ruta ruta) {
+        int tardios = 0;
+        double retraso = 0.0;
+        for (int i = 0; i < ruta.getSecuenciaPedidos().size(); i++) {
+            double demora = ruta.retrasoDe(i);
+            if (!Double.isFinite(demora) || demora >= 1.0e10) {
+                tardios++;
+                retraso += 1_000_000.0;
+            } else if (demora > 1e-9) {
+                tardios++;
+                retraso += demora;
+            }
+        }
+        return new ResumenPlazos(tardios, retraso);
     }
 
     /** Inserción en cualquier posición, validando todos los plazos del recorrido. */
     private boolean insertarSeguro(Solucion solucion, Pedido pedido) {
         Ruta mejorRuta = null;
         int indiceMejor = -1;
-        double mejorMargen = Double.NEGATIVE_INFINITY;
         double mejorLlegada = Double.POSITIVE_INFINITY;
         double mejorDuracion = Double.POSITIVE_INFINITY;
-        double menorIncrementoAtencion = Double.POSITIVE_INFINITY;
+        double menorIncrementoCosto = Double.POSITIVE_INFINITY;
+        double menorTarifaPorKm = Double.POSITIVE_INFINITY;
+        double menorRetrasoIncremental = Double.POSITIVE_INFINITY;
+        int menorTardanzaIncremental = Integer.MAX_VALUE;
         List<Ruta> rutas = solucion.getRutas();
-        List<Integer> indices = new ArrayList<>();
-        for (int i=0;i<rutas.size();i++) indices.add(i);
-        indices.sort(java.util.Comparator.comparingDouble(i -> {
-            Ruta r = rutas.get(i);
-            if (!r.getVehiculo().isDisponible()
-                    || r.cargaTotal() + pedido.getCantidadQq() > r.getVehiculo().getCapacidadPaquetes())
-                return Double.POSITIVE_INFINITY;
-            return contextoOperativo.getAlmacenes().stream()
-                    .filter(a -> a.tieneStockDisponible())
-                    .mapToDouble(a -> (r.getVehiculo().getPosicionActual().distanciaManhattan(a.getUbicacion())
-                            + a.getUbicacion().distanciaManhattan(pedido.getUbicacion()))
-                            * contextoOperativo.reglas().distanciaNodoKm() / r.getVehiculo().getVelocidadKmh())
-                    .min().orElse(Double.POSITIVE_INFINITY);
-        }));
+        List<Integer> indices = ordenarRutasPorPlazoYCosto(rutas, pedido);
         Set<String> vaciasEquivalentes = new HashSet<>();
         for (int ri : indices) {
             if (!quedaTiempo()) break;
@@ -90,12 +274,18 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
                 var v=actual.getVehiculo();
                 String clave=v.getCapacidadPaquetes()+":"+v.getVelocidadKmh()+":"+v.isDisponible()+":"
                         +v.getPosicionActual().getX()+","+v.getPosicionActual().getY()+":"
-                        +contextoOperativo.disponibleHasta().get(v.getIdVehiculo());
+                        +contextoOperativo.disponibleHasta().get(v.getIdVehiculo())+":"
+                        +v.getCostoPorKm();
                 if (!vaciasEquivalentes.add(clave)) continue;
             }
             if (!actual.getVehiculo().isDisponible()
                     || actual.cargaTotal() + pedido.getCantidadQq() > actual.getVehiculo().getCapacidadPaquetes()) continue;
-            double atencionActual = tiempoAtencion(actual);
+            actual.setNodosBloqueados(contextoOperativo.nodosBloqueados());
+            actual.setCalendarioBloqueos(contextoOperativo.calendarioBloqueos());
+            actual.setDisponibleHasta(contextoOperativo.disponibleHasta().get(actual.getVehiculo().getIdVehiculo()));
+            actual.recalcular();
+            double costoActual = actual.getCostoTotal();
+            ResumenPlazos plazosBase = resumirPlazos(actual);
             var almacenesOrdenados = contextoOperativo.getAlmacenes().stream().sorted(
                     java.util.Comparator.comparingDouble(a -> actual.getVehiculo().getPosicionActual()
                             .distanciaManhattan(a.getUbicacion()) + a.getUbicacion().distanciaManhattan(pedido.getUbicacion()))).toList();
@@ -139,25 +329,30 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
                     if (retornoMejor == null) continue;
                     candidata = retornoMejor;
                     if (candidata.isIntransitable() || candidata.isFueraDeTurno()) continue;
-                    double margen = Double.POSITIVE_INFINITY;
-                    boolean puntual = true;
-                    for (int i = 0; i < candidata.getSecuenciaPedidos().size(); i++) {
-                        double holgura = horasHastaLimite(candidata.getSecuenciaPedidos().get(i))
-                                - candidata.horaLlegadaDe(i);
-                        if (!Double.isFinite(holgura) || holgura < 0) { puntual = false; break; }
-                        margen = Math.min(margen, holgura);
-                    }
-                    if (!puntual) continue;
+                    ResumenPlazos plazosCandidata = resumirPlazos(candidata);
+                    // Se compara el efecto marginal de insertar el pedido. Las
+                    // tardanzas anteriores de la ruta no deben volver a penalizarse.
+                    int tardanzaIncremental = plazosCandidata.pedidosTardios()
+                            - plazosBase.pedidosTardios();
+                    double retrasoIncremental = plazosCandidata.retrasoTotal()
+                            - plazosBase.retrasoTotal();
                     double llegada = candidata.horaLlegadaDe(posicion);
                     double duracion = candidata.getTiempoTotalHoras();
-                    double incrementoAtencion = tiempoAtencion(candidata) - atencionActual;
-                    int comparacion = Double.compare(incrementoAtencion, menorIncrementoAtencion);
-                    if (comparacion < 0 || (comparacion == 0 && (llegada < mejorLlegada
-                            || (llegada == mejorLlegada && (duracion < mejorDuracion
-                            || (duracion == mejorDuracion && margen > mejorMargen)))))) {
+                    double incrementoCosto = candidata.getCostoTotal() - costoActual;
+                    int comparacion = Integer.compare(tardanzaIncremental, menorTardanzaIncremental);
+                    if (comparacion == 0) comparacion = Double.compare(retrasoIncremental, menorRetrasoIncremental);
+                    if (comparacion == 0) comparacion = Double.compare(incrementoCosto, menorIncrementoCosto);
+                    if (comparacion == 0) comparacion = Double.compare(
+                            candidata.getVehiculo().getCostoPorKm(), menorTarifaPorKm);
+                    if (comparacion == 0) comparacion = Double.compare(duracion, mejorDuracion);
+                    if (comparacion == 0) comparacion = Double.compare(llegada, mejorLlegada);
+                    if (mejorRuta == null || comparacion < 0) {
                         mejorRuta = candidata; indiceMejor = ri;
-                        menorIncrementoAtencion = incrementoAtencion;
-                        mejorMargen = margen; mejorLlegada = llegada; mejorDuracion = duracion;
+                        menorTardanzaIncremental = tardanzaIncremental;
+                        menorRetrasoIncremental = retrasoIncremental;
+                        menorIncrementoCosto = incrementoCosto;
+                        menorTarifaPorKm = candidata.getVehiculo().getCostoPorKm();
+                        mejorLlegada = llegada; mejorDuracion = duracion;
                     }
                 }
             }
@@ -165,15 +360,7 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
         if (mejorRuta == null) return false;
         rutas.set(indiceMejor, mejorRuta);
         solucion.getPedidosNoAsignados().removeIf(p -> p.getIdPedido().equals(pedido.getIdPedido()));
-        calidades.remove(solucion);
         return true;
-    }
-
-    private static double tiempoAtencion(Ruta ruta) {
-        double total = 0;
-        for (int i = 0; i < ruta.getSecuenciaPedidos().size(); i++)
-            total += ruta.tiempoAtencionDe(i);
-        return total;
     }
 
     private Solucion construirSeguro(List<Pedido> orden) {
@@ -219,8 +406,6 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
     private Individuo evaluarOperativo(Solucion solucion) {
         double valor = funcionObjetivo.calcular(solucion);
         evaluaciones++;
-        calidades.remove(solucion);
-        calidad(solucion);
         Individuo individuo = new Individuo(solucion);
         individuo.setFitness(valor);
         if (mejorOperativo == null || comparar(individuo, mejorOperativo) < 0)
@@ -282,84 +467,14 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
                 nueva.add(evaluarOperativo(hijo));
             }
             poblacion = nueva;
-            calidades.clear();
             traza.add(new PuntoConvergencia(generacion, evaluaciones, mejorOperativo.getFitness()));
         }
         return mejorOperativo.getCromosoma().copiar();
     }
 
-    private Calidad calidad(Solucion solucion) {
-        return calidades.computeIfAbsent(solucion, s -> {
-            int violaciones = 0, tardios = 0;
-            double retraso = 0, margen = Double.POSITIVE_INFINITY;
-            Set<Long> vistos = new HashSet<>(), puntuales = new HashSet<>();
-            Set<String> usados = new HashSet<>();
-            java.util.Map<String, Integer> consumo = new java.util.HashMap<>();
-            Set<Long> universo = new HashSet<>();
-            contextoOperativo.getPedidos().forEach(p -> universo.add(p.getIdPedido()));
-            for (Ruta ruta : s.getRutas()) {
-                ruta.setNodosBloqueados(contextoOperativo.nodosBloqueados());
-                ruta.setCalendarioBloqueos(contextoOperativo.calendarioBloqueos());
-                ruta.setDisponibleHasta(contextoOperativo.disponibleHasta().get(ruta.getVehiculo().getIdVehiculo()));
-                ruta.recalcular();
-                if (ruta.getSecuenciaPedidos().isEmpty()) continue;
-                if (ruta.isIntransitable() || ruta.isFueraDeTurno()) violaciones++;
-                String id = ruta.getVehiculo().getIdVehiculo();
-                var vehiculo = contextoOperativo.getVehiculos().stream()
-                        .filter(v -> v.getIdVehiculo().equals(id)).findFirst().orElse(null);
-                if (!usados.add(id)) violaciones++;
-                if (vehiculo == null || !vehiculo.isDisponible()
-                        || ruta.cargaTotal() > vehiculo.getCapacidadPaquetes()) violaciones++;
-                String almacen = ruta.getAlmacenOrigen().getIdAlmacen();
-                if (contextoOperativo.getAlmacenes().stream().noneMatch(a -> a.getIdAlmacen().equals(almacen)))
-                    violaciones++;
-                consumo.merge(almacen, ruta.cargaTotal(), Integer::sum);
-                for (int i = 0; i < ruta.getSecuenciaPedidos().size(); i++) {
-                    Pedido pedido = ruta.getSecuenciaPedidos().get(i);
-                    if (!universo.contains(pedido.getIdPedido()) || !vistos.add(pedido.getIdPedido())) violaciones++;
-                    double holgura = horasHastaLimite(pedido) - ruta.horaLlegadaDe(i);
-                    margen = Math.min(margen, holgura);
-                    if (holgura < 0 || !Double.isFinite(holgura)) {
-                        tardios++;
-                        retraso += Double.isFinite(holgura) ? -holgura : 1e12;
-                    } else puntuales.add(pedido.getIdPedido());
-                }
-            }
-            for (var almacen : contextoOperativo.getAlmacenes()) {
-                if (almacen.getCapacidadMaxima() == null) continue;
-                Integer stock = almacen.getStockActual();
-                if (stock == null || stock < 0 || stock > almacen.getCapacidadMaxima()
-                        || consumo.getOrDefault(almacen.getIdAlmacen(), 0) > stock) violaciones++;
-            }
-            List<Pedido> faltantes = contextoOperativo.getPedidos().stream()
-                    .filter(p -> !vistos.contains(p.getIdPedido())).toList();
-            s.setPedidosNoAsignados(new ArrayList<>(faltantes));
-            s.setValorV(violaciones); s.setValorN(faltantes.size()); s.setValorR(retraso);
-            s.setEsFactible(violaciones == 0 && tardios == 0);
-            s.setPedidosTardios(tardios); s.setHolguraMinimaHoras(margen);
-            s.setCoberturaUrgente(urgentes.stream().map(p -> puntuales.contains(p.getIdPedido())).toList());
-            return new Calidad(violaciones, tardios, faltantes.size(),
-                    urgentes.stream().map(p -> puntuales.contains(p.getIdPedido())).toList(), retraso, margen);
-        });
-    }
-
+    /** Ambos metaheurísticos usan exactamente la misma comparación lexicográfica. */
     private int comparar(Individuo a, Individuo b) {
-        if (contextoOperativo == null) return Double.compare(a.getFitness(), b.getFitness());
-        Calidad x = calidad(a.getCromosoma()), y = calidad(b.getCromosoma());
-        int c = Integer.compare(x.violaciones(), y.violaciones());
-        if (c != 0) return c;
-        c = Integer.compare(x.tardios(), y.tardios());
-        if (c != 0) return c;
-        c = Integer.compare(x.noAsignados(), y.noAsignados());
-        if (c != 0) return c;
-        for (int i = 0; i < x.cobertura().size(); i++) {
-            c = Boolean.compare(y.cobertura().get(i), x.cobertura().get(i));
-            if (c != 0) return c;
-        }
-        c = Double.compare(x.retraso(), y.retraso());
-        if (c != 0) return c;
-        c = Double.compare(a.getCromosoma().getValorT(), b.getCromosoma().getValorT());
-        return c != 0 ? c : Double.compare(y.margen(), x.margen());
+        return funcionObjetivo.comparar(a.getCromosoma(), b.getCromosoma());
     }
     public List<PuntoConvergencia> getConvergencia(){ return List.copyOf(traza); }
 
@@ -454,12 +569,10 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
 
     // Operadores genéticos
     private void evaluarPoblacion() {
-        calidades.clear();
         for (Individuo ind : poblacion) {
             evaluaciones++;
             double valor = funcionObjetivo.calcular(ind.getCromosoma());
             ind.setFitness(valor);
-            if (contextoOperativo != null) calidad(ind.getCromosoma());
         }
     }
 

@@ -62,9 +62,10 @@ public final class GestionarBloqueos {
         exigirSimulacionActiva();
         var snapshot = motor.estadoActual();
         if (inicio == null || fin == null || !fin.isAfter(inicio)
-                || inicio.isBefore(snapshot.relojSimulado())
-                || !inicio.isBefore(snapshot.fechaHoraFin())) {
-            throw new IllegalArgumentException("El bloqueo debe comenzar desde el reloj simulado y antes de terminar la ejecución");
+                || (snapshot.fechaHoraFin() != null
+                    && !inicio.isBefore(snapshot.fechaHoraFin()))) {
+            throw new IllegalArgumentException(
+                    "El intervalo del bloqueo debe ser válido y comenzar antes del término de la simulación");
         }
 
         BloqueoOperativo creado = repositorio.crear(inicio, fin, vertices);

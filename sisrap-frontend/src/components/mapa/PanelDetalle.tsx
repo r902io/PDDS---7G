@@ -1,7 +1,7 @@
 import { useRangosSemaforo, clasificarCarga, COLOR_SEMAFORO } from '../../estado/SemaforoVehiculos';
 import type { ReactNode } from 'react';
 import type { AlmacenOperativo, PedidoOperativo, VehiculoOperativo, VehiculoSnapshot } from '../../types/api';
-import type { Seleccion } from '../../hooks/useMapCanvas';
+import type { Seleccion } from '../../hooks/useMapaOperacion';
 import { IconoCerrar, IconoMapaSvg } from '../iconos';
 import {
   formatoCoordenada,
@@ -22,7 +22,6 @@ import {
   tipoDesdeCodigo,
   obtenerFormaAveria,
   obtenerEtiquetaAveria,
-  obtenerColorAveriaHex,
 } from '../../utilitarios/vehiculos';
 import { pasosUnitarios } from './geometria';
 
@@ -33,6 +32,14 @@ interface Props {
   catalogo: VehiculoOperativo[] | null;
   almacenes: AlmacenOperativo[];
   alSeleccionar: (s: Seleccion) => void;
+}
+
+/** Mantiene el color del indicador consistente con el enum que envía Java. */
+function colorAveria(tipoAveria?: string | null): string {
+  const tipo = String(tipoAveria ?? '').toUpperCase();
+  if (tipo.includes('3') || tipo.includes('MAYOR')) return '#e11d48';
+  if (tipo.includes('2') || tipo.includes('INTERMEDIA')) return '#f97316';
+  return '#f59e0b';
 }
 
 /** Panel lateral con el detalle de la unidad (o del nodo) seleccionado en el mapa. */
@@ -96,7 +103,12 @@ export function PanelDetalle({ seleccion, vehiculos, pedidos, catalogo, almacene
             <DetalleNodo
                 x={seleccion.x}
                 y={seleccion.y}
-                vehiculos={vehiculos.filter((v) => v.x === seleccion.x && v.y === seleccion.y)}
+                // Usar los IDs capturados al hacer clic en el grupo visual.
+                // Sus posiciones pueden ser decimales por la interpolación y
+                // no coincidir exactamente con las coordenadas del snapshot.
+                vehiculos={seleccion.ids != null
+                    ? vehiculos.filter((v) => seleccion.ids!.includes(v.idVehiculo))
+                    : vehiculos.filter((v) => v.x === seleccion.x && v.y === seleccion.y)}
                 almacen={almacenes.find((a) => a.ubicacionX === seleccion.x && a.ubicacionY === seleccion.y) ?? null}
                 alSeleccionar={alSeleccionar}
                 cerrar={cerrar}
@@ -198,14 +210,14 @@ function DetalleVehiculo({
                     <span
                         className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-xs font-semibold"
                         style={{
-                          backgroundColor: `${obtenerColorAveriaHex(v.tipoAveria)}20`,
-                          color: obtenerColorAveriaHex(v.tipoAveria),
-                          border: `1px solid ${obtenerColorAveriaHex(v.tipoAveria)}40`,
+                          backgroundColor: `${colorAveria(v.tipoAveria)}20`,
+                          color: colorAveria(v.tipoAveria),
+                          border: `1px solid ${colorAveria(v.tipoAveria)}40`,
                         }}
                     >
                 <span
                     className="w-2 h-2 rounded-full animate-pulse"
-                    style={{ backgroundColor: obtenerColorAveriaHex(v.tipoAveria) }}
+                    style={{ backgroundColor: colorAveria(v.tipoAveria) }}
                 />
                 Averiado: {obtenerEtiquetaAveria(v.tipoAveria)}
               </span>

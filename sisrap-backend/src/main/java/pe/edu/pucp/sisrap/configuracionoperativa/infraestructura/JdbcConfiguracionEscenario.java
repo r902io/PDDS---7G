@@ -3,6 +3,8 @@ package pe.edu.pucp.sisrap.configuracionoperativa.infraestructura;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Types;
+import java.time.LocalTime;
+import java.time.format.DateTimeParseException;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -22,13 +24,54 @@ import pe.edu.pucp.sisrap.pedido.infraestructura.EsquemaHistoricosEscenario;
 public class JdbcConfiguracionEscenario {
     public record Plantilla(EscenarioSimulacion escenario, int anchoKm, int altoKm,
                             List<AlmacenConfigurado> almacenes, List<TipoFlotaConfigurado> flota,
-                            SemaforoVehiculos semaforoVehiculos) {
+                            SemaforoVehiculos semaforoVehiculos,
+                            ParametrosAverias parametrosAverias) {
         public Plantilla {
             if (semaforoVehiculos == null) semaforoVehiculos = new SemaforoVehiculos(50, 80);
+            if (parametrosAverias == null) parametrosAverias = ParametrosAverias.predeterminados();
+        }
+        public Plantilla(EscenarioSimulacion escenario, int anchoKm, int altoKm,
+                         List<AlmacenConfigurado> almacenes, List<TipoFlotaConfigurado> flota,
+                         SemaforoVehiculos semaforoVehiculos) {
+            this(escenario, anchoKm, altoKm, almacenes, flota, semaforoVehiculos,
+                    ParametrosAverias.predeterminados());
         }
         public Plantilla(EscenarioSimulacion escenario, int anchoKm, int altoKm,
                          List<AlmacenConfigurado> almacenes, List<TipoFlotaConfigurado> flota) {
-            this(escenario, anchoKm, altoKm, almacenes, flota, new SemaforoVehiculos(50, 80));
+            this(escenario, anchoKm, altoKm, almacenes, flota, new SemaforoVehiculos(50, 80),
+                    ParametrosAverias.predeterminados());
+        }
+    }
+
+    /** Parámetros de averías propios de cada escenario; los valores iniciales
+     * mantienen el comportamiento que tenía el motor antes de hacerlos editables. */
+    public record ParametrosAverias(
+            double horasTipo1,
+            double horasDespuesFinTurnoTipo2,
+            int diasTipo3,
+            String horaRetornoTipo3,
+            double horasAntesTrasladoCentral,
+            double duracionTrasvaseHoras) {
+        public ParametrosAverias {
+            if (horaRetornoTipo3 == null || horaRetornoTipo3.isBlank()) horaRetornoTipo3 = "15:00";
+        }
+        public static ParametrosAverias predeterminados() {
+            return new ParametrosAverias(2.0, 8.0, 2, "15:00", 4.0, 0.5);
+        }
+        public void validar() {
+            if (!Double.isFinite(horasTipo1) || horasTipo1 < 0.1 || horasTipo1 > 720
+                    || !Double.isFinite(horasDespuesFinTurnoTipo2) || horasDespuesFinTurnoTipo2 < 0
+                    || horasDespuesFinTurnoTipo2 > 720 || diasTipo3 < 1 || diasTipo3 > 30
+                    || !Double.isFinite(horasAntesTrasladoCentral) || horasAntesTrasladoCentral < 0
+                    || horasAntesTrasladoCentral > 720 || !Double.isFinite(duracionTrasvaseHoras)
+                    || duracionTrasvaseHoras < 0.05 || duracionTrasvaseHoras > 24) {
+                throw new IllegalArgumentException("Los parámetros de duración y traslado de averías están fuera de rango");
+            }
+            try {
+                LocalTime.parse(horaRetornoTipo3);
+            } catch (DateTimeParseException e) {
+                throw new IllegalArgumentException("La hora de retorno de la avería tipo 3 debe tener formato HH:mm", e);
+            }
         }
     }
 
@@ -153,6 +196,7 @@ public class JdbcConfiguracionEscenario {
 
     private static void validar(Connection cn, Plantilla p) throws SQLException {
         p.semaforoVehiculos().validar();
+        p.parametrosAverias().validar();
         if (p.anchoKm() < 1 || p.altoKm() < 1 || p.anchoKm() > 150 || p.altoKm() > 150)
             throw new IllegalArgumentException("El ancho y alto deben ser enteros entre 1 y 150 km");
         if (p.almacenes() == null || p.flota() == null || p.almacenes().size() != 3 || p.flota().size() != 3)

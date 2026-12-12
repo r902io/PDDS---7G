@@ -63,6 +63,9 @@ public interface RepositorioSimulacion {
             LocalDateTime reloj,
             LocalDateTime finVentana);
 
+    /** Carga únicamente almacenes; evita construir vehículos y pedidos al cerrar una ruta. */
+    List<pe.edu.pucp.sisrap.almacen.dominio.Almacen> cargarAlmacenesActuales();
+
     Set<String> cargarNodosBloqueados(LocalDateTime reloj);
 
     int contarBloqueosActivos(LocalDateTime reloj);
@@ -135,4 +138,7 @@ public interface RepositorioSimulacion {
             LocalDateTime desde, LocalDateTime hasta) { return List.of(); }
 
     default LocalDateTime proximoEvento(LocalDateTime desde, LocalDateTime hasta) { return hasta; }
+
+    /** Invalida calendarios operativos precargados cuando cambia una incidencia o mantenimiento. */
+    default void invalidarCacheOperativo() { }
 }

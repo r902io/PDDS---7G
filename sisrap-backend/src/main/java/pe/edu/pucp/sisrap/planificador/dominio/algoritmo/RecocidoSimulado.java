@@ -32,10 +32,10 @@ public final class RecocidoSimulado implements IAlgoritmoPlanificacion {
         for(int nivel=1;nivel<=parametros.maxNivelesTemperatura && temperatura>parametros.temperaturaFinal;nivel++){
             for(int i=0;i<parametros.iteracionesPorTemperatura;i++){
                 Solucion vecino=movimientos.vecino(actual);evaluar(vecino);
-                double delta=vecino.getValorFuncionObjetivo()-actual.getValorFuncionObjetivo();
+                double delta=objetivo.deltaAnnealing(vecino, actual);
                 if(delta<=0 || random.nextDouble()<Math.exp(-delta/temperatura)){
                     actual=vecino;
-                    if(actual.getValorFuncionObjetivo()<mejor.getValorFuncionObjetivo())mejor=actual.copiar();
+                    if(objetivo.comparar(actual, mejor)<0)mejor=actual.copiar();
                 }
             }
             traza.add(new PuntoConvergencia(nivel,evaluaciones,mejor.getValorFuncionObjetivo()));
@@ -48,7 +48,9 @@ public final class RecocidoSimulado implements IAlgoritmoPlanificacion {
     private double calibrar(Solucion base){
         List<Double> deltas=new ArrayList<>();
         for(int i=0;i<parametros.muestrasTemperatura;i++){
-            double delta=evaluar(movimientos.vecino(base))-base.getValorFuncionObjetivo();
+            Solucion vecino = movimientos.vecino(base);
+            evaluar(vecino);
+            double delta = objetivo.deltaAnnealing(vecino, base);
             if(delta>0)deltas.add(delta);
         }
         if(deltas.isEmpty())return parametros.temperaturaInicial;

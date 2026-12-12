@@ -1,6 +1,6 @@
 import { SemaforoProvider, useRangosSemaforo, clasificarVehiculo, type RangosSemaforo } from '../estado/SemaforoVehiculos';
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
-import type { AlmacenOperativo, PedidoOperativo, SnapshotSimulacion, VehiculoOperativo, VehiculoSnapshot } from '../types/api';
+import type { AlmacenOperativo, PedidoOperativo, PuntoSimulacion, SnapshotSimulacion, VehiculoSnapshot } from '../types/api';
 import { useSimulacion } from '../estado/SimulacionContext';
 import { navegar } from '../estado/navegacion';
 import { catalogoService } from '../services/catalogoService';
@@ -8,8 +8,10 @@ import { apiFetch } from '../services/apiClient';
 import { useConsulta } from '../hooks/useConsulta';
 import { usePreferencia } from '../hooks/usePreferencia';
 import { useRutasEnvio } from '../hooks/useRutasEnvio';
-import type { Seleccion } from '../hooks/useMapCanvas';
+import type { Seleccion } from '../hooks/useMapaOperacion';
 import { MapaCiudad } from '../components/mapa/MapaCiudad';
+import { RegistrarEnMapaModal, type TipoRegistro } from '../components/mapa/RegistrarEnMapaModal';
+import { IndicadorSemaforoGlobal } from '../components/panel/IndicadorSemaforoGlobal';
 import { PanelDetalle } from '../components/mapa/PanelDetalle';
 import { Boton } from '../components/ui/Boton';
 import { Modal } from '../components/ui/Modal';
@@ -23,10 +25,8 @@ import {
   IconoCorrecto,
   IconoDetener,
   IconoInfo,
-  IconoMapaSvg,
 } from '../components/iconos';
 import {
-  ESCENARIOS,
   corridaActiva,
   enColapso,
   hayCorrida,
@@ -36,12 +36,10 @@ import {
   formatoDecimal,
   formatoEntero,
   formatoFechaHora,
-  formatoSoles,
   horaNavegador,
   NO_DISPONIBLE
 } from '../utilitarios/formato';
 import {
-  COLOR_TIPO,
   ETIQUETA_TIPO_PLURAL,
   ORDEN_TIPOS,
   estaAveriado,
@@ -77,6 +75,19 @@ function esVehiculoVisible(v: VehiculoSnapshot, filtros: FiltrosOperacion, rango
   return filtros.semaforoVehiculos.includes(clasificarVehiculo(v, rangos));
 }
 
+/** Cada tramo del bloqueo debe unir dos puntos distintos de una misma calle. */
+function esTrazadoBloqueoValido(vertices: PuntoSimulacion[]): boolean {
+  if (vertices.length < 2) return false;
+  for (let i = 1; i < vertices.length; i++) {
+    const anterior = vertices[i - 1];
+    const actual = vertices[i];
+    const mismoPunto = anterior.x === actual.x && anterior.y === actual.y;
+    const diagonal = anterior.x !== actual.x && anterior.y !== actual.y;
+    if (mismoPunto || diagonal) return false;
+  }
+  return true;
+}
+
 export function EscenarioDashboard() {
   const { snapshot } = useSimulacion();
   return <SemaforoProvider key={`${snapshot?.idSimulacion}-${snapshot?.escenario}`} escenario={snapshot?.escenario ?? null}><OperacionConSemaforo /></SemaforoProvider>;
@@ -106,6 +117,12 @@ function OperacionConSemaforo() {
   const [pedidoResaltado, setPedidoResaltado] = useState<number | null>(null);
   const rutasDestacadas = useRutasEnvio(pedidoResaltado, snapshot?.idSimulacion ?? null, activa);
   const [confirmarDetener, setConfirmarDetener] = useState(false);
+  const [registroAbierto, setRegistroAbierto] = useState(false);
+  const [tipoRegistroInicial, setTipoRegistroInicial] = useState<TipoRegistro>('PEDIDO');
+  const [modoCapturaMapa, setModoCapturaMapa] = useState<'PEDIDO' | 'BLOQUEO' | null>(null);
+  const [coordenadaPedidoRegistro, setCoordenadaPedidoRegistro] = useState<PuntoSimulacion | null>(null);
+  const [verticesBloqueoRegistro, setVerticesBloqueoRegistro] = useState<PuntoSimulacion[]>([]);
+  const bloqueoCapturaValida = esTrazadoBloqueoValido(verticesBloqueoRegistro);
 
   const [filtros, setFiltros] = useState<FiltrosOperacion>({
     tiposVehiculo: [...ORDEN_TIPOS],
@@ -124,12 +141,13 @@ function OperacionConSemaforo() {
   // Datos complementarios del backend.
   const mapa = useConsulta((s) => catalogoService.mapa(s), `mapa-${snapshot?.idSimulacion}`);
   const almacenes = useConsulta((s) => catalogoService.almacenes(s), `almacenes-${snapshot?.idSimulacion}-${snapshot?.estado}`, activa ? 15_000 : null);
-  const flota = useConsulta((s) => catalogoService.vehiculos(s), `vehiculos-${snapshot?.idSimulacion}`);
+  const flota = useConsulta((s) => catalogoService.vehiculos(s),
+    `vehiculos-${snapshot?.idSimulacion}-${snapshot?.revisionOperativa ?? 0}`);
   const reloj = useRef<string | null>(null);
   reloj.current = snapshot?.relojSimulado ?? null;
   const bloqueos = useConsulta(
     (s) => catalogoService.bloqueos(reloj.current ? reloj.current.slice(0, 19) : null, s),
-    `bloqueos-${snapshot?.idSimulacion}-${snapshot?.estado}-${snapshot?.bloqueosActivos}`,
+    `bloqueos-${snapshot?.idSimulacion}-${snapshot?.estado}-${snapshot?.bloqueosActivos}-${snapshot?.revisionOperativa ?? 0}`,
     activa ? 2_000 : null
   );
   const pedidosMap = useConsulta(
@@ -137,6 +155,24 @@ function OperacionConSemaforo() {
     `mapa-pedidos-${snapshot?.idSimulacion}-${snapshot?.estado}`,
     activa ? 8_000 : null
   );
+  // El listado de pedidos se consulta periódicamente, pero la entrega se
+  // confirma antes en el snapshot SSE. Al aumentar el contador, refrescar
+  // inmediatamente para que el marcador del pedido no quede rezagado.
+  const ultimoConteoEntregados = useRef<{ idSimulacion: number | null; total: number } | null>(null);
+  useEffect(() => {
+    const idSimulacion = snapshot?.idSimulacion ?? null;
+    const total = snapshot?.pedidos?.entregados;
+    if (total == null) {
+      ultimoConteoEntregados.current = null;
+      return;
+    }
+
+    const anterior = ultimoConteoEntregados.current;
+    if (anterior && anterior.idSimulacion === idSimulacion && total > anterior.total) {
+      pedidosMap.recargar();
+    }
+    ultimoConteoEntregados.current = { idSimulacion, total };
+  }, [snapshot?.idSimulacion, snapshot?.pedidos?.entregados, pedidosMap.recargar]);
   const criticidad = useConsulta(s => corrida
     ? apiFetch<Criticidad>('/api/pedidos/criticidad', { autenticar: false, senal: s })
     : Promise.resolve({ idSimulacion: null, relojSimulado: null, pedido: null }),
@@ -169,6 +205,71 @@ function OperacionConSemaforo() {
   const almacenesVisibles = useMemo(() => (almacenes.datos ?? SIN_ALMACENES)
     .filter(a => esAlmacenVisible(a, filtros.semaforoAlmacenes)), [almacenes.datos, filtros.semaforoAlmacenes]);
 
+  const puedeRegistrarEnMapa = snapshot?.estado === 'EJECUTANDO' || snapshot?.estado === 'PAUSADA';
+  const abrirRegistroPedido = () => {
+    setTipoRegistroInicial('PEDIDO');
+    setCoordenadaPedidoRegistro(null);
+    setRegistroAbierto(true);
+  };
+  const abrirRegistroBloqueo = () => {
+    setTipoRegistroInicial('BLOQUEO');
+    setVerticesBloqueoRegistro([]);
+    setRegistroAbierto(true);
+  };
+  const iniciarCapturaPedido = () => {
+    setRegistroAbierto(false);
+    setModoCapturaMapa('PEDIDO');
+  };
+  const iniciarCapturaBloqueo = () => {
+    setVerticesBloqueoRegistro([]);
+    setRegistroAbierto(false);
+    setModoCapturaMapa('BLOQUEO');
+  };
+  const capturarCoordenadaMapa = (punto: PuntoSimulacion) => {
+    if (modoCapturaMapa === 'PEDIDO') {
+      setCoordenadaPedidoRegistro(punto);
+      setModoCapturaMapa(null);
+      setRegistroAbierto(true);
+      return;
+    }
+    if (modoCapturaMapa === 'BLOQUEO') {
+      setVerticesBloqueoRegistro(actual => {
+        const ultimo = actual[actual.length - 1];
+        if (ultimo && ultimo.x === punto.x && ultimo.y === punto.y) return actual;
+        return [...actual, punto];
+      });
+    }
+  };
+  const deshacerUltimoPuntoBloqueo = useCallback(() => {
+    setVerticesBloqueoRegistro(actual => actual.slice(0, -1));
+  }, []);
+
+  const finalizarCapturaMapa = () => {
+    // No se sale del modo de captura hasta que todos los tramos sean válidos.
+    if (modoCapturaMapa === 'BLOQUEO' && !bloqueoCapturaValida) return;
+    setModoCapturaMapa(null);
+    setRegistroAbierto(true);
+  };
+  const cancelarCapturaMapa = () => {
+    setModoCapturaMapa(null);
+    setRegistroAbierto(true);
+  };
+  const alRegistrarCorrectamente = (tipo: TipoRegistro) => {
+    if (tipo === 'PEDIDO') {
+      pedidosMap.recargar();
+      setCoordenadaPedidoRegistro(null);
+    } else {
+      bloqueos.recargar();
+      setVerticesBloqueoRegistro([]);
+    }
+    setSeleccion(null);
+  };
+
+  const dimensiones = useMemo(
+    () => mapa.datos ? { anchoKm: mapa.datos.anchoKm, altoKm: mapa.datos.altoKm } : CIUDAD_ENUNCIADO,
+    [mapa.datos?.anchoKm, mapa.datos?.altoKm]
+  );
+
   if (!snapshot) {
     return (
       <div className="flex-1 flex items-center justify-center p-6">
@@ -190,8 +291,6 @@ function OperacionConSemaforo() {
     );
   }
 
-  const dimensiones = mapa.datos ? { anchoKm: mapa.datos.anchoKm, altoKm: mapa.datos.altoKm } : CIUDAD_ENUNCIADO;
-
   return (
     <div className="flex-1 flex min-h-0 relative">
       {/* Panel izquierdo: parámetros */}
@@ -207,6 +306,9 @@ function OperacionConSemaforo() {
             errorAlmacenes={almacenes.error}
             recargarAlmacenes={almacenes.recargar}
             pedirDetener={() => setConfirmarDetener(true)}
+            puedeRegistrar={puedeRegistrarEnMapa && sim.rol === 'CONTROLADOR'}
+            abrirRegistroPedido={abrirRegistroPedido}
+            abrirRegistroBloqueo={abrirRegistroBloqueo}
             seleccionarVehiculo={(id) => alternarSeleccion({ tipo: 'vehiculo', id })}
             pedidos={pedidosMap.datos ?? SIN_PEDIDOS}
             seleccion={seleccion}
@@ -245,8 +347,19 @@ function OperacionConSemaforo() {
             seleccion={seleccion}
             alSeleccionar={alternarSeleccion}
             atenuado={corrida && !datosVigentes}
-            animar={snapshot.estado === 'EJECUTANDO' && datosVigentes}
+            animar={snapshot.estado === 'EJECUTANDO'}
             rutasDestacadas={rutasDestacadas}
+            modoCaptura={modoCapturaMapa}
+            puntosCapturados={modoCapturaMapa === 'BLOQUEO' ? verticesBloqueoRegistro : coordenadaPedidoRegistro ? [coordenadaPedidoRegistro] : []}
+            alCapturarCoordenada={capturarCoordenadaMapa}
+            alFinalizarCaptura={finalizarCapturaMapa}
+            alDeshacerUltimoPunto={deshacerUltimoPuntoBloqueo}
+            bloqueoCapturaValida={bloqueoCapturaValida}
+            alCancelarCaptura={cancelarCapturaMapa}
+            catalogoVehiculos={flota.datos}
+            relojSimulado={snapshot.relojSimulado}
+            puedeGestionarVehiculos={puedeRegistrarEnMapa && sim.rol === 'CONTROLADOR'}
+            alActualizarFlota={flota.recargar}
           />
           {pedidoResaltado != null && (
             <button
@@ -258,7 +371,7 @@ function OperacionConSemaforo() {
                 : `Envío #${pedidoResaltado} sin ruta todavía. Clic para quitar`}
             </button>
           )}
-          {seleccion && (
+          {seleccion && seleccion.tipo !== 'vehiculo' && (
             <PanelDetalle
               seleccion={seleccion}
               vehiculos={vehiculos}
@@ -278,9 +391,13 @@ function OperacionConSemaforo() {
         colapsado={derColapsado}
         alternar={() => setDerColapsado((v) => !v)}
       >
-        <PanelIndicadores flota={flota.datos} errorFlota={flota.error} recargarFlota={flota.recargar} snapshot={snapshot} bloqueosCargados={bloqueos.datos != null}
+        <PanelIndicadores
+          snapshot={snapshot}
+          almacenes={almacenes.datos ?? SIN_ALMACENES}
           criticidad={criticidad.datos?.idSimulacion === snapshot.idSimulacion ? criticidad.datos : null}
-          errorCriticidad={criticidad.error} recargarCriticidad={criticidad.recargar} />
+          errorCriticidad={criticidad.error}
+          recargarCriticidad={criticidad.recargar}
+        />
       </PanelLateral>
 
       <Modal isOpen={confirmarDetener} onClose={() => setConfirmarDetener(false)} titulo="Detener la corrida">
@@ -305,6 +422,22 @@ function OperacionConSemaforo() {
           </Boton>
         </div>
       </Modal>
+
+      <RegistrarEnMapaModal
+        isOpen={registroAbierto}
+        onClose={() => setRegistroAbierto(false)}
+        relojSimulado={snapshot.relojSimulado}
+        finSimulacion={snapshot.fechaHoraFin}
+        dimensiones={dimensiones}
+        tipoInicial={tipoRegistroInicial}
+        coordenadaPedido={coordenadaPedidoRegistro}
+        verticesBloqueo={verticesBloqueoRegistro}
+        alSolicitarCapturaPedido={iniciarCapturaPedido}
+        alSolicitarCapturaBloqueo={iniciarCapturaBloqueo}
+        alLimpiarCoordenadaPedido={() => setCoordenadaPedidoRegistro(null)}
+        alLimpiarVerticesBloqueo={() => setVerticesBloqueoRegistro([])}
+        alRegistrado={alRegistrarCorrectamente}
+      />
     </div>
   );
 }
@@ -348,7 +481,7 @@ function PanelLateral({
           <Flecha tamano={14} />
         </button>
       </div>
-      {!colapsado && <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">{children}</div>}
+      {!colapsado && <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3 text-xs">{children}</div>}
     </aside>
   );
 }
@@ -394,27 +527,28 @@ function BordePanel({ lado, titulo, ancho, alCambiar }: {
   );
 }
 
-function Bloque({ titulo, children, aclaracion }: { titulo: string; children: ReactNode; aclaracion?: string }) {
+function Bloque({
+  titulo,
+  children,
+  aclaracion,
+  className = '',
+  contenidoClassName = '',
+}: {
+  titulo: string;
+  children: ReactNode;
+  aclaracion?: string;
+  className?: string;
+  contenidoClassName?: string;
+}) {
   return (
-    <section className="bg-panel2 border border-borde rounded-lg p-3">
-      <h3 className="text-sm text-texto font-semibold mb-2">{titulo}</h3>
-      {aclaracion && <p className="text-sm text-texto2 -mt-1 mb-2 leading-relaxed">{aclaracion}</p>}
-      {children}
+    <section className={`bg-panel2 border border-borde rounded-lg p-3 ${className}`}>
+      <h3 className="shrink-0 text-sm text-texto font-semibold mb-2">{titulo}</h3>
+      {aclaracion && <p className="shrink-0 text-sm text-texto2 -mt-1 mb-2 leading-relaxed">{aclaracion}</p>}
+      {contenidoClassName ? <div className={contenidoClassName}>{children}</div> : children}
     </section>
   );
 }
 
-function Fila({ k, v, mono = true, claseValor = '' }: { k: ReactNode; v: ReactNode; mono?: boolean; claseValor?: string }) {
-  const noDisp = v === NO_DISPONIBLE;
-  return (
-    <div className="flex justify-between items-baseline gap-3 py-0.5">
-      <span className="text-texto2">{k}</span>
-      <span className={`${mono && !noDisp ? 'font-mono' : ''} ${noDisp ? 'text-texto2 italic' : 'text-texto'} text-[13px] text-right ${claseValor}`}>
-        {v}
-      </span>
-    </div>
-  );
-}
 
 // ---------------------------------------------------------------------------
 // Banners sobre el mapa
@@ -559,6 +693,9 @@ function PanelParametros({
                            errorAlmacenes,
                            recargarAlmacenes,
                            pedirDetener,
+                           puedeRegistrar,
+                           abrirRegistroPedido,
+                           abrirRegistroBloqueo,
                            seleccionarVehiculo,
                            pedidos = [],
                            seleccion = null,
@@ -576,6 +713,9 @@ function PanelParametros({
   errorAlmacenes: string | null;
   recargarAlmacenes: () => void;
   pedirDetener: () => void;
+  puedeRegistrar: boolean;
+  abrirRegistroPedido: () => void;
+  abrirRegistroBloqueo: () => void;
   seleccionarVehiculo: (id: string) => void;
   pedidos?: PedidoOperativo[];
   seleccion?: Seleccion;
@@ -591,7 +731,6 @@ function PanelParametros({
   const { rol, accionEnCurso } = useSimulacion();
   const fechaReloj = snapshot.relojSimulado?.slice(0, 10) ?? null;
   const activa = corridaActiva(snapshot);
-  const esc = snapshot.escenario ? ESCENARIOS[snapshot.escenario] : null;
 
   return (
       <>
@@ -631,23 +770,28 @@ function PanelParametros({
           )}
         </Bloque>
 
-        <Bloque titulo="Corrida">
-          <Fila k="Escenario" v={esc ? esc.titulo : NO_DISPONIBLE} mono={false} />
-          <Fila k="Término" v={esc ? esc.condicionTermino : NO_DISPONIBLE} mono={false} claseValor="max-w-[170px]" />
-          <Fila k="Inicio" v={formatoFechaHora(snapshot.fechaHoraInicio)} />
-          <Fila
-              k="Fin"
-              v={
-                snapshot.escenario
-                    ? formatoFechaHora(snapshot.fechaHoraFin)
-                    : NO_DISPONIBLE
-              }
-              mono={!!snapshot.escenario}
-          />
-
+        <Bloque titulo="Registrar en el mapa" aclaracion="Agrega pedidos y bloqueos directamente sobre la ciudad.">
+          <div className="flex flex-row flex-wrap items-center gap-x-5 gap-y-1 text-xs">
+            <button
+              type="button"
+              onClick={abrirRegistroPedido}
+              disabled={!puedeRegistrar}
+              className="inline-flex min-h-[22px] items-center leading-5 font-semibold text-azul underline underline-offset-2 hover:text-azul/80 disabled:cursor-not-allowed disabled:text-texto2 disabled:no-underline"
+              title={puedeRegistrar ? 'Registrar un pedido en el mapa' : 'Disponible durante una corrida activa y desde la sesión controladora'}
+            >
+              Registrar pedido
+            </button>
+            <button
+              type="button"
+              onClick={abrirRegistroBloqueo}
+              disabled={!puedeRegistrar}
+              className="inline-flex min-h-[22px] items-center leading-5 font-semibold text-azul underline underline-offset-2 hover:text-azul/80 disabled:cursor-not-allowed disabled:text-texto2 disabled:no-underline"
+              title={puedeRegistrar ? 'Registrar un bloqueo en el mapa' : 'Disponible durante una corrida activa y desde la sesión controladora'}
+            >
+              Registrar bloqueo
+            </button>
+          </div>
         </Bloque>
-
-
 
           {/* BOTONERAS DE FILTRADO D05 Y D06 */}
           {filtros && (
@@ -668,7 +812,7 @@ function PanelParametros({
                                   activo ? 'bg-azul border-azul text-white' : 'bg-panel border-borde text-texto2 hover:bg-panel2'
                               }`}
                           >
-                            {tipo === 'AUTO' ? '🚗 Auto' : tipo === 'MOTO' ? '🏍️ Moto' : '🚲 Bici'}
+                            {tipo === 'AUTO' ? 'Auto' : tipo === 'MOTO' ? 'Moto' : 'Bicicleta'}
                           </button>
                       );
                     })}
@@ -680,10 +824,10 @@ function PanelParametros({
                   <span className="text-[10px] font-bold text-texto2 block mb-1">Estado de carga:</span>
                   <div className="flex gap-1">
                     {[
-                      { id: 'VERDE', label: 'Baja', color: 'bg-mint' },
-                      { id: 'AMARILLO', label: 'Media', color: 'bg-ambar' },
-                      { id: 'ROJO', label: 'Alta', color: 'bg-rojo' },
-                      { id: 'VACIO', label: 'Vacío', color: 'bg-texto2' },
+                      { id: 'VERDE', label: 'Baja', color: 'text-mint', fondoActivo: 'bg-mint/10' },
+                      { id: 'AMARILLO', label: 'Media', color: 'text-ambar', fondoActivo: 'bg-ambar/10' },
+                      { id: 'ROJO', label: 'Alta', color: 'text-rojo', fondoActivo: 'bg-rojo/10' },
+                      { id: 'VACIO', label: 'Vacío', color: 'text-texto2', fondoActivo: 'bg-panel2' },
                     ].map((item) => {
                       const activo = filtros.semaforoVehiculos.includes(item.id as SemaforoFiltro);
                       return (
@@ -692,11 +836,12 @@ function PanelParametros({
                               aria-pressed={activo}
                               type="button"
                               onClick={() => onToggleSemaforoVehiculo(item.id as SemaforoFiltro)}
-                              className={`flex-1 flex items-center justify-center gap-1 py-1 rounded text-[10px] font-semibold border transition-colors ${
-                                  activo ? 'bg-panel border-texto text-texto shadow-sm' : 'bg-panel border-borde text-texto2 opacity-50'
+                              className={`flex-1 flex items-center justify-center py-1 rounded text-[10px] font-semibold border transition-colors ${item.color} ${
+                                  activo
+                                    ? `${item.fondoActivo} border-current shadow-sm`
+                                    : 'bg-panel border-borde hover:bg-panel2'
                               }`}
                           >
-                            <span className={`w-1.5 h-1.5 rounded-full ${item.color}`} />
                             {item.label}
                           </button>
                       );
@@ -707,7 +852,12 @@ function PanelParametros({
           )}
 
         {snapshot.vehiculos.length > 0 && (
-            <Bloque titulo="Vehículos" aclaracion="Selecciona un vehículo para ver su ubicación y detalle.">
+            <Bloque
+              titulo="Vehículos"
+              aclaracion="Selecciona un vehículo para ver su ubicación y detalle."
+              className="h-[490px] min-h-[490px] max-h-[490px] shrink-0 flex flex-col overflow-hidden"
+              contenidoClassName="flex-1 min-h-0 overflow-hidden"
+            >
               <ListaVehiculos
                   vehiculos={vehiculosVisibles}
                   fechaReloj={fechaReloj}
@@ -718,7 +868,12 @@ function PanelParametros({
             </Bloque>
         )}
 
-        <Bloque titulo="Envíos" aclaracion="Clic en un envío para resaltar en el mapa la ruta de cada unidad.">
+        <Bloque
+          titulo="Envíos"
+          aclaracion="Clic en un envío para resaltar en el mapa la ruta de cada unidad."
+          className="h-[530px] min-h-[530px] max-h-[530px] shrink-0 flex flex-col overflow-hidden"
+          contenidoClassName="flex-1 min-h-0 overflow-hidden"
+        >
           <ListaEnvios
               idSimulacion={snapshot.idSimulacion}
               estadoCorrida={snapshot.estado}
@@ -758,51 +913,82 @@ function PanelParametros({
 // Panel derecho
 // ---------------------------------------------------------------------------
 
-function PanelIndicadores({ flota, errorFlota, recargarFlota, snapshot, bloqueosCargados, criticidad, errorCriticidad, recargarCriticidad }: {
-  flota: VehiculoOperativo[] | null;
-  errorFlota: string | null;
-  recargarFlota: () => void;
+function PanelIndicadores({
+  snapshot,
+  almacenes,
+  criticidad,
+  errorCriticidad,
+  recargarCriticidad,
+}: {
   snapshot: SnapshotSimulacion;
-  bloqueosCargados: boolean;
+  almacenes: AlmacenOperativo[];
   criticidad: Criticidad | null;
   errorCriticidad: string | null;
   recargarCriticidad: () => void;
 }) {
   const p = snapshot.pedidos;
-  const relojMs = criticidad?.relojSimulado ? Date.parse(criticidad.relojSimulado) : NaN;
-  const pedido = criticidad?.pedido;
-  const critico = pedido ? { id: pedido.idPedido,
-    restante: (Date.parse(pedido.fechaLlegada) + pedido.horasLimite * 3_600_000 - relojMs) / 60_000 } : null;
+  const rangos = useRangosSemaforo();
   const colapso = enColapso(snapshot);
   const corrida = hayCorrida(snapshot);
 
-  const porTipo = ORDEN_TIPOS.map((t) => {
-    const lista = snapshot.vehiculos.filter((v) => tipoDesdeCodigo(v.idVehiculo) === t);
+  const relojMs = criticidad?.relojSimulado ? Date.parse(criticidad.relojSimulado) : NaN;
+  const pedidoCritico = criticidad?.pedido;
+  const critico = pedidoCritico ? {
+    id: pedidoCritico.idPedido,
+    restante: (Date.parse(pedidoCritico.fechaLlegada) + pedidoCritico.horasLimite * 3_600_000 - relojMs) / 60_000,
+  } : null;
+
+  const porTipo = ORDEN_TIPOS.map((tipo) => {
+    const lista = snapshot.vehiculos.filter((vehiculo) => tipoDesdeCodigo(vehiculo.idVehiculo) === tipo);
     return {
-      tipo: t,
+      tipo,
       total: lista.length,
-      enRuta: lista.filter((v) => v.estado === 'EN_RUTA' || v.estado === 'RETORNANDO_ALMACEN').length,
-      averiadas: lista.filter((v) => estaAveriado(v.estado)).length,
-      mantenimiento: lista.filter((v) => estaEnMantenimiento(v.estado)).length,
+      enRuta: lista.filter((vehiculo) => vehiculo.estado === 'EN_RUTA' || vehiculo.estado === 'RETORNANDO_ALMACEN').length,
+      averiadas: lista.filter((vehiculo) => estaAveriado(vehiculo.estado)).length,
+      mantenimiento: lista.filter((vehiculo) => estaEnMantenimiento(vehiculo.estado)).length,
     };
   });
+
+  // Se calculan los porcentajes con la capacidad real declarada por cada unidad.
+  const capacidadFlota = snapshot.vehiculos.reduce(
+    (total, vehiculo) => total + Math.max(0, vehiculo.capacidadPaquetes ?? 0), 0);
+  const cargaFlota = snapshot.vehiculos.reduce(
+    (total, vehiculo) => total + Math.max(0, vehiculo.cargaActualPaquetes ?? 0), 0);
+  const ocupacionFlota = capacidadFlota > 0 ? cargaFlota / capacidadFlota * 100 : null;
+  const estadoFlota = ocupacionFlota == null ? null
+    : ocupacionFlota >= rangos.rojoDesdePct ? 'ROJO'
+      : ocupacionFlota >= rangos.amarilloDesdePct ? 'AMARILLO' : 'VERDE';
+
+  // El almacén central es ilimitado; solo se consideran almacenes intermedios finitos.
+  const almacenesIntermedios = almacenes.filter((almacen) =>
+    almacen.tipo === 'INTERMEDIO' && almacen.capacidadMaxima != null && almacen.capacidadMaxima > 0 && almacen.stockActual != null);
+  const stockIntermedios = almacenesIntermedios.reduce(
+    (total, almacen) => total + Math.max(0, almacen.stockActual ?? 0), 0);
+  const capacidadIntermedios = almacenesIntermedios.reduce(
+    (total, almacen) => total + Math.max(0, almacen.capacidadMaxima ?? 0), 0);
+  const llenadoAlmacenes = capacidadIntermedios > 0 ? stockIntermedios / capacidadIntermedios * 100 : null;
+  const estadoAlmacenes = llenadoAlmacenes == null ? null
+    : llenadoAlmacenes >= 80 ? 'ROJO'
+      : llenadoAlmacenes >= 50 ? 'AMARILLO' : 'VERDE';
 
   return (
     <>
       {colapso && <section className="rounded-lg border border-rojo bg-rojo/10 p-3" aria-live="polite">
         <h3 className="text-sm font-semibold text-rojo mb-2">Situación</h3>
-          <div className="flex items-start gap-2 text-rojo">
-            <IconoColapso tamano={22} />
-            <div>
-              <p className="font-bold text-sm">{snapshot.escenario === 'COLAPSO_LOGISTICO' ? 'Colapso logístico' : 'Incumplimiento de plazo registrado'}</p>
-              <p className="text-texto text-xs">
-                <span className="font-mono">{p.retrasados}</span> incumplimiento(s) acumulado(s), de los cuales <span className="font-mono">{p.retrasadosSinEntregar ?? p.retrasados}</span> todavía no se entregaron.
-                {snapshot.escenario !== 'COLAPSO_LOGISTICO' ? ' La corrida continúa hasta el final del período.' : ' Este escenario termina al primer incumplimiento.'}
-              </p>
-            </div>
+        <div className="flex items-start gap-2 text-rojo">
+          <IconoColapso tamano={22} />
+          <div>
+            <p className="font-bold text-sm">{snapshot.escenario === 'COLAPSO_LOGISTICO' ? 'Colapso logístico' : 'Incumplimiento de plazo registrado'}</p>
+            <p className="text-texto text-xs">
+              <span className="font-mono">{p.retrasados}</span> incumplimiento(s) acumulado(s), de los cuales{' '}
+              <span className="font-mono">{p.retrasadosSinEntregar ?? p.retrasados}</span> todavía no se entregaron.
+              {snapshot.escenario !== 'COLAPSO_LOGISTICO' ? ' La corrida continúa hasta el final del período.' : ' Este escenario termina al primer incumplimiento.'}
+            </p>
           </div>
+        </div>
       </section>}
 
+      {/* Indicadores operativos originales: se conservan junto a los nuevos globales. */}
       <Bloque titulo="Pedidos del periodo" aclaracion="Resumen actualizado de la corrida.">
         <div className="grid grid-cols-2 gap-2 mb-2">
           <Cifra etiqueta="Entregados" valor={p.entregados} clase="text-mint" />
@@ -816,15 +1002,24 @@ function PanelIndicadores({ flota, errorFlota, recargarFlota, snapshot, bloqueos
         </div>
       </Bloque>
 
-
       <Bloque titulo="Pedido de mayor criticidad">
-        {errorCriticidad ? <ErrorCarga titulo="No se pudo consultar la criticidad" error={errorCriticidad} reintentar={recargarCriticidad} /> :
-          !criticidad && corrida ? <Cargando texto="Consultando pedidos activos…" /> :
-          critico ? <>
+        {errorCriticidad ? (
+          <ErrorCarga titulo="No se pudo consultar la criticidad" error={errorCriticidad} reintentar={recargarCriticidad} />
+        ) : !criticidad && corrida ? (
+          <Cargando texto="Consultando pedidos activos…" />
+        ) : critico ? (
+          <>
             <Fila k="Pedido" v={`#${critico.id}`} />
-            <Fila k="Tiempo hasta su plazo" v={`${Math.round(critico.restante)} min`} claseValor={critico.restante < 0 ? '!text-rojo' : critico.restante < 120 ? '!text-ambar' : '!text-mint'} />
-            <button className="text-xs text-azul underline mt-2" onClick={() => navegar({ nombre: 'mantenimiento', pestana: 'pedidos' })}>Ver todos los pedidos</button>
-          </> : <p className="text-xs text-texto2">No hay pedidos activos con plazo pendiente.</p>}
+            <Fila
+              k="Tiempo hasta su plazo"
+              v={`${Math.round(critico.restante)} min`}
+              claseValor={critico.restante < 0 ? '!text-rojo' : critico.restante < 120 ? '!text-ambar' : '!text-mint'}
+            />
+            <p className="mt-2 text-[11px] text-texto2">Consulta los envíos en la lista del panel izquierdo.</p>
+          </>
+        ) : (
+          <p className="text-xs text-texto2">No hay pedidos activos con plazo pendiente.</p>
+        )}
       </Bloque>
 
       <Bloque titulo="Estado de la flota">
@@ -838,75 +1033,61 @@ function PanelIndicadores({ flota, errorFlota, recargarFlota, snapshot, bloqueos
             </tr>
           </thead>
           <tbody>
-            {porTipo.map((f) => (
-              <tr key={f.tipo} className="text-right">
-                <td className="text-left py-0.5 text-texto">{ETIQUETA_TIPO_PLURAL[f.tipo as TipoVehiculo]}</td>
-                <td className="font-mono text-texto">
-                  {f.enRuta} / {f.total}
-                </td>
-                <td className={`font-mono ${f.averiadas ? 'text-ambar' : 'text-texto'}`}>{f.averiadas}</td>
-                <td className={`font-mono ${f.mantenimiento ? 'text-[#38bdf8]' : 'text-texto'}`}>{f.mantenimiento}</td>
+            {porTipo.map((fila) => (
+              <tr key={fila.tipo} className="text-right">
+                <td className="text-left py-0.5 text-texto">{ETIQUETA_TIPO_PLURAL[fila.tipo]}</td>
+                <td className="font-mono text-texto">{fila.enRuta} / {fila.total}</td>
+                <td className={`font-mono ${fila.averiadas ? 'text-ambar' : 'text-texto'}`}>{fila.averiadas}</td>
+                <td className={`font-mono ${fila.mantenimiento ? 'text-[#38bdf8]' : 'text-texto'}`}>{fila.mantenimiento}</td>
               </tr>
             ))}
           </tbody>
         </table>
         <div className="border-t border-borde mt-2 pt-1.5">
-          <Fila k="Distancia recorrida" v={snapshot.indicadores ? `${formatoDecimal(snapshot.indicadores.distanciaRecorridaKm)} km` : NO_DISPONIBLE} />
-          <Fila k="Costo acumulado" v={snapshot.indicadores ? `S/ ${formatoDecimal(snapshot.indicadores.costoTransporteAcumuladoSoles)}` : NO_DISPONIBLE} />
+          <Fila
+            k="Distancia recorrida"
+            v={snapshot.indicadores ? `${formatoDecimal(snapshot.indicadores.distanciaRecorridaKm)} km` : NO_DISPONIBLE}
+          />
+          <Fila
+            k="Costo acumulado"
+            v={snapshot.indicadores ? `S/ ${formatoDecimal(snapshot.indicadores.costoTransporteAcumuladoSoles)}` : NO_DISPONIBLE}
+          />
         </div>
       </Bloque>
 
-        <Bloque
-            titulo="Composición de la flota"
-        >
-          {errorFlota && !flota ? (
-              <ErrorCarga titulo="No se pudo leer la flota" error={errorFlota} reintentar={recargarFlota} />
-          ) : !flota ? (
-              <Cargando />
-          ) : (
-              <table className="w-full text-xs">
-                <thead>
-                <tr className="text-texto2 text-right">
-                  <th className="text-left font-semibold pb-1">Tipo</th>
-                  <th className="font-semibold pb-1">Cant.</th>
-                  <th className="font-semibold pb-1">Paq.</th>
-                  <th className="font-semibold pb-1">km/h</th>
-                  <th className="font-semibold pb-1">S/ km</th>
-                </tr>
-                </thead>
-                <tbody>
-                {ORDEN_TIPOS.map((t) => {
-                  const lista = flota.filter((v) => tipoDesdeCodigo(v.idVehiculo) === t);
-                  const m = lista[0];
-                  return (
-                      <tr key={t} className="text-right">
-                        <td className="text-left py-0.5">
-                      <span className="inline-flex items-center gap-1 text-texto">
-                        <IconoMapaSvg forma={t === 'AUTO' ? 'auto' : t === 'MOTO' ? 'moto' : 'bicicleta'} color={COLOR_TIPO[t]} tamano={18} />
-                        {ETIQUETA_TIPO_PLURAL[t]}
-                      </span>
-                        </td>
-                        <td className="font-mono text-texto">{lista.length}</td>
-                        <td className="font-mono text-texto">{m ? m.capacidadPaquetes : '—'}</td>
-                        <td className="font-mono text-texto">{m ? m.velocidadKmh : '—'}</td>
-                        <td className="font-mono text-texto">{m ? formatoSoles(m.costoPorKm).replace('S/ ', '') : '—'}</td>
-                      </tr>
-                  );
-                })}
-                </tbody>
-              </table>
-          )}
-        </Bloque>
-
-      <Bloque titulo="Incidencias">
-        <Fila k="Bloqueos activos" v={formatoEntero(snapshot.bloqueosActivos)} />
-        {!bloqueosCargados && corrida && <p className="text-[11px] text-texto2">Cargando el trazado de los bloqueos…</p>}
-        <div className="flex flex-wrap gap-2 mt-2">
-          <button className="text-azul underline text-xs" onClick={() => navegar({ nombre: 'mantenimiento', pestana: 'bloqueos' })}>Gestionar bloqueos</button>
-          <button className="text-azul underline text-xs" onClick={() => navegar({ nombre: 'mantenimiento', pestana: 'vehiculos' })}>Averías y mantenimientos</button>
+      {/* Indicadores globales nuevos: se agregan sin sustituir los anteriores. */}
+      <Bloque titulo="Semáforos globales" aclaracion="Ocupación actual de la flota y llenado conjunto de los almacenes intermedios.">
+        <div className="space-y-3">
+          <IndicadorSemaforoGlobal
+            titulo="Ocupación de la flota"
+            porcentaje={ocupacionFlota}
+            estado={estadoFlota}
+            detalle={capacidadFlota > 0
+              ? `${formatoEntero(cargaFlota)} / ${formatoEntero(capacidadFlota)} paquetes ocupados`
+              : 'No hay capacidad de flota disponible'}
+          />
+          <div className="border-t border-borde pt-3">
+            <IndicadorSemaforoGlobal
+              titulo="Llenado de almacenes"
+              porcentaje={llenadoAlmacenes}
+              estado={estadoAlmacenes}
+              detalle={capacidadIntermedios > 0
+                ? `${formatoEntero(stockIntermedios)} / ${formatoEntero(capacidadIntermedios)} paquetes en almacenes intermedios`
+                : 'No hay almacenes intermedios con capacidad finita'}
+            />
+          </div>
         </div>
       </Bloque>
     </>
+  );
+}
+
+function Fila({ k, v, mono = true, claseValor = '' }: { k: ReactNode; v: ReactNode; mono?: boolean; claseValor?: string }) {
+  return (
+    <div className="flex items-center justify-between gap-3 py-0.5 text-xs">
+      <span className="min-w-0 text-texto2">{k}</span>
+      <span className={`shrink-0 text-right text-texto ${mono ? 'font-mono' : ''} ${claseValor}`}>{v}</span>
+    </div>
   );
 }
 

@@ -34,8 +34,27 @@ const NOMBRES_FLOTA: Record<TipoFlota, string> = {
   BICICLETA: 'bicicletas',
 };
 
+type ParametrosAverias = {
+  horasTipo1: number;
+  horasDespuesFinTurnoTipo2: number;
+  diasTipo3: number;
+  horaRetornoTipo3: string;
+  horasAntesTrasladoCentral: number;
+  duracionTrasvaseHoras: number;
+};
+
+const PARAMETROS_AVERIAS_INICIALES: ParametrosAverias = {
+  horasTipo1: 2,
+  horasDespuesFinTurnoTipo2: 8,
+  diasTipo3: 2,
+  horaRetornoTipo3: '15:00',
+  horasAntesTrasladoCentral: 4,
+  duracionTrasvaseHoras: 0.5,
+};
+
 type PlantillaEscenario = ConfiguracionOperativa & {
   semaforoVehiculos?: RangosSemaforo;
+  parametrosAverias?: ParametrosAverias;
   escenario: EscenarioSimulacion;
   anchoKm: number;
   altoKm: number;
@@ -46,6 +65,22 @@ const inputNumero = 'bg-bg border border-borde rounded text-texto font-mono text
 
 function numero(valor: string): number {
   return valor.trim() === '' ? NaN : Number(valor);
+}
+
+function validarParametrosAverias(p: ParametrosAverias): string | null {
+  if (!Number.isFinite(p.horasTipo1) || p.horasTipo1 < 0.1 || p.horasTipo1 > 720)
+    return 'La duración de la avería tipo 1 debe estar entre 0.1 y 720 horas.';
+  if (!Number.isFinite(p.horasDespuesFinTurnoTipo2) || p.horasDespuesFinTurnoTipo2 < 0 || p.horasDespuesFinTurnoTipo2 > 720)
+    return 'Las horas posteriores al turno para la avería tipo 2 deben estar entre 0 y 720.';
+  if (!Number.isInteger(p.diasTipo3) || p.diasTipo3 < 1 || p.diasTipo3 > 30)
+    return 'La duración de la avería tipo 3 debe estar entre 1 y 30 días.';
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(p.horaRetornoTipo3))
+    return 'La hora de retorno de la avería tipo 3 debe tener formato HH:mm.';
+  if (!Number.isFinite(p.horasAntesTrasladoCentral) || p.horasAntesTrasladoCentral < 0 || p.horasAntesTrasladoCentral > 720)
+    return 'La espera previa al traslado al almacén central debe estar entre 0 y 720 horas.';
+  if (!Number.isFinite(p.duracionTrasvaseHoras) || p.duracionTrasvaseHoras < 0.05 || p.duracionTrasvaseHoras > 24)
+    return 'La duración del trasvase debe estar entre 0.05 y 24 horas.';
+  return null;
 }
 
 function validar(c: ConfiguracionOperativa, ancho?: number, alto?: number): string | null {
@@ -166,8 +201,17 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
     amarilloDesdePct: numero(leer('semaforo.amarillo', base?.semaforoVehiculos?.amarilloDesdePct ?? RANGOS_INICIALES.amarilloDesdePct)),
     rojoDesdePct: numero(leer('semaforo.rojo', base?.semaforoVehiculos?.rojoDesdePct ?? RANGOS_INICIALES.rojoDesdePct)),
   };
+  const averiasBase = base?.parametrosAverias ?? PARAMETROS_AVERIAS_INICIALES;
+  const parametrosAverias: ParametrosAverias = {
+    horasTipo1: numero(leer('averias.tipo1.horas', averiasBase.horasTipo1)),
+    horasDespuesFinTurnoTipo2: numero(leer('averias.tipo2.horas', averiasBase.horasDespuesFinTurnoTipo2)),
+    diasTipo3: numero(leer('averias.tipo3.dias', averiasBase.diasTipo3)),
+    horaRetornoTipo3: ediciones['averias.tipo3.hora'] ?? averiasBase.horaRetornoTipo3,
+    horasAntesTrasladoCentral: numero(leer('averias.traslado.espera', averiasBase.horasAntesTrasladoCentral)),
+    duracionTrasvaseHoras: numero(leer('averias.traslado.duracion', averiasBase.duracionTrasvaseHoras)),
+  };
   const borrador: PlantillaEscenario | null = configuracionBackend ? {
-    escenario, anchoKm, altoKm, semaforoVehiculos: rangos,
+    escenario, anchoKm, altoKm, semaforoVehiculos: rangos, parametrosAverias,
     almacenes: configuracionBackend.almacenes.map(a => ({
       ...a,
       ubicacionX: numero(leer(`a.${a.idAlmacen}.x`, a.ubicacionX)),
@@ -184,7 +228,7 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
   } : null;
   const errorValidacion = !dimensionesValidas ? 'El ancho y alto deben ser enteros entre 1 y 150 km.'
     : !rangosValidos(rangos) ? 'Semáforo: introduce porcentajes enteros con 1 ≤ amarillo < rojo ≤ 100.'
-    : borrador ? validar(borrador, anchoKm, altoKm) : null;
+    : validarParametrosAverias(parametrosAverias) ?? (borrador ? validar(borrador, anchoKm, altoKm) : null);
 
   async function guardar() {
     if (!borrador || !pendientes || errorValidacion || !editables) return;
@@ -214,7 +258,7 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
     guardando || calendarioOcupado || historicosOcupados ? 'Guardando los parámetros del escenario.' :
     !configuracionBackend || consulta.cargando ? 'Cargando la configuración del escenario.' :
     consulta.error ? 'No se pudo verificar la configuración del escenario.' :
-    pendientes ? 'Guarda los cambios del mapa, almacenes y flota antes de iniciar.' :
+    pendientes ? 'Guarda los cambios de parámetros, averías, mapa, almacenes y flota antes de iniciar.' :
     errorValidacion ??
     (historicos.error ? 'No se pudo verificar la carga histórica del escenario.' :
     historicos.cargando || !historicos.datos ? 'Consultando los históricos del escenario.' :
@@ -333,6 +377,45 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
                   <p className="rounded bg-bg p-2 text-ambar">Amarillo: desde {rangos.amarilloDesdePct}% hasta menos de {rangos.rojoDesdePct}%</p>
                   <p className="rounded bg-bg p-2 text-rojo">Rojo: {rangos.rojoDesdePct}% o más</p>
                 </div>}
+              </section>
+              <section className="rounded-lg border border-borde bg-panel p-4 space-y-3 text-sm">
+                <div>
+                  <h4 className="font-semibold text-texto">Parámetros de averías</h4>
+                  <p className="text-xs text-texto2 mt-1">Define la indisponibilidad y el tratamiento de cada tipo. Los valores se guardan de manera independiente para el escenario seleccionado.</p>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div className="rounded-md border border-borde bg-bg p-3 space-y-2">
+                    <h5 className="font-semibold text-amber-500">Tipo 1 - Leve</h5>
+                    <label className="block text-xs text-texto2">Tiempo de inoperatividad (horas)
+                      <EntradaNumero etiqueta="Tiempo de inoperatividad de la avería tipo 1 en horas" valor={leer('averias.tipo1.horas', averiasBase.horasTipo1)} cambiar={v => cambiar('averias.tipo1.horas', v)} disabled={!editables} minimo={0.1} maximo={720} paso={0.1} ancho="w-24" />
+                    </label>
+                    <p className="text-[11px] text-texto2">La unidad permanece en el punto de avería hasta su retorno.</p>
+                  </div>
+                  <div className="rounded-md border border-borde bg-bg p-3 space-y-2">
+                    <h5 className="font-semibold text-orange-500">Tipo 2 - Moderada</h5>
+                    <label className="block text-xs text-texto2">Horas después del fin del turno
+                      <EntradaNumero etiqueta="Horas adicionales después de finalizar el turno para la avería tipo 2" valor={leer('averias.tipo2.horas', averiasBase.horasDespuesFinTurnoTipo2)} cambiar={v => cambiar('averias.tipo2.horas', v)} disabled={!editables} minimo={0} maximo={720} paso={0.5} ancho="w-24" />
+                    </label>
+                    <p className="text-[11px] text-texto2">Se calcula desde el fin del turno en curso.</p>
+                  </div>
+                  <div className="rounded-md border border-borde bg-bg p-3 space-y-2">
+                    <h5 className="font-semibold text-rose-600">Tipo 3 - Grave</h5>
+                    <label className="block text-xs text-texto2">Días de inoperatividad
+                      <EntradaNumero etiqueta="Días de inoperatividad de la avería tipo 3" valor={leer('averias.tipo3.dias', averiasBase.diasTipo3)} cambiar={v => cambiar('averias.tipo3.dias', v)} disabled={!editables} minimo={1} maximo={30} ancho="w-20" />
+                    </label>
+                    <label className="block text-xs text-texto2">Hora de retorno
+                      <input type="time" aria-label="Hora de retorno de la avería tipo 3" value={ediciones['averias.tipo3.hora'] ?? averiasBase.horaRetornoTipo3} onChange={e => cambiar('averias.tipo3.hora', e.target.value)} disabled={!editables} className={`${inputNumero} w-28`} />
+                    </label>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <label className="flex flex-wrap items-center gap-2 text-xs text-texto2">Espera para trasladar la carga al almacén central (horas)
+                    <EntradaNumero etiqueta="Horas antes de trasladar la carga averiada al almacén central" valor={leer('averias.traslado.espera', averiasBase.horasAntesTrasladoCentral)} cambiar={v => cambiar('averias.traslado.espera', v)} disabled={!editables} minimo={0} maximo={720} paso={0.5} ancho="w-20" />
+                  </label>
+                  <label className="flex flex-wrap items-center gap-2 text-xs text-texto2">Duración del trasvase (horas)
+                    <EntradaNumero etiqueta="Duración del trasvase de carga en horas" valor={leer('averias.traslado.duracion', averiasBase.duracionTrasvaseHoras)} cambiar={v => cambiar('averias.traslado.duracion', v)} disabled={!editables} minimo={0.05} maximo={24} paso={0.05} ancho="w-20" />
+                  </label>
+                </div>
               </section>
               <div className="rounded-lg border border-borde bg-panel p-3 space-y-3">
                 <h4 className="text-sm font-semibold text-texto">Mapa de la ciudad</h4>

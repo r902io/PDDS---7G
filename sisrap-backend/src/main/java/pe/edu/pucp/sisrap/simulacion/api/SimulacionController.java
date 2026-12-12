@@ -23,6 +23,7 @@ import pe.edu.pucp.sisrap.simulacion.aplicacion.MotorSimulacion.ConflictoSimulac
 import pe.edu.pucp.sisrap.simulacion.dominio.ConfiguracionSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.EscenarioSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.PaginaEnvios;
+import pe.edu.pucp.sisrap.simulacion.dominio.PaginaEventosSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.SnapshotSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.VentanaEnvios;
 import pe.edu.pucp.sisrap.simulacion.dominio.ResultadoCorrida;
@@ -109,6 +110,27 @@ public class SimulacionController {
     )
     public SseEmitter eventos() {
         return servicio.eventos();
+    }
+
+    /**
+     * Lectura paginada del registro central. Cada navegador mantiene su cursor;
+     * el backend nunca elimina eventos porque otro cliente ya los leyó.
+     */
+    @GetMapping("/{idSimulacion}/eventos")
+    public PaginaEventosSimulacion eventosDesde(
+            @PathVariable long idSimulacion,
+            @RequestParam(defaultValue = "0") long desde,
+            @RequestParam long hasta,
+            @RequestParam(defaultValue = "300") int limite) {
+        try {
+            if (desde < 0 || hasta < 0 || hasta < desde) {
+                throw new IllegalArgumentException("El rango de secuencias es inválido");
+            }
+            return servicio.eventosDesde(idSimulacion, desde, hasta,
+                    Math.max(1, Math.min(1_000, limite)));
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
     }
 
     /**
