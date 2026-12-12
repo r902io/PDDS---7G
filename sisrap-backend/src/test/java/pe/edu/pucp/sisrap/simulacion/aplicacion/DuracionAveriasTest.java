@@ -21,7 +21,6 @@ import org.springframework.test.util.ReflectionTestUtils;
 import pe.edu.pucp.sisrap.configuracionoperativa.infraestructura.JdbcConfiguracionEscenario;
 import pe.edu.pucp.sisrap.configuracionoperativa.infraestructura.JdbcConfiguracionEscenario.ParametrosAverias;
 import pe.edu.pucp.sisrap.configuracionoperativa.infraestructura.JdbcConfiguracionEscenario.Plantilla;
-import pe.edu.pucp.sisrap.configuracionoperativa.infraestructura.JdbcConfiguracionEscenario.SemaforoVehiculos;
 import pe.edu.pucp.sisrap.control.aplicacion.GestionarControlSimulacion;
 import pe.edu.pucp.sisrap.flota.dominio.AveriaVehiculo;
 import pe.edu.pucp.sisrap.flota.dominio.TipoAveria;
@@ -173,7 +172,7 @@ class DuracionAveriasTest {
         repositorio.pendientes.addAll(List.of(pedidos));
         JdbcConfiguracionEscenario escenarios = mock(JdbcConfiguracionEscenario.class);
         when(escenarios.consultar(any())).thenReturn(new Plantilla(EscenarioSimulacion.OPERACION_DIARIA,
-                70, 50, List.of(), List.of(), new SemaforoVehiculos(50, 80), parametros));
+                70, 50, List.of(), List.of(), null, parametros, null));
         motor = new MotorSimulacion(repositorio, mock(GestionarControlSimulacion.class), mock(SseSimulacion.class),
                 mock(ColaPersistenciaRecorridos.class), escenarios, "BASE", 250);
         motor.iniciar(new ConfiguracionSimulacion(EscenarioSimulacion.OPERACION_DIARIA,

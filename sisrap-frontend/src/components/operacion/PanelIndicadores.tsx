@@ -1,8 +1,10 @@
 import type { ReactNode } from 'react';
 import type { PedidoOperativo, SnapshotSimulacion, VehiculoOperativo } from '../../types/api';
 import { navegar } from '../../estado/NavegacionApp';
+import { useRangosSemaforo } from '../../estado/SemaforoVehiculos';
 import { ESCENARIOS, enColapso, hayCorrida } from '../../utilitarios/escenarios';
-import { formatoDecimal, formatoEntero, formatoFechaHora, formatoSoles, NO_DISPONIBLE } from '../../utilitarios/formato';
+import { formatoDecimal, formatoEntero, formatoFechaHora, formatoPorcentaje, formatoSoles, NO_DISPONIBLE } from '../../utilitarios/formato';
+import { ocupacionFlota } from '../../utilitarios/ocupacion';
 import {
   COLOR_TIPO,
   ETIQUETA_TIPO_PLURAL,
@@ -13,6 +15,7 @@ import {
 } from '../../utilitarios/vehiculos';
 import { Cargando, ErrorCarga } from '../ui/Avisos';
 import { IconoColapso, IconoMapaSvg } from '../iconos';
+import { ValorOcupacion } from '../panel/IndicadorSemaforoGlobal';
 
 export interface Criticidad {
   idSimulacion: number | null;
@@ -44,6 +47,7 @@ export function PanelIndicadores({
       <DatosCorrida snapshot={snapshot} />
       <PedidosPeriodo snapshot={snapshot} />
       <PedidoCritico snapshot={snapshot} criticidad={criticidad} />
+      <UsoFlota snapshot={snapshot} />
       <EstadoFlota snapshot={snapshot} />
       <ComposicionFlota flota={flota} />
       <Incidencias snapshot={snapshot} bloqueosCargados={bloqueosCargados} />
@@ -125,6 +129,34 @@ function PedidoCritico({ snapshot, criticidad }: { snapshot: SnapshotSimulacion;
       ) : (
         <p className="text-texto2">No hay pedidos activos con plazo pendiente.</p>
       )}
+    </Bloque>
+  );
+}
+
+function UsoFlota({ snapshot }: { snapshot: SnapshotSimulacion }) {
+  const rangos = useRangosSemaforo();
+  return (
+    <Bloque titulo="Uso de la flota por tipo">
+      <Tabla encabezados={['Carga actual', 'Uso acum.']}>
+        {ORDEN_TIPOS.map((tipo) => {
+          const ocupacion = ocupacionFlota(snapshot.vehiculos.filter((v) => tipoDesdeCodigo(v.idVehiculo) === tipo), rangos);
+          const uso = snapshot.indicadores?.utilizacionPorTipo.find((u) => u.tipo === tipo);
+          return (
+            <tr key={tipo} className="text-right text-texto">
+              <td className="py-0.5 text-left">{ETIQUETA_TIPO_PLURAL[tipo]}</td>
+              <td title={`${formatoEntero(ocupacion.paquetes)} de ${formatoEntero(ocupacion.capacidad)} paquetes en unidades operativas`}>
+                <ValorOcupacion ocupacion={ocupacion} medida="unidades" />
+              </td>
+              <td className="font-mono" title="Parte del tiempo simulado que las unidades del tipo estuvieron en ruta">
+                {formatoPorcentaje(uso?.porcentajeUtilizacionAcumulada)}
+              </td>
+            </tr>
+          );
+        })}
+      </Tabla>
+      <p className="mt-1.5 text-[11px] leading-snug text-texto2">
+        Uso acumulado: tiempo en ruta sobre el tiempo simulado de todas las unidades del tipo.
+      </p>
     </Bloque>
   );
 }

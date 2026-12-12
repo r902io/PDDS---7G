@@ -1,4 +1,4 @@
-import { RANGOS_INICIALES, rangosValidos, type RangosSemaforo } from '../estado/SemaforoVehiculos';
+import { COLOR_SEMAFORO, describirNivel, ORDEN_NIVELES, RANGOS_INICIALES, rangosValidos, type Medida, type RangosSemaforo } from '../utilitarios/semaforo';
 import { useEffect, useState, type ReactElement } from 'react';
 import type { ConfiguracionOperativa, EscenarioSimulacion, CargaHistorica, TipoFlota } from '../types/api';
 import { useSimulacion } from '../estado/SimulacionContext';
@@ -37,6 +37,7 @@ const NOMBRES_FLOTA: Record<TipoFlota, string> = {
 
 type PlantillaEscenario = ConfiguracionOperativa & {
   semaforoVehiculos?: RangosSemaforo;
+  semaforoAlmacenes?: RangosSemaforo;
   parametrosAverias?: ParametrosAverias;
   escenario: EscenarioSimulacion;
   anchoKm: number;
@@ -123,6 +124,38 @@ function EntradaNumero({ etiqueta, valor, cambiar, disabled, ancho = 'w-12', min
   );
 }
 
+/** Los dos porcentajes que separan los niveles, con la lectura que tendrán en Operación. */
+function SemaforoEditable({ titulo, medida, clave, rangos, ediciones, cambiar, disabled }: {
+  titulo: string;
+  medida: Medida;
+  clave: string;
+  rangos: RangosSemaforo;
+  ediciones: Ediciones;
+  cambiar: (clave: string, valor: string) => void;
+  disabled: boolean;
+}) {
+  const campo = (nombre: 'amarillo' | 'rojo', valor: number, minimo: number, maximo: number) => (
+    <label className="flex items-center gap-2">{nombre === 'amarillo' ? 'Amarillo' : 'Rojo'} desde (%)
+      <EntradaNumero etiqueta={`${titulo}: porcentaje de inicio del ${nombre}`} valor={ediciones[`${clave}.${nombre}`] ?? String(valor)}
+        cambiar={v => cambiar(`${clave}.${nombre}`, v)} disabled={disabled} minimo={minimo} maximo={maximo} ancho="w-20" />
+    </label>
+  );
+  return (
+    <section className="rounded-lg border border-borde bg-panel p-4 space-y-3 text-sm">
+      <h4 className="font-semibold text-texto">{titulo}</h4>
+      <div className="flex flex-wrap gap-5">
+        {campo('amarillo', rangos.amarilloDesdePct, 1, 99)}
+        {campo('rojo', rangos.rojoDesdePct, 2, 100)}
+      </div>
+      {rangosValidos(rangos) && (
+        <ul className="grid grid-cols-1 gap-1 text-xs sm:grid-cols-2">
+          {ORDEN_NIVELES.map(nivel => <li key={nivel} style={{ color: COLOR_SEMAFORO[nivel] }}>{describirNivel(medida, nivel, rangos)}</li>)}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boolean }) {
   const { snapshot, sesion, iniciar, accionEnCurso, reintentarSesion } = useSimulacion();
   const [escenario, setEscenario] = useState<EscenarioSimulacion>('OPERACION_DIARIA');
@@ -181,10 +214,12 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
   const altoKm = numero(leer('mapa.alto', configuracionBackend?.altoKm ?? 50));
   const dimensionesValidas = Number.isInteger(anchoKm) && Number.isInteger(altoKm)
     && anchoKm >= 1 && anchoKm <= 150 && altoKm >= 1 && altoKm <= 150;
-  const rangos = {
-    amarilloDesdePct: numero(leer('semaforo.amarillo', base?.semaforoVehiculos?.amarilloDesdePct ?? RANGOS_INICIALES.amarilloDesdePct)),
-    rojoDesdePct: numero(leer('semaforo.rojo', base?.semaforoVehiculos?.rojoDesdePct ?? RANGOS_INICIALES.rojoDesdePct)),
-  };
+  const leerRangos = (clave: string, guardados: RangosSemaforo | undefined): RangosSemaforo => ({
+    amarilloDesdePct: numero(leer(`${clave}.amarillo`, (guardados ?? RANGOS_INICIALES).amarilloDesdePct)),
+    rojoDesdePct: numero(leer(`${clave}.rojo`, (guardados ?? RANGOS_INICIALES).rojoDesdePct)),
+  });
+  const semaforoVehiculos = leerRangos('semaforo', base?.semaforoVehiculos);
+  const semaforoAlmacenes = leerRangos('semaforoAlmacenes', base?.semaforoAlmacenes);
   const averiasBase = base?.parametrosAverias ?? PARAMETROS_AVERIAS_INICIALES;
   const parametrosAverias: ParametrosAverias = {
     horasTipo1: numero(leer('averias.tipo1.horas', averiasBase.horasTipo1)),
@@ -197,7 +232,7 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
     duracionTrasvaseHoras: numero(leer('averias.traslado.duracion', averiasBase.duracionTrasvaseHoras)),
   };
   const borrador: PlantillaEscenario | null = configuracionBackend ? {
-    escenario, anchoKm, altoKm, semaforoVehiculos: rangos, parametrosAverias,
+    escenario, anchoKm, altoKm, semaforoVehiculos, semaforoAlmacenes, parametrosAverias,
     almacenes: configuracionBackend.almacenes.map(a => ({
       ...a,
       ubicacionX: numero(leer(`a.${a.idAlmacen}.x`, a.ubicacionX)),
@@ -213,7 +248,8 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
     })),
   } : null;
   const errorValidacion = !dimensionesValidas ? 'El ancho y alto deben ser enteros entre 1 y 150 km.'
-    : !rangosValidos(rangos) ? 'Semáforo: introduce porcentajes enteros con 1 ≤ amarillo < rojo ≤ 100.'
+    : !rangosValidos(semaforoVehiculos) ? 'Semáforo de unidades: introduce porcentajes enteros con 1 ≤ amarillo < rojo ≤ 100.'
+    : !rangosValidos(semaforoAlmacenes) ? 'Semáforo de almacenes: introduce porcentajes enteros con 1 ≤ amarillo < rojo ≤ 100.'
     : validarParametrosAverias(parametrosAverias) ?? (borrador ? validar(borrador, anchoKm, altoKm) : null);
 
   async function guardar() {
@@ -346,24 +382,12 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
           <div hidden={!datosDelCaso}>
           <Panel key={escenario} titulo="Parámetros del escenario" subtitulo={`Configuración de ${ESCENARIOS[escenario].titulo.toLowerCase()}.`}>
             <div className="space-y-4 text-xs">
-              <section className="rounded-lg border border-borde bg-panel p-4 space-y-3 text-sm">
-                <h4 className="font-semibold text-texto">Semáforo de carga de vehículos</h4>
-                <p className="text-texto2">Porcentaje de la capacidad ocupada. Estos rangos se guardan solo para el escenario seleccionado.</p>
-                <div className="flex flex-wrap gap-5">
-                  <label className="flex items-center gap-2">Amarillo desde (%)
-                    <EntradaNumero etiqueta="Porcentaje de inicio del amarillo" valor={leer('semaforo.amarillo', base?.semaforoVehiculos?.amarilloDesdePct ?? 50)} cambiar={v => cambiar('semaforo.amarillo', v)} disabled={!editables} minimo={1} maximo={99} ancho="w-20" />
-                  </label>
-                  <label className="flex items-center gap-2">Rojo desde (%)
-                    <EntradaNumero etiqueta="Porcentaje de inicio del rojo" valor={leer('semaforo.rojo', base?.semaforoVehiculos?.rojoDesdePct ?? 80)} cambiar={v => cambiar('semaforo.rojo', v)} disabled={!editables} minimo={2} maximo={100} ancho="w-20" />
-                  </label>
-                </div>
-                {rangosValidos(rangos) && <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
-                  <p className="rounded bg-bg p-2 text-texto2">Vacío: 0 paquetes</p>
-                  <p className="rounded bg-bg p-2 text-mint">Verde: más de 0 y menos de {rangos.amarilloDesdePct}%</p>
-                  <p className="rounded bg-bg p-2 text-ambar">Amarillo: desde {rangos.amarilloDesdePct}% hasta menos de {rangos.rojoDesdePct}%</p>
-                  <p className="rounded bg-bg p-2 text-rojo">Rojo: {rangos.rojoDesdePct}% o más</p>
-                </div>}
-              </section>
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                <SemaforoEditable titulo="Semáforo de carga de unidades" medida="unidades" clave="semaforo" rangos={semaforoVehiculos}
+                  ediciones={ediciones} cambiar={cambiar} disabled={!editables} />
+                <SemaforoEditable titulo="Semáforo de ocupación de almacenes" medida="almacenes" clave="semaforoAlmacenes" rangos={semaforoAlmacenes}
+                  ediciones={ediciones} cambiar={cambiar} disabled={!editables} />
+              </div>
               <section className="rounded-lg border border-borde bg-panel p-4 space-y-3 text-sm">
                 <div>
                   <h4 className="font-semibold text-texto">Parámetros de averías</h4>

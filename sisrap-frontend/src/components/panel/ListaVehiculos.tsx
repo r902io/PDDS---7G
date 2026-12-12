@@ -5,6 +5,7 @@ import { IndicadorSemaforoGlobal } from './IndicadorSemaforoGlobal';
 import type { SemaforoFiltro } from '../../types/api';
 import { usePreferencia } from '../../hooks/usePreferencia';
 import { formatoDecimal, formatoEntero, formatoHora, partesFechaHora } from '../../utilitarios/formato';
+import { ocupacionFlota } from '../../utilitarios/ocupacion';
 import {
   CAMPOS_ORDEN_UNIDADES,
   colorDeVehiculo,
@@ -82,19 +83,7 @@ function filtrosValidos(valor: unknown): boolean {
 
 export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, vehiculosGlobales, fechaReloj, reloj, idSeleccionado, alSeleccionar }: Props) {
   const rangos = useRangosSemaforo();
-  const flotaCompleta = vehiculosGlobales ?? vehiculos;
-  const capacidadTotalFlota = useMemo(
-    () => flotaCompleta.reduce((total, unidad) => total + Math.max(0, unidad.capacidadPaquetes ?? 0), 0),
-    [flotaCompleta]
-  );
-  const cargaActualFlota = useMemo(
-    () => flotaCompleta.reduce((total, unidad) => total + Math.max(0, unidad.cargaActualPaquetes ?? 0), 0),
-    [flotaCompleta]
-  );
-  const ocupacionFlotaPct = capacidadTotalFlota > 0 ? (cargaActualFlota / capacidadTotalFlota) * 100 : null;
-  const estadoFlotaGlobal = ocupacionFlotaPct == null ? null
-    : ocupacionFlotaPct >= rangos.rojoDesdePct ? 'ROJO'
-      : ocupacionFlotaPct >= rangos.amarilloDesdePct ? 'AMARILLO' : 'VERDE';
+  const flota = useMemo(() => ocupacionFlota(vehiculosGlobales ?? vehiculos, rangos), [vehiculosGlobales, vehiculos, rangos]);
   const [orden, setOrden] = usePreferencia<Orden>('sisrap.lista-unidades.orden', ORDEN_INICIAL, ordenValido);
   const [filtros, setFiltros] = usePreferencia<FiltrosListaUT>('sisrap.lista-unidades.filtros', FILTROS_LISTA_UT_INICIAL, filtrosValidos);
   const [busqueda, setBusqueda] = useState<Busqueda>(BUSQUEDA_INICIAL);
@@ -161,11 +150,9 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, vehiculo
     <div className="h-full min-h-0 flex flex-col gap-2" onChangeCapture={() => { if (idSeleccionado) alSeleccionar(idSeleccionado); }}> 
       <IndicadorSemaforoGlobal
         titulo="Ocupación de la flota"
-        porcentaje={ocupacionFlotaPct}
-        estado={estadoFlotaGlobal}
-        detalle={capacidadTotalFlota > 0
-          ? `${formatoEntero(cargaActualFlota)} / ${formatoEntero(capacidadTotalFlota)} paquetes ocupados`
-          : 'No hay capacidad de flota disponible'}
+        ocupacion={flota}
+        medida="unidades"
+        detalle={`${formatoEntero(flota.paquetes)} de ${formatoEntero(flota.capacidad)} paquetes a bordo, ${flota.enRuta} de ${flota.total} UT en ruta`}
       />
       <div className="shrink-0 bg-panel2/70 border border-borde rounded-md p-2 space-y-1.5">
         <span className="text-[10px] font-bold text-texto2 block">BUSCAR POR DISTANCIA</span>

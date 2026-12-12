@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react';
-import type { AlmacenOperativo, PedidoOperativo } from '../../types/api';
-import { obtenerColorSemaforoAlmacen, obtenerColorHexAlmacen } from '../../utilitarios/almacenes';
+import type { AlmacenOperativo, PedidoOperativo, SemaforoFiltro } from '../../types/api';
+import { useRangosAlmacenes } from '../../estado/SemaforoVehiculos';
+import { clasificarAlmacen, esAlmacenVisible } from '../../utilitarios/almacenes';
+import { ocupacionAlmacenes } from '../../utilitarios/ocupacion';
+import { COLOR_SEMAFORO } from '../../utilitarios/semaforo';
 import type { Seleccion } from '../../hooks/useMapaOperacion';
 import { IndicadorSemaforoGlobal } from './IndicadorSemaforoGlobal';
 import { formatoEntero } from '../../utilitarios/formato';
-
-export type SemaforoFiltro = 'VERDE' | 'AMARILLO' | 'ROJO' | 'VACIO';
 
 interface MetricasPedidos {
     listaPorSalir: PedidoOperativo[];
@@ -28,11 +29,6 @@ const METRICAS_VACIAS: MetricasPedidos = {
 const TAMANO_PAGINA_DETALLE = 40;
 const claveUbicacion = (x: number, y: number) => `${x},${y}`;
 
-export function esAlmacenVisible(almacen: AlmacenOperativo, semaforos: SemaforoFiltro[]): boolean {
-    const color = obtenerColorSemaforoAlmacen(almacen);
-    return semaforos.includes(color === 'AMBAR' ? 'AMARILLO' : color);
-}
-
 interface Props {
     almacenes: AlmacenOperativo[];
     pedidos?: PedidoOperativo[];
@@ -53,6 +49,7 @@ export function ListaAlmacenes({
                                    semaforoAlmacenes: semaforoProp,
                                    onToggleSemaforoAlmacen,
                                }: Props) {
+    const rangos = useRangosAlmacenes();
     const [busqueda, setBusqueda] = useState('');
     const [filtroTipo, setFiltroTipo] = useState<'TODOS' | 'CENTRAL' | 'INTERMEDIO'>('TODOS');
     const [horasVentana, setHorasVentana] = useState<number>(12);
@@ -74,23 +71,8 @@ export function ListaAlmacenes({
         }
     };
 
-    // El indicador global considera únicamente almacenes intermedios con capacidad finita.
-    // No depende de los filtros de búsqueda/tipo/semaforo aplicados a las tarjetas.
-    const almacenesConCapacidad = useMemo(() => almacenes.filter((a) =>
-        a.tipo === 'INTERMEDIO' && a.capacidadMaxima != null && a.capacidadMaxima > 0 && a.stockActual != null
-    ), [almacenes]);
-    const stockTotalAlmacenes = useMemo(() => almacenesConCapacidad.reduce(
-        (total, almacen) => total + Math.max(0, almacen.stockActual ?? 0), 0
-    ), [almacenesConCapacidad]);
-    const capacidadTotalAlmacenes = useMemo(() => almacenesConCapacidad.reduce(
-        (total, almacen) => total + Math.max(0, almacen.capacidadMaxima ?? 0), 0
-    ), [almacenesConCapacidad]);
-    const llenadoAlmacenesPct = capacidadTotalAlmacenes > 0
-        ? (stockTotalAlmacenes / capacidadTotalAlmacenes) * 100
-        : null;
-    const estadoAlmacenesGlobal = llenadoAlmacenesPct == null ? null
-        : llenadoAlmacenesPct >= 80 ? 'ROJO'
-            : llenadoAlmacenesPct >= 50 ? 'AMARILLO' : 'VERDE';
+    // No depende de los filtros de búsqueda, tipo o nivel aplicados a las tarjetas.
+    const stock = useMemo(() => ocupacionAlmacenes(almacenes, rangos), [almacenes, rangos]);
 
     // Convierte fecha ISO/Local a Timestamp
     const ahoraMs = useMemo(() => {
@@ -104,10 +86,10 @@ export function ListaAlmacenes({
             const coincideNombre = a.nombre.toLowerCase().includes(busqueda.toLowerCase());
             const coincideTipo = filtroTipo === 'TODOS' || a.tipo === filtroTipo;
             // D07: Validación del semáforo de capacidad del almacén
-            const coincideSemaforo = esAlmacenVisible(a, semaforosActivos);
+            const coincideSemaforo = esAlmacenVisible(a, semaforosActivos, rangos);
             return coincideNombre && coincideTipo && coincideSemaforo;
         });
-    }, [almacenes, busqueda, filtroTipo, semaforosActivos]);
+    }, [almacenes, busqueda, filtroTipo, semaforosActivos, rangos]);
 
     // Calcula métricas en una sola pasada por los pedidos. El resultado se
     // reutiliza en cada almacén en vez de filtrar toda la colección por tarjeta.
@@ -175,12 +157,10 @@ export function ListaAlmacenes({
     return (
         <div className="flex flex-col gap-3 p-3">
             <IndicadorSemaforoGlobal
-                titulo="Llenado de almacenes"
-                porcentaje={llenadoAlmacenesPct}
-                estado={estadoAlmacenesGlobal}
-                detalle={capacidadTotalAlmacenes > 0
-                    ? `${formatoEntero(stockTotalAlmacenes)} / ${formatoEntero(capacidadTotalAlmacenes)} paquetes en almacenes intermedios (${almacenesConCapacidad.length})`
-                    : 'No hay almacenes intermedios con capacidad finita'}
+                titulo="Ocupación de almacenes"
+                ocupacion={stock}
+                medida="almacenes"
+                detalle={`${formatoEntero(stock.paquetes)} de ${formatoEntero(stock.capacidad)} paquetes en ${stock.intermedios} intermedios. El central es ilimitado.`}
             />
             {/* Controles: Búsqueda y Selector de Horizonte X Horas */}
             <div className="flex flex-col gap-2">
@@ -254,8 +234,7 @@ export function ListaAlmacenes({
             {/* Lista de Almacenes con métricas y acceso desplegable */}
             <div className="flex flex-col gap-2 max-h-[520px] overflow-y-auto pr-1">
                 {almacenesFiltrados.map((almacen) => {
-                    const semaforo = obtenerColorSemaforoAlmacen(almacen);
-                    const colorHex = obtenerColorHexAlmacen(semaforo);
+                    const colorHex = COLOR_SEMAFORO[clasificarAlmacen(almacen, rangos)];
                     const esSeleccionado = seleccion?.tipo === 'almacen' && seleccion.id === almacen.idAlmacen;
                     const estaExpandido = almacenExpandido === almacen.idAlmacen;
 

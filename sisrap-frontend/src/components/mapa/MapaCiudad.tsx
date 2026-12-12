@@ -17,6 +17,7 @@ import {
     etiquetaEstadoVehiculo,
     tipoDesdeCodigo,
 } from '../../utilitarios/vehiculos';
+import { esIlimitado } from '../../utilitarios/almacenes';
 import type { RutaDestacada } from '../../utilitarios/envios';
 import type { CanalReloj } from '../../utilitarios/canalReloj';
 
@@ -159,7 +160,7 @@ function Tooltip({
                 <Tabla
                     filas={[
                         ['Coordenadas', formatoCoordenada(a.ubicacionX, a.ubicacionY)],
-                        ['Stock', a.stockActual == null ? 'Ilimitado' : formatoEntero(a.stockActual)],
+                        ['Stock', esIlimitado(a) ? 'Stock ilimitado' : `${formatoEntero(a.stockActual)} de ${formatoEntero(a.capacidadMaxima)} paquetes`],
                         ['Unidades dentro', '0'],
                     ]}
                     mono={[true, true, true]}
@@ -188,7 +189,7 @@ function Tooltip({
             </p>
             {almacen && (
                 <p className="text-texto2 mb-1">
-                    Stock: <span className="font-mono text-texto">{almacen.stockActual == null ? 'ilimitado' : formatoEntero(almacen.stockActual)}</span>
+                    Stock: <span className="font-mono text-texto">{esIlimitado(almacen) ? 'ilimitado' : `${formatoEntero(almacen.stockActual)} de ${formatoEntero(almacen.capacidadMaxima)} paquetes`}</span>
                 </p>
             )}
             <p className="font-mono text-texto leading-relaxed break-words">{objetivo.ids.join(' ')}</p>

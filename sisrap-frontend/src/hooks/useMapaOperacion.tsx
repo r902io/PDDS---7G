@@ -1,4 +1,4 @@
-import { useRangosSemaforo, clasificarVehiculo, COLOR_SEMAFORO, type RangosSemaforo } from '../estado/SemaforoVehiculos';
+import { useRangosAlmacenes, useRangosSemaforo, clasificarVehiculo, COLOR_SEMAFORO, type RangosSemaforo } from '../estado/SemaforoVehiculos';
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as EventoPuntero } from 'react';
 import type { AlmacenOperativo, BloqueoRespuesta, PedidoOperativo, PuntoSimulacion, VehiculoSnapshot } from '../types/api';
 import { dibujarForma, BORDE } from '../components/iconos/formas';
@@ -12,7 +12,7 @@ import {
   obtenerFormaAveria,
   tipoDesdeCodigo,
 } from '../utilitarios/vehiculos';
-import { obtenerColorSemaforoAlmacen, obtenerColorHexAlmacen } from '../utilitarios/almacenes';
+import { clasificarAlmacen } from '../utilitarios/almacenes';
 import type { RutaDestacada } from '../utilitarios/envios';
 import type { CanalReloj } from '../utilitarios/canalReloj';
 
@@ -232,6 +232,7 @@ function horaEnPantalla(muestras: MuestraReloj[], ahora: number): string | null 
 
 export function useMapCanvas(op: Opciones) {
   const rangos = useRangosSemaforo();
+  const rangosAlmacenes = useRangosAlmacenes();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rutasCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const vehiculosCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -724,8 +725,7 @@ export function useMapCanvas(op: Opciones) {
       const x = px(almacen.ubicacionX);
       const y = py(almacen.ubicacionY);
       const central = almacen.tipo === 'CENTRAL';
-      const semaforo = obtenerColorSemaforoAlmacen(almacen);
-      const colorSem = obtenerColorHexAlmacen(semaforo);
+      const colorSem = COLOR_SEMAFORO[clasificarAlmacen(almacen, rangosAlmacenes)];
 
       ctx.save();
       // Fondo opaco: evita que la silueta de un vehículo o un marcador
@@ -741,7 +741,7 @@ export function useMapCanvas(op: Opciones) {
       etiqueta(ctx, `${almacen.nombre} (${almacen.ubicacionX},${almacen.ubicacionY})`, x, y + 16, colorSem);
       ctx.restore();
     }
-  }, [op.almacenes, tamano, proy]);
+  }, [op.almacenes, tamano, proy, rangosAlmacenes]);
 
   // Capa superior de movimiento: vehículos y agrupaciones. Los iconos usan
   // la posición interpolada del animador, no el último punto discreto del servidor.

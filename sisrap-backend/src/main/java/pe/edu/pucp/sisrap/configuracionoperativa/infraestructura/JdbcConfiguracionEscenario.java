@@ -30,21 +30,17 @@ public class JdbcConfiguracionEscenario {
     public record Plantilla(EscenarioSimulacion escenario, int anchoKm, int altoKm,
                             List<AlmacenConfigurado> almacenes, List<TipoFlotaConfigurado> flota,
                             SemaforoVehiculos semaforoVehiculos,
-                            ParametrosAverias parametrosAverias) {
+                            ParametrosAverias parametrosAverias,
+                            SemaforoAlmacenes semaforoAlmacenes) {
+        /** Una plantilla guardada antes de agregar un parámetro toma su valor por defecto. */
         public Plantilla {
             if (semaforoVehiculos == null) semaforoVehiculos = new SemaforoVehiculos(50, 80);
             if (parametrosAverias == null) parametrosAverias = ParametrosAverias.predeterminados();
-        }
-        public Plantilla(EscenarioSimulacion escenario, int anchoKm, int altoKm,
-                         List<AlmacenConfigurado> almacenes, List<TipoFlotaConfigurado> flota,
-                         SemaforoVehiculos semaforoVehiculos) {
-            this(escenario, anchoKm, altoKm, almacenes, flota, semaforoVehiculos,
-                    ParametrosAverias.predeterminados());
+            if (semaforoAlmacenes == null) semaforoAlmacenes = new SemaforoAlmacenes(50, 80);
         }
         public Plantilla(EscenarioSimulacion escenario, int anchoKm, int altoKm,
                          List<AlmacenConfigurado> almacenes, List<TipoFlotaConfigurado> flota) {
-            this(escenario, anchoKm, altoKm, almacenes, flota, new SemaforoVehiculos(50, 80),
-                    ParametrosAverias.predeterminados());
+            this(escenario, anchoKm, altoKm, almacenes, flota, null, null, null);
         }
     }
 
@@ -128,11 +124,18 @@ public class JdbcConfiguracionEscenario {
     }
 
     public record SemaforoVehiculos(int amarilloDesdePct, int rojoDesdePct) {
-        public void validar() {
-            if (amarilloDesdePct < 1 || amarilloDesdePct >= rojoDesdePct || rojoDesdePct > 100)
-                throw new IllegalArgumentException(
-                    "Semáforo de vehículos: se requiere 1 ≤ amarillo < rojo ≤ 100. Vacío corresponde a 0 paquetes.");
-        }
+        public void validar() { validarRangos("vehículos", amarilloDesdePct, rojoDesdePct); }
+    }
+
+    /** Porcentaje de la capacidad de un almacén intermedio desde el que cambia de nivel. */
+    public record SemaforoAlmacenes(int amarilloDesdePct, int rojoDesdePct) {
+        public void validar() { validarRangos("almacenes", amarilloDesdePct, rojoDesdePct); }
+    }
+
+    private static void validarRangos(String que, int amarilloDesdePct, int rojoDesdePct) {
+        if (amarilloDesdePct < 1 || amarilloDesdePct >= rojoDesdePct || rojoDesdePct > 100)
+            throw new IllegalArgumentException("Semáforo de " + que
+                    + ": se requiere 1 ≤ amarillo < rojo ≤ 100. Vacío corresponde a 0 paquetes.");
     }
 
     private final DataSource fuente;
@@ -248,6 +251,7 @@ public class JdbcConfiguracionEscenario {
 
     private static void validar(Connection cn, Plantilla p) throws SQLException {
         p.semaforoVehiculos().validar();
+        p.semaforoAlmacenes().validar();
         p.parametrosAverias().validar();
         if (p.anchoKm() < 1 || p.altoKm() < 1 || p.anchoKm() > 150 || p.altoKm() > 150)
             throw new IllegalArgumentException("El ancho y alto deben ser enteros entre 1 y 150 km");

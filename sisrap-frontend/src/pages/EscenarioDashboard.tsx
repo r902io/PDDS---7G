@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { AlmacenOperativo, PedidoOperativo, VehiculoSnapshot } from '../types/api';
-import { SemaforoProvider, useRangosSemaforo, clasificarVehiculo } from '../estado/SemaforoVehiculos';
+import { SemaforoProvider, useRangosAlmacenes, useRangosSemaforo, clasificarVehiculo } from '../estado/SemaforoVehiculos';
 import { useSimulacion } from '../estado/SimulacionContext';
 import { useFiltrosOperacion } from '../estado/filtros';
 import { catalogoService } from '../services/catalogoService';
@@ -12,18 +12,20 @@ import type { Seleccion } from '../hooks/useMapaOperacion';
 import { MapaCiudad } from '../components/mapa/MapaCiudad';
 import { PanelDetalle } from '../components/mapa/PanelDetalle';
 import { AvisosOperacion } from '../components/operacion/AvisosOperacion';
+import { IndicadoresGlobales } from '../components/operacion/IndicadoresGlobales';
 import { MenuOperacion } from '../components/operacion/MenuOperacion';
 import { PanelIndicadores, type Criticidad } from '../components/operacion/PanelIndicadores';
 import { PanelOperacion, type PestanaPanel } from '../components/operacion/PanelOperacion';
 import { RelojesOperacion } from '../components/operacion/RelojesOperacion';
 import { VentanaFiltros } from '../components/operacion/VentanaFiltros';
-import { ListaAlmacenes, esAlmacenVisible } from '../components/panel/ListaAlmacenes';
+import { ListaAlmacenes } from '../components/panel/ListaAlmacenes';
 import { ListaEnvios } from '../components/panel/ListaEnvios';
 import { ListaVehiculos } from '../components/panel/ListaVehiculos';
 import { Boton } from '../components/ui/Boton';
 import { Modal } from '../components/ui/Modal';
 import { Cargando, ErrorCarga } from '../components/ui/Avisos';
 import { IconoDetener } from '../components/iconos';
+import { esAlmacenVisible } from '../utilitarios/almacenes';
 import { crearCanalReloj } from '../utilitarios/canalReloj';
 import { corridaActiva, hayCorrida } from '../utilitarios/escenarios';
 import { tipoDesdeCodigo } from '../utilitarios/vehiculos';
@@ -57,6 +59,7 @@ export function EscenarioDashboard() {
 
 function Operacion({ contenedor }: { contenedor: RefObject<HTMLDivElement | null> }) {
   const rangos = useRangosSemaforo();
+  const rangosAlmacenes = useRangosAlmacenes();
   const { snapshot, datosVigentes, recibidoEn, errorEstado, accionEnCurso, detener } = useSimulacion();
   const activa = corridaActiva(snapshot);
   const corrida = hayCorrida(snapshot);
@@ -154,8 +157,8 @@ function Operacion({ contenedor }: { contenedor: RefObject<HTMLDivElement | null
   const vehiculos = snapshot?.vehiculos ?? SIN_VEHICULOS;
   const vehiculosVisibles = useMemo(() => vehiculos.filter(vehiculoVisible), [vehiculos, vehiculoVisible]);
   const almacenesVisibles = useMemo(
-    () => (almacenes.datos ?? SIN_ALMACENES).filter((a) => esAlmacenVisible(a, filtros.semaforoAlmacenes)),
-    [almacenes.datos, filtros.semaforoAlmacenes]
+    () => (almacenes.datos ?? SIN_ALMACENES).filter((a) => esAlmacenVisible(a, filtros.semaforoAlmacenes, rangosAlmacenes)),
+    [almacenes.datos, filtros.semaforoAlmacenes, rangosAlmacenes]
   );
   const anchoKm = mapa.datos?.anchoKm ?? CIUDAD_ENUNCIADO.anchoKm;
   const altoKm = mapa.datos?.altoKm ?? CIUDAD_ENUNCIADO.altoKm;
@@ -204,6 +207,13 @@ function Operacion({ contenedor }: { contenedor: RefObject<HTMLDivElement | null
 
         <div className="absolute left-3 top-14 z-20 flex flex-col items-start gap-2">
           <RelojesOperacion snapshot={snapshot} canal={canalReloj} pedirDetener={() => setConfirmarDetener(true)} />
+          {corrida && (
+            <IndicadoresGlobales
+              vehiculos={vehiculos}
+              almacenes={almacenes.datos ?? SIN_ALMACENES}
+              abrirIndicadores={() => setPestana('indicadores')}
+            />
+          )}
         </div>
 
         <AvisosOperacion

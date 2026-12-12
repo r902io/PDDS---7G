@@ -1,55 +1,34 @@
-import { type SemaforoFiltro, type AlmacenOperativo } from '../types/api';
+import type { AlmacenOperativo, SemaforoFiltro } from '../types/api';
+import { clasificarCarga, COLOR_SEMAFORO, RANGOS_INICIALES, type RangosSemaforo } from './semaforo';
+
+export function esIlimitado(a: AlmacenOperativo): boolean {
+  return a.tipo === 'CENTRAL' || a.capacidadMaxima == null;
+}
+
+/**
+ * Única clasificación de almacenes: la comparten el mapa, la lista, los
+ * filtros y el indicador global. El central siempre es verde porque su stock
+ * es ilimitado; un intermedio está vacío cuando no le queda ningún paquete.
+ */
+export function clasificarAlmacen(a: AlmacenOperativo, r: RangosSemaforo): SemaforoFiltro {
+  return esIlimitado(a) ? 'VERDE' : clasificarCarga(a.stockActual ?? 0, a.capacidadMaxima ?? 0, r);
+}
+
+export function esAlmacenVisible(a: AlmacenOperativo, niveles: SemaforoFiltro[], r: RangosSemaforo): boolean {
+  return niveles.includes(clasificarAlmacen(a, r));
+}
+
+// ---------------------------------------------------------------------------
+// Solo para código que hoy no se muestra (useMapCanvas y TablaAlmacenes).
+// ---------------------------------------------------------------------------
 
 export type EstadoSemaforoAlmacen = 'VERDE' | 'AMBAR' | 'ROJO' | 'VACIO';
 
 export function obtenerColorSemaforoAlmacen(a: AlmacenOperativo): EstadoSemaforoAlmacen {
-  // Excepción Central o sin límite
-  if (a.tipo === 'CENTRAL' || a.capacidadMaxima === null) return 'VERDE';
-
-  const stock = a.stockActual ?? 0;
-  if (stock === 0) return 'VACIO';
-
-  const porcentaje = stock / a.capacidadMaxima;
-  if (porcentaje >= 0.8) return 'ROJO';   // Ej. 1,000 / 1,000 = 100% -> ROJO
-  if (porcentaje >= 0.5) return 'AMBAR';
-  return 'VERDE';
+  const nivel = clasificarAlmacen(a, RANGOS_INICIALES);
+  return nivel === 'AMARILLO' ? 'AMBAR' : nivel;
 }
 
 export function obtenerColorHexAlmacen(semaforo: EstadoSemaforoAlmacen): string {
-  switch (semaforo) {
-    case 'ROJO': return '#ef4444';
-    case 'AMBAR': return '#f59e0b';
-    case 'VACIO': return '#9ca3af';
-    case 'VERDE': default: return '#22c55e';
-  }
-}
-
-
-/**
- * Calcula el estado de semáforo de un almacén según su capacidad y stock actual.
- * D07: Clasificación por semáforo de almacenes.
- */
-export function obtenerEstadoSemaforoAlmacen(almacen: AlmacenOperativo): SemaforoFiltro {
-  // Almacén central o ilimitado
-  if (almacen.tipo === 'CENTRAL' || almacen.capacidadMaxima === null || almacen.stockActual === null) {
-    return 'VERDE';
-  }
-
-  if (almacen.stockActual === 0) return 'VACIO';
-
-  const porcentaje = (almacen.stockActual / almacen.capacidadMaxima) * 100;
-  if (porcentaje > 70) return 'ROJO';
-  if (porcentaje > 30) return 'AMARILLO';
-  return 'VERDE';
-}
-
-/**
- * D07: Determina si un almacén debe visibilizarse según el semáforo seleccionado.
- */
-export function esAlmacenVisible(
-    almacen: AlmacenOperativo,
-    semaforosSeleccionados: SemaforoFiltro[]
-): boolean {
-  const estado = obtenerEstadoSemaforoAlmacen(almacen);
-  return semaforosSeleccionados.includes(estado);
+  return COLOR_SEMAFORO[semaforo === 'AMBAR' ? 'AMARILLO' : semaforo];
 }
