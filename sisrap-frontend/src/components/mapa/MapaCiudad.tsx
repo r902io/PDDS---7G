@@ -65,8 +65,8 @@ function MapaCiudadCanvas(props: Props) {
 
             {props.refrigerio && (
                 <>
-                    <div className="absolute inset-0 z-[4] pointer-events-none bg-amber-300/[0.075]" aria-hidden="true" />
-                    <div className="absolute left-1/2 top-4 z-[11] w-[min(92%,440px)] -translate-x-1/2 pointer-events-none">
+                    <div className="absolute inset-0 z-[4] pointer-events-none bg-amber-300/[0.12]" aria-hidden="true" />
+                    <div className="absolute left-1/2 top-4 z-[11] w-[min(92%,460px)] -translate-x-1/2 pointer-events-none" role="status" aria-live="polite">
                         <div className="flex items-center gap-3 rounded-xl border border-amber-300/70 bg-[#211a10]/95 px-4 py-3 text-amber-100 shadow-xl shadow-black/30 backdrop-blur-sm">
                             <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-amber-300/15 text-amber-300" aria-hidden="true">
                                 <svg viewBox="0 0 32 32" className="h-7 w-7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -76,7 +76,7 @@ function MapaCiudadCanvas(props: Props) {
                             </span>
                             <div className="min-w-0">
                                 <p className="text-xs font-extrabold uppercase tracking-[0.12em] text-amber-300">Horario de refrigerio</p>
-                                <p className="mt-0.5 text-xs leading-snug text-amber-50/90">Las unidades están en pausa. La operación se reanuda al finalizar el descanso.</p>
+                                <p className="mt-0.5 text-xs leading-snug text-amber-50/90">Refrigerio en curso · las unidades están temporalmente en pausa y reanudarán sus recorridos al finalizar el descanso.</p>
                             </div>
                         </div>
                     </div>

@@ -88,15 +88,10 @@ function OperacionConSemaforo() {
   const { snapshot, datosVigentes, recibidoEn, errorEstado } = sim;
   const activa = corridaActiva(snapshot);
   const corrida = hayCorrida(snapshot);
-  // El backend calcula este estado con las horas de turno y alimentación
-  // configuradas en la base de datos; la vista no vuelve a inferir horarios.
-  const enRefrigerio = (snapshot as (SnapshotSimulacion & { enRefrigerio?: boolean }) | null)?.enRefrigerio === true;
-  const mostrarRefrigerio = corrida && datosVigentes && enRefrigerio;
 
-  // Al entrar en una corrida, el mapa ocupa el área principal. Los paneles
-  // laterales se abren solo cuando el usuario los solicita.
-  const [izqColapsado, setIzqColapsado] = useState(true);
-  const [derColapsado, setDerColapsado] = useState(true);
+  const angosta = typeof window !== 'undefined' && window.innerWidth < 1024;
+  const [izqColapsado, setIzqColapsado] = useState(angosta);
+  const [derColapsado, setDerColapsado] = useState(angosta);
   const [seleccion, setSeleccion] = useState<Seleccion>(null);
   const alternarSeleccion = useCallback((siguiente: Seleccion) => {
     setSeleccion(actual => {
@@ -273,7 +268,6 @@ function OperacionConSemaforo() {
             alSeleccionar={alternarSeleccion}
             atenuado={corrida && !datosVigentes}
             animar={snapshot.estado === 'EJECUTANDO'}
-            refrigerio={mostrarRefrigerio}
             rutasDestacadas={rutasDestacadas}
           />
           {pedidoResaltado != null && (
@@ -306,9 +300,16 @@ function OperacionConSemaforo() {
         colapsado={derColapsado}
         alternar={() => setDerColapsado((v) => !v)}
       >
-        <PanelIndicadores flota={flota.datos} errorFlota={flota.error} recargarFlota={flota.recargar} snapshot={snapshot} bloqueosCargados={bloqueos.datos != null}
+        <PanelIndicadores
+          flota={flota.datos}
+          errorFlota={flota.error}
+          recargarFlota={flota.recargar}
+          snapshot={snapshot}
+          bloqueosCargados={bloqueos.datos != null}
           criticidad={criticidad.datos?.idSimulacion === snapshot.idSimulacion ? criticidad.datos : null}
-          errorCriticidad={criticidad.error} recargarCriticidad={criticidad.recargar} />
+          errorCriticidad={criticidad.error}
+          recargarCriticidad={criticidad.recargar}
+        />
       </PanelLateral>
 
       <Modal isOpen={confirmarDetener} onClose={() => setConfirmarDetener(false)} titulo="Detener la corrida">
@@ -376,7 +377,7 @@ function PanelLateral({
           <Flecha tamano={14} />
         </button>
       </div>
-      {!colapsado && <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">{children}</div>}
+      {!colapsado && <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3 text-xs">{children}</div>}
     </aside>
   );
 }
@@ -422,12 +423,24 @@ function BordePanel({ lado, titulo, ancho, alCambiar }: {
   );
 }
 
-function Bloque({ titulo, children, aclaracion }: { titulo: string; children: ReactNode; aclaracion?: string }) {
+function Bloque({
+  titulo,
+  children,
+  aclaracion,
+  className = '',
+  contenidoClassName = '',
+}: {
+  titulo: string;
+  children: ReactNode;
+  aclaracion?: string;
+  className?: string;
+  contenidoClassName?: string;
+}) {
   return (
-    <section className="bg-panel2 border border-borde rounded-lg p-3">
-      <h3 className="text-sm text-texto font-semibold mb-2">{titulo}</h3>
-      {aclaracion && <p className="text-sm text-texto2 -mt-1 mb-2 leading-relaxed">{aclaracion}</p>}
-      {children}
+    <section className={`bg-panel2 border border-borde rounded-lg p-3 ${className}`}>
+      <h3 className="shrink-0 text-sm text-texto font-semibold mb-2">{titulo}</h3>
+      {aclaracion && <p className="shrink-0 text-sm text-texto2 -mt-1 mb-2 leading-relaxed">{aclaracion}</p>}
+      {contenidoClassName ? <div className={contenidoClassName}>{children}</div> : children}
     </section>
   );
 }
@@ -708,10 +721,10 @@ function PanelParametros({
                   <span className="text-[10px] font-bold text-texto2 block mb-1">Estado de carga:</span>
                   <div className="flex gap-1">
                     {[
-                      { id: 'VERDE', label: 'Baja', textColor: 'text-mint' },
-                      { id: 'AMARILLO', label: 'Media', textColor: 'text-ambar' },
-                      { id: 'ROJO', label: 'Alta', textColor: 'text-rojo' },
-                      { id: 'VACIO', label: 'Vacío', textColor: 'text-texto2' },
+                      { id: 'VERDE', label: 'Baja', color: 'text-mint', fondoActivo: 'bg-mint/10' },
+                      { id: 'AMARILLO', label: 'Media', color: 'text-ambar', fondoActivo: 'bg-ambar/10' },
+                      { id: 'ROJO', label: 'Alta', color: 'text-rojo', fondoActivo: 'bg-rojo/10' },
+                      { id: 'VACIO', label: 'Vacío', color: 'text-texto2', fondoActivo: 'bg-panel2' },
                     ].map((item) => {
                       const activo = filtros.semaforoVehiculos.includes(item.id as SemaforoFiltro);
                       return (
@@ -720,9 +733,11 @@ function PanelParametros({
                               aria-pressed={activo}
                               type="button"
                               onClick={() => onToggleSemaforoVehiculo(item.id as SemaforoFiltro)}
-                              className={`flex-1 flex items-center justify-center py-1 rounded text-[10px] font-semibold border transition-colors ${
-                                  activo ? 'bg-panel border-texto shadow-sm' : 'bg-panel border-borde opacity-70'
-                              } ${item.textColor}`}
+                              className={`flex-1 flex items-center justify-center py-1 rounded text-[10px] font-semibold border transition-colors ${item.color} ${
+                                  activo
+                                    ? `${item.fondoActivo} border-current shadow-sm`
+                                    : 'bg-panel border-borde hover:bg-panel2'
+                              }`}
                           >
                             {item.label}
                           </button>
@@ -734,9 +749,15 @@ function PanelParametros({
           )}
 
         {snapshot.vehiculos.length > 0 && (
-            <Bloque titulo="Vehículos" aclaracion="Selecciona un vehículo para ver su ubicación y detalle.">
+            <Bloque
+              titulo="Vehículos"
+              aclaracion="Selecciona un vehículo para ver su ubicación y detalle."
+              className="h-[490px] min-h-[490px] max-h-[490px] shrink-0 flex flex-col overflow-hidden"
+              contenidoClassName="flex-1 min-h-0 overflow-hidden"
+            >
               <ListaVehiculos
                   vehiculos={vehiculosVisibles}
+                  vehiculosGlobales={snapshot.vehiculos}
                   fechaReloj={fechaReloj}
                   {...{ reloj: snapshot.relojSimulado }}
                   idSeleccionado={seleccion?.tipo === 'vehiculo' ? seleccion.id : null}
@@ -745,7 +766,12 @@ function PanelParametros({
             </Bloque>
         )}
 
-        <Bloque titulo="Envíos" aclaracion="Clic en un envío para resaltar en el mapa la ruta de cada unidad.">
+        <Bloque
+          titulo="Envíos"
+          aclaracion="Clic en un envío para resaltar en el mapa la ruta de cada unidad."
+          className="h-[530px] min-h-[530px] max-h-[530px] shrink-0 flex flex-col overflow-hidden"
+          contenidoClassName="flex-1 min-h-0 overflow-hidden"
+        >
           <ListaEnvios
               idSimulacion={snapshot.idSimulacion}
               estadoCorrida={snapshot.estado}
@@ -785,7 +811,16 @@ function PanelParametros({
 // Panel derecho
 // ---------------------------------------------------------------------------
 
-function PanelIndicadores({ flota, errorFlota, recargarFlota, snapshot, bloqueosCargados, criticidad, errorCriticidad, recargarCriticidad }: {
+function PanelIndicadores({
+  flota,
+  errorFlota,
+  recargarFlota,
+  snapshot,
+  bloqueosCargados,
+  criticidad,
+  errorCriticidad,
+  recargarCriticidad,
+}: {
   flota: VehiculoOperativo[] | null;
   errorFlota: string | null;
   recargarFlota: () => void;
@@ -813,6 +848,7 @@ function PanelIndicadores({ flota, errorFlota, recargarFlota, snapshot, bloqueos
       mantenimiento: lista.filter((v) => estaEnMantenimiento(v.estado)).length,
     };
   });
+
 
   return (
     <>
@@ -883,7 +919,8 @@ function PanelIndicadores({ flota, errorFlota, recargarFlota, snapshot, bloqueos
         </div>
       </Bloque>
 
-        <Bloque
+
+      <Bloque
             titulo="Composición de la flota"
         >
           {errorFlota && !flota ? (

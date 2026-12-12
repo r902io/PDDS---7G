@@ -1,5 +1,5 @@
 import { memo, useEffect, useState, type ReactNode } from 'react';
-import type { AsignacionEnvio, EnvioSimulacion, VentanaEnvios } from '../../types/api';
+import type { AsignacionEnvio, EnvioSimulacion, PaginaEnvios, VentanaEnvios } from '../../types/api';
 import { simulacionService } from '../../services/simulacionService';
 import { useConsulta } from '../../hooks/useConsulta';
 import { usePreferencia } from '../../hooks/usePreferencia';
@@ -34,8 +34,22 @@ interface Filtros {
 
 const FILTROS_INICIALES: Filtros = { ventana: 'TODOS', horasEntregados: 4, horasPorEntregar: 4 };
 const HORAS_MAXIMAS = 720;
-const TAMANIO_PAGINA = 50;
+// El backend admite hasta 2.000 registros por consulta. Se usa ese máximo
+// para mostrar la lista completa sin controles de paginación.
+const TAMANIO_PAGINA = 2_000;
 const REFRESCO_MS = 4_000;
+
+const PAGINA_VACIA: PaginaEnvios = {
+  idSimulacion: null,
+  relojSimulado: null,
+  ventana: 'TODOS',
+  horas: 4,
+  totalPedidos: 0,
+  totalProductos: 0,
+  pagina: 0,
+  tamanio: 0,
+  envios: [],
+};
 
 const horasValidas = (n: unknown) => Number.isInteger(n) && (n as number) >= 1 && (n as number) <= HORAS_MAXIMAS;
 
@@ -45,6 +59,37 @@ function filtrosValidos(valor: unknown): boolean {
     && horasValidas(f.horasEntregados) && horasValidas(f.horasPorEntregar);
 }
 
+/** Recupera todos los resultados, incluso si superan el máximo por página del API. */
+async function consultarTodosLosEnvios(
+  filtros: { ventana: VentanaEnvios; horas: number; buscar: string },
+  senal: AbortSignal,
+): Promise<PaginaEnvios> {
+  const primera = await simulacionService.envios({ ...filtros, pagina: 0, tamanio: TAMANIO_PAGINA }, senal);
+  const paginas = Math.ceil(primera.totalPedidos / TAMANIO_PAGINA);
+  if (paginas <= 1) return primera;
+
+  const adicionales: PaginaEnvios[] = [];
+  // Se consultan en grupos pequeños para no saturar el backend si el escenario
+  // contiene muchos pedidos.
+  for (let inicio = 1; inicio < paginas; inicio += 4) {
+    const indices = Array.from({ length: Math.min(4, paginas - inicio) }, (_, i) => inicio + i);
+    const lote = await Promise.all(indices.map((pagina) =>
+      simulacionService.envios({ ...filtros, pagina, tamanio: TAMANIO_PAGINA }, senal)
+    ));
+    adicionales.push(...lote);
+  }
+
+  const unicos = new Map<number, EnvioSimulacion>();
+  for (const envio of [...primera.envios, ...adicionales.flatMap((pagina) => pagina.envios)]) {
+    unicos.set(envio.idPedido, envio);
+  }
+
+  return {
+    ...primera,
+    totalPedidos: Math.max(primera.totalPedidos, ...adicionales.map((pagina) => pagina.totalPedidos)),
+    envios: [...unicos.values()],
+  };
+}
 
 export const ListaEnvios = memo(function ListaEnvios({
   idSimulacion,
@@ -57,40 +102,48 @@ export const ListaEnvios = memo(function ListaEnvios({
   const [filtros, setFiltros] = usePreferencia<Filtros>('sisrap.lista-envios.filtros', FILTROS_INICIALES, filtrosValidos);
   const [textoBusqueda, setTextoBusqueda] = useState('');
   const [busqueda, setBusqueda] = useState('');
-  const [pagina, setPagina] = useState(0);
 
   // La búsqueda se aplica al dejar de escribir y es independiente de los filtros.
   useEffect(() => {
-    const id = setTimeout(() => {
-      setBusqueda(textoBusqueda.trim());
-      setPagina(0);
-    }, 300);
+    const id = setTimeout(() => setBusqueda(textoBusqueda.trim()), 300);
     return () => clearTimeout(id);
   }, [textoBusqueda]);
 
   const horas = filtros.ventana === 'POR_ENTREGAR' ? filtros.horasPorEntregar : filtros.horasEntregados;
   const consulta = useConsulta(
-    (s) => simulacionService.envios({ ventana: filtros.ventana, horas, buscar: busqueda, pagina, tamanio: TAMANIO_PAGINA }, s),
-    `envios-${idSimulacion}-${estadoCorrida}-${filtros.ventana}-${horas}-${busqueda}-${pagina}`,
+    (s) => consultarTodosLosEnvios({ ventana: filtros.ventana, horas, buscar: busqueda }, s),
+    `envios-${idSimulacion}-${estadoCorrida}-${filtros.ventana}-${horas}-${busqueda}`,
     activa ? REFRESCO_MS : null
   );
 
+  // El envío seleccionado se consulta por ID, aparte del listado general. Así
+  // no desaparece cuando entran pedidos nuevos o cambia el orden del resultado.
+  const consultaSeleccionado = useConsulta(
+    (s) => pedidoResaltado == null
+      ? Promise.resolve(PAGINA_VACIA)
+      : simulacionService.envio(pedidoResaltado, s),
+    `envio-seleccionado-${idSimulacion}-${pedidoResaltado}`,
+    pedidoResaltado != null && activa ? REFRESCO_MS : null
+  );
+
   const datos = consulta.datos;
-  const totalPaginas = datos ? Math.max(1, Math.ceil(datos.totalPedidos / TAMANIO_PAGINA)) : 1;
+  const envioSeleccionado = pedidoResaltado == null
+    ? null
+    : consultaSeleccionado.datos?.envios.find((envio) => envio.idPedido === pedidoResaltado)
+      ?? datos?.envios.find((envio) => envio.idPedido === pedidoResaltado)
+      ?? null;
+  // El pedido seleccionado permanece al inicio de la misma lista. No ocupa
+  // una franja independiente y sigue visible cuando llegan nuevos pedidos.
+  const enviosLista = datos?.envios ?? [];
+  const enviosOrdenados = envioSeleccionado
+    ? [envioSeleccionado, ...enviosLista.filter((envio) => envio.idPedido !== envioSeleccionado.idPedido)]
+    : enviosLista;
 
-  // Una página puede quedar vacía si el filtro deja menos resultados.
-  useEffect(() => {
-    if (datos && pagina > 0 && pagina >= totalPaginas) setPagina(totalPaginas - 1);
-  }, [datos, pagina, totalPaginas]);
-
-  const cambiarFiltros = (cambio: Partial<Filtros>) => {
-    setFiltros({ ...filtros, ...cambio });
-    setPagina(0);
-  };
+  const cambiarFiltros = (cambio: Partial<Filtros>) => setFiltros({ ...filtros, ...cambio });
 
   return (
-    <div className="space-y-2">
-      <fieldset className="space-y-1">
+    <div className="h-full min-h-0 flex flex-col gap-2 overflow-hidden">
+      <fieldset className="shrink-0 space-y-1">
         <legend className="sr-only">Filtrar envíos por tiempo</legend>
         <OpcionFiltro
           activa={filtros.ventana === 'TODOS'}
@@ -119,54 +172,53 @@ export const ListaEnvios = memo(function ListaEnvios({
         onChange={(e) => setTextoBusqueda(e.target.value)}
         placeholder="Buscar pedido, cliente o unidad"
         aria-label="Buscar envíos por pedido, cliente o unidad"
-        className="w-full rounded-md border border-borde bg-bg px-2 py-1 text-xs text-texto placeholder:text-texto2 focus:outline-none focus:border-mint"
+        className="w-full shrink-0 rounded-md border border-borde bg-bg px-2 py-1 text-xs text-texto placeholder:text-texto2 focus:outline-none focus:border-mint"
       />
 
       {consulta.error && (
-        <ErrorCarga titulo="No se pudieron actualizar los envíos" error={consulta.error} reintentar={consulta.recargar} />
+        <div className="shrink-0 max-h-14 overflow-y-auto">
+          <ErrorCarga titulo="No se pudieron actualizar los envíos" error={consulta.error} reintentar={consulta.recargar} />
+        </div>
       )}
 
-      {!datos ? (
-        !consulta.error && <Cargando texto="Cargando envíos…" />
-      ) : (
-        <>
-          <p className="flex justify-between gap-2 text-texto2" role="status">
-            <span>
-              <span className="font-mono text-texto">{formatoEntero(datos.totalPedidos)}</span>{' '}
-              {datos.totalPedidos === 1 ? 'pedido' : 'pedidos'}
-            </span>
-            <span>
-              <span className="font-mono text-texto">{formatoEntero(datos.totalProductos)}</span>{' '}
-              {datos.totalProductos === 1 ? 'producto' : 'productos'}
-            </span>
+      <p className="h-4 shrink-0 flex justify-between gap-2 text-[11px] text-texto2" role="status">
+        <span>
+          <span className="font-mono text-texto">{formatoEntero(datos?.totalPedidos ?? 0)}</span>{' '}
+          {(datos?.totalPedidos ?? 0) === 1 ? 'pedido' : 'pedidos'}
+        </span>
+        <span>
+          <span className="font-mono text-texto">{formatoEntero(datos?.totalProductos ?? 0)}</span>{' '}
+          {(datos?.totalProductos ?? 0) === 1 ? 'producto' : 'productos'}
+        </span>
+      </p>
+
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain rounded-md border border-borde p-1">
+        {!datos ? (
+          !consulta.error && <Cargando texto="Cargando envíos…" />
+        ) : enviosOrdenados.length === 0 && pedidoResaltado == null ? (
+          <p className="px-2 py-3 text-center text-[11px] text-texto2">
+            No hay envíos que cumplan el filtro.
           </p>
-          {datos.envios.length === 0 ? (
-            <p className="text-texto2">No hay envíos que cumplan el filtro.</p>
-          ) : (
-            <ul className="max-h-96 overflow-y-auto space-y-1.5 pr-0.5">
-              {datos.envios.map((e) => (
-                <TarjetaEnvio
-                  key={e.idPedido}
-                  envio={e}
-                  fechaReloj={fechaReloj}
-                  resaltado={pedidoResaltado === e.idPedido}
-                  alResaltar={alResaltar}
-                />
-              ))}
-            </ul>
-          )}
-          {totalPaginas > 1 && (
-            <div className="flex items-center justify-between gap-2 text-[11px] text-texto2">
-              <BotonPagina etiqueta="Anterior" deshabilitado={pagina === 0} alPulsar={() => setPagina(pagina - 1)} />
-              <span>
-                Página <span className="font-mono text-texto">{pagina + 1}</span> de{' '}
-                <span className="font-mono text-texto">{totalPaginas}</span>
-              </span>
-              <BotonPagina etiqueta="Siguiente" deshabilitado={pagina + 1 >= totalPaginas} alPulsar={() => setPagina(pagina + 1)} />
-            </div>
-          )}
-        </>
-      )}
+        ) : (
+          <ul className="space-y-1.5">
+            {pedidoResaltado != null && !envioSeleccionado && (
+              <li className="sticky top-0 z-10 rounded-md border border-mint/60 bg-panel2 px-2 py-2 text-[11px] text-texto2">
+                <Cargando texto={`Actualizando pedido #${pedidoResaltado}…`} />
+              </li>
+            )}
+            {enviosOrdenados.map((envio) => (
+              <TarjetaEnvio
+                key={envio.idPedido}
+                envio={envio}
+                fechaReloj={fechaReloj}
+                resaltado={pedidoResaltado === envio.idPedido}
+                fijado={pedidoResaltado === envio.idPedido}
+                alResaltar={alResaltar}
+              />
+            ))}
+          </ul>
+        )}
+      </div>
     </div>
   );
 });
@@ -185,8 +237,8 @@ function OpcionFiltro({
   alCambiarHoras?: (horas: number) => void;
 }) {
   return (
-    <div className={`flex items-center gap-1.5 rounded border px-1.5 py-1 ${activa ? 'border-mint bg-mint/10' : 'border-borde'}`}>
-      <label className="flex items-center gap-1.5 cursor-pointer text-texto">
+    <div className={`min-h-[30px] flex items-center gap-1.5 rounded border px-1.5 py-1 ${activa ? 'border-mint bg-mint/10' : 'border-borde'}`}>
+      <label className="min-w-0 flex items-center gap-1.5 cursor-pointer whitespace-nowrap text-[11px] text-texto">
         <input type="radio" name="ventana-envios" checked={activa} onChange={alElegir} className="accent-mint" />
         {texto}
       </label>
@@ -234,33 +286,21 @@ function CampoHoras({
   );
 }
 
-function BotonPagina({ etiqueta, deshabilitado, alPulsar }: { etiqueta: string; deshabilitado: boolean; alPulsar: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={alPulsar}
-      disabled={deshabilitado}
-      title={deshabilitado ? 'No hay más páginas en este sentido' : undefined}
-      className="rounded border border-borde px-1.5 py-0.5 text-texto disabled:text-texto2 disabled:cursor-not-allowed hover:border-texto2"
-    >
-      {etiqueta}
-    </button>
-  );
-}
-
 function TarjetaEnvio({
   envio,
   fechaReloj,
   resaltado,
+  fijado = false,
   alResaltar,
 }: {
   envio: EnvioSimulacion;
   fechaReloj: string | null;
   resaltado: boolean;
+  fijado?: boolean;
   alResaltar: (idPedido: number | null) => void;
 }) {
   return (
-    <li>
+    <li className={fijado ? 'sticky top-0 z-10 pb-1 bg-panel2' : undefined}>
       <button
         type="button"
         aria-pressed={resaltado}

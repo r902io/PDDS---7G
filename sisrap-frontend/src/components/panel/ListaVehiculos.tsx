@@ -1,6 +1,7 @@
 import { useRangosSemaforo, clasificarVehiculo, filtrarPorRangos } from '../../estado/SemaforoVehiculos';
 import { memo, useMemo, useState } from 'react';
 import type { VehiculoSnapshot } from '../../types/api';
+import { IndicadorSemaforoGlobal } from './IndicadorSemaforoGlobal';
 import type { SemaforoFiltro } from '../../types/api';
 import { usePreferencia } from '../../hooks/usePreferencia';
 import { formatoDecimal, formatoEntero, formatoHora, partesFechaHora } from '../../utilitarios/formato';
@@ -27,6 +28,8 @@ import {
 
 interface Props {
   vehiculos: VehiculoSnapshot[];
+  /** Flota completa, sin aplicar los filtros visuales de la lista. */
+  vehiculosGlobales?: VehiculoSnapshot[];
   /** Fecha del reloj simulado (AAAA-MM-DD), para mostrar la fecha solo cuando es otra. */
   fechaReloj: string | null;
   
@@ -49,7 +52,6 @@ interface Busqueda {
 
 const ORDEN_INICIAL: Orden = { campo: 'horaLlegadaEstimada', sentido: 'asc' };
 const BUSQUEDA_INICIAL: Busqueda = { criterio: 'MINUTOS', referencia: 'DESTINO', min: '', max: '' };
-const TAMANO_PAGINA_VEHICULOS = 40;
 
 const COLUMNAS: Array<{ campo: CampoOrdenUnidad; etiqueta: string; ayuda: string }> = [
   { campo: 'ocupacion', etiqueta: 'Ocup.', ayuda: 'Porcentaje de ocupación (carga sobre capacidad)' },
@@ -78,51 +80,60 @@ function filtrosValidos(valor: unknown): boolean {
 }
 
 
-export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaReloj, reloj, idSeleccionado, alSeleccionar }: Props) {
+export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, vehiculosGlobales, fechaReloj, reloj, idSeleccionado, alSeleccionar }: Props) {
   const rangos = useRangosSemaforo();
+  const flotaCompleta = vehiculosGlobales ?? vehiculos;
+  const capacidadTotalFlota = useMemo(
+    () => flotaCompleta.reduce((total, unidad) => total + Math.max(0, unidad.capacidadPaquetes ?? 0), 0),
+    [flotaCompleta]
+  );
+  const cargaActualFlota = useMemo(
+    () => flotaCompleta.reduce((total, unidad) => total + Math.max(0, unidad.cargaActualPaquetes ?? 0), 0),
+    [flotaCompleta]
+  );
+  const ocupacionFlotaPct = capacidadTotalFlota > 0 ? (cargaActualFlota / capacidadTotalFlota) * 100 : null;
+  const estadoFlotaGlobal = ocupacionFlotaPct == null ? null
+    : ocupacionFlotaPct >= rangos.rojoDesdePct ? 'ROJO'
+      : ocupacionFlotaPct >= rangos.amarilloDesdePct ? 'AMARILLO' : 'VERDE';
   const [orden, setOrden] = usePreferencia<Orden>('sisrap.lista-unidades.orden', ORDEN_INICIAL, ordenValido);
   const [filtros, setFiltros] = usePreferencia<FiltrosListaUT>('sisrap.lista-unidades.filtros', FILTROS_LISTA_UT_INICIAL, filtrosValidos);
   const [busqueda, setBusqueda] = useState<Busqueda>(BUSQUEDA_INICIAL);
   const [mostrarFiltros, setMostrarFiltros] = useState(false);
-  const [pagina, setPagina] = useState(0);
+  const minTexto = busqueda.min.trim();
+  const maxTexto = busqueda.max.trim();
+  const min = minTexto === '' ? null : Number(minTexto);
+  const max = maxTexto === '' ? null : Number(maxTexto);
+  const minValido = min != null && Number.isFinite(min);
+  const maxValido = max != null && Number.isFinite(max);
+  const busquedaActiva = minValido || maxValido;
 
-  const filas = useMemo(
-    () => ordenarUnidades(filtrarPorRangos(vehiculos, filtros, rangos), orden.campo, orden.sentido),
-    [vehiculos, filtros, orden.campo, orden.sentido, rangos]
-  );
+  // Los filtros permanentes y la búsqueda por distancia/minutos reducen la lista.
+  // La tabla conserva un contenedor con scroll para no desbordar el panel izquierdo.
+  const filas = useMemo(() => {
+    let resultado = filtrarPorRangos(vehiculos, filtros, rangos);
 
-  const totalPaginas = Math.max(1, Math.ceil(filas.length / TAMANO_PAGINA_VEHICULOS));
-  const paginaActual = Math.min(pagina, totalPaginas - 1);
-  const filasPagina = useMemo(
-    () => filas.slice(paginaActual * TAMANO_PAGINA_VEHICULOS, (paginaActual + 1) * TAMANO_PAGINA_VEHICULOS),
-    [filas, paginaActual]
-  );
-
-  const min = busqueda.min.trim() === '' ? null : Number(busqueda.min);
-  const max = busqueda.max.trim() === '' ? null : Number(busqueda.max);
-  const busquedaActiva = min != null || max != null;
-
-  const coincide = useMemo(() => {
-    const set = new Set<string>();
-    if (!busquedaActiva) return set;
-    for (const v of filas) {
-      const val = valorBusqueda(v, busqueda.criterio, busqueda.referencia, reloj);
-      if (val == null) continue;
-      if (min != null && val < min) continue;
-      if (max != null && val > max) continue;
-      set.add(v.idVehiculo);
+    if (busquedaActiva) {
+      resultado = resultado.filter((v) => {
+        const valor = valorBusqueda(v, busqueda.criterio, busqueda.referencia, reloj);
+        if (valor == null) return false;
+        if (minValido && valor < min!) return false;
+        if (maxValido && valor > max!) return false;
+        return true;
+      });
     }
-    return set;
-  }, [filas, busqueda.criterio, busqueda.referencia, reloj, min, max, busquedaActiva]);
+
+    return ordenarUnidades(resultado, orden.campo, orden.sentido);
+  }, [
+    vehiculos, filtros, rangos, orden.campo, orden.sentido,
+    busqueda.criterio, busqueda.referencia, reloj, min, max, minValido, maxValido, busquedaActiva,
+  ]);
 
   const alOrdenar = (campo: CampoOrdenUnidad) => {
     const invertir = orden.campo === campo && orden.sentido === 'asc';
-    setPagina(0);
     setOrden({ campo, sentido: invertir ? 'desc' : 'asc' });
   };
 
   const alternarTipo = (tipo: TipoVehiculo) => {
-    setPagina(0);
     if (idSeleccionado) alSeleccionar(idSeleccionado);
     setFiltros({
       ...filtros,
@@ -130,7 +141,6 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
     });
   };
   const alternarSemaforo = (s: SemaforoFiltro) => {
-    setPagina(0);
     if (idSeleccionado) alSeleccionar(idSeleccionado);
     setFiltros({
       ...filtros,
@@ -138,7 +148,6 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
     });
   };
   const alternarRango = (id: RangoDistanciaId) => {
-    setPagina(0);
     if (idSeleccionado) alSeleccionar(idSeleccionado);
     setFiltros({
       ...filtros,
@@ -149,9 +158,16 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
   const unidadMin = busqueda.criterio === 'MINUTOS' ? 'min' : 'km';
 
   return (
-    <div className="space-y-2" onChangeCapture={() => { if (idSeleccionado) alSeleccionar(idSeleccionado); }}> 
-      
-      <div className="bg-panel2/70 border border-borde rounded-md p-2 space-y-1.5">
+    <div className="h-full min-h-0 flex flex-col gap-2" onChangeCapture={() => { if (idSeleccionado) alSeleccionar(idSeleccionado); }}> 
+      <IndicadorSemaforoGlobal
+        titulo="Ocupación de la flota"
+        porcentaje={ocupacionFlotaPct}
+        estado={estadoFlotaGlobal}
+        detalle={capacidadTotalFlota > 0
+          ? `${formatoEntero(cargaActualFlota)} / ${formatoEntero(capacidadTotalFlota)} paquetes ocupados`
+          : 'No hay capacidad de flota disponible'}
+      />
+      <div className="shrink-0 bg-panel2/70 border border-borde rounded-md p-2 space-y-1.5">
         <span className="text-[10px] font-bold text-texto2 block">BUSCAR POR DISTANCIA</span>
         <div className="flex flex-wrap gap-1">
           <select
@@ -196,7 +212,7 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
           {busquedaActiva && (
             <button
               type="button"
-              onClick={() => { setPagina(0); setBusqueda({ ...busqueda, min: '', max: '' }); }}
+              onClick={() => setBusqueda({ ...busqueda, min: '', max: '' })}
               className="shrink-0 border border-borde rounded px-2 py-1 text-texto2 hover:text-texto"
               title="Limpiar la búsqueda"
             >
@@ -206,13 +222,13 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
         </div>
         {busquedaActiva && (
           <p className="text-[10px] text-texto2">
-            {coincide.size} UT resaltada{coincide.size === 1 ? '' : 's'} de {filas.length}.
+            {filas.length} UT coinciden con la búsqueda.
           </p>
         )}
       </div>
 
       
-      <div className="bg-panel2/70 border border-borde rounded-md">
+      <div className="shrink-0 bg-panel2/70 border border-borde rounded-md">
         <button
           type="button"
           onClick={() => { setMostrarFiltros((v) => !v); if (idSeleccionado) alSeleccionar(idSeleccionado); }}
@@ -309,7 +325,7 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
       </div>
 
       
-      <div className="max-h-72 overflow-y-auto border border-borde rounded-md">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain border border-borde rounded-md">
         <table className="w-full table-fixed text-[11px] border-collapse">
           <thead>
             <tr>
@@ -344,8 +360,7 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
                 </td>
               </tr>
             ) : (
-              filasPagina.map((v) => {
-                const resaltada = coincide.has(v.idVehiculo);
+              filas.map((v) => {
                 const seleccionada = idSeleccionado === v.idVehiculo;
                 return (
                   <tr
@@ -354,7 +369,7 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
                     title={`${v.idVehiculo}, ${etiquetaEstadoVehiculo(v.estado)}. Clic para ubicarla en el mapa.`}
                     className={`cursor-pointer border-b border-borde/50 last:border-b-0 hover:bg-panel ${
                       seleccionada ? 'bg-panel outline outline-1 -outline-offset-1 outline-mint' : ''
-                    } ${resaltada && !seleccionada ? 'bg-ambar/10' : ''}`}
+                    }`}
                   >
                     <td className="px-1 py-1 align-top">
                       <button
@@ -382,18 +397,6 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
           </tbody>
         </table>
       </div>
-      <div className="flex items-center justify-between gap-2 px-1 text-[10px] text-texto2">
-        <span>Mostrando {filas.length === 0 ? 0 : paginaActual * TAMANO_PAGINA_VEHICULOS + 1}–{Math.min((paginaActual + 1) * TAMANO_PAGINA_VEHICULOS, filas.length)} de {filas.length} UT</span>
-        <div className="flex items-center gap-1">
-          <button type="button" disabled={paginaActual === 0} onClick={() => setPagina((p) => Math.max(0, p - 1))} className="rounded border border-borde px-2 py-1 disabled:opacity-40">Anterior</button>
-          <span className="font-mono">{paginaActual + 1}/{totalPaginas}</span>
-          <button type="button" disabled={paginaActual + 1 >= totalPaginas} onClick={() => setPagina((p) => Math.min(totalPaginas - 1, p + 1))} className="rounded border border-borde px-2 py-1 disabled:opacity-40">Siguiente</button>
-        </div>
-      </div>
-      <p className="mt-1.5 text-[10px] text-texto2 leading-snug">
-        La búsqueda resalta coincidencias sin quitar filas; los filtros sí reducen la lista y se mantienen al cerrar el panel.
-        El origen es el almacén central del que sale cada UT.
-      </p>
     </div>
   );
 });

@@ -264,6 +264,57 @@ public final class ConstructorVoraz {
      * almacén de origen. De esta forma los almacenes intermedios sí participan
      * en la solución y el central deja de ser el único origen posible.
      */
+    private record CalidadInsercion(int tardanzaIncremental, double retrasoIncremental,
+                                    double incrementoCosto, double tarifaPorKm,
+                                    double duracion) { }
+
+    private record ResumenPlazos(int pedidosTardios, double retrasoTotal) { }
+
+    private static ResumenPlazos resumirPlazos(Ruta ruta) {
+        int tardios = 0;
+        double retrasoTotal = 0.0;
+        for (int i = 0; i < ruta.getSecuenciaPedidos().size(); i++) {
+            double demora = ruta.retrasoDe(i);
+            if (!Double.isFinite(demora) || demora >= 1.0e10) {
+                tardios++;
+                retrasoTotal += 1_000_000.0;
+            } else if (demora > 1e-9) {
+                tardios++;
+                retrasoTotal += demora;
+            }
+        }
+        return new ResumenPlazos(tardios, retrasoTotal);
+    }
+
+    private static CalidadInsercion evaluarInsercion(Ruta candidata, Ruta anterior, double costoBase) {
+        ResumenPlazos base = resumirPlazos(anterior);
+        ResumenPlazos nueva = resumirPlazos(candidata);
+        return new CalidadInsercion(
+                nueva.pedidosTardios() - base.pedidosTardios(),
+                nueva.retrasoTotal() - base.retrasoTotal(),
+                candidata.getCostoTotal() - costoBase,
+                candidata.getVehiculo().getCostoPorKm(),
+                candidata.getTiempoTotalHoras());
+    }
+
+    private static int compararInserciones(CalidadInsercion a, CalidadInsercion b) {
+        int c = Integer.compare(a.tardanzaIncremental(), b.tardanzaIncremental());
+        if (c != 0) return c;
+        c = Double.compare(a.retrasoIncremental(), b.retrasoIncremental());
+        if (c != 0) return c;
+        c = Double.compare(a.incrementoCosto(), b.incrementoCosto());
+        if (c != 0) return c;
+        c = Double.compare(a.tarifaPorKm(), b.tarifaPorKm());
+        if (c != 0) return c;
+        return Double.compare(a.duracion(), b.duracion());
+    }
+
+    /**
+     * Inserta primero en alternativas que cumplen todos los plazos. Si ninguna
+     * alternativa puede cumplirlos, conserva la asignación físicamente válida
+     * con menos pedidos tardíos y menor retraso; el pedido solo queda sin asignar
+     * cuando no existe una ruta operativamente posible.
+     */
     public static void insertarPedidos(
             List<Ruta> rutas,
             List<Pedido> pedidos,
@@ -272,32 +323,36 @@ public final class ConstructorVoraz {
         for (Pedido pedido : pedidos) {
             Ruta mejorRuta = null;
             Almacen mejorAlmacen = null;
-            double mejorTiempo = Double.POSITIVE_INFINITY;
+            CalidadInsercion mejorCalidad = null;
 
             for (Ruta ruta : rutas) {
-                if (!ruta.getVehiculo().isDisponible()) {
-                    continue;
-                }
+                if (!ruta.getVehiculo().isDisponible()) continue;
 
+                ruta.recalcular();
                 int nuevaCarga = ruta.cargaTotal() + pedido.getCantidadQq();
-                if (nuevaCarga > ruta.getVehiculo().getCapacidadPaquetes()) {
-                    continue;
-                }
+                if (nuevaCarga > ruta.getVehiculo().getCapacidadPaquetes()) continue;
 
                 List<Almacen> candidatos = ruta.getAlmacenesCandidatos().isEmpty()
                         ? List.of(ruta.getAlmacenOrigen())
                         : ruta.getAlmacenesCandidatos();
 
                 for (Almacen almacen : candidatos) {
-                    if (!puedeConsumirDesde(rutas, ruta, almacen, nuevaCarga)) {
-                        continue;
-                    }
+                    if (!puedeConsumirDesde(rutas, ruta, almacen, nuevaCarga)) continue;
 
-                    double tiempo = ruta.horaLlegadaSiAgrega(pedido, almacen);
-                    if (!Double.isFinite(tiempo)) continue;
+                    // Se evalúa la secuencia completa: la inserción puede retrasar
+                    // pedidos que ya estaban asignados a esta unidad.
+                    Ruta candidata = ruta.copiar();
+                    candidata.setAlmacenOrigen(almacen);
+                    candidata.getSecuenciaPedidos().add(pedido);
+                    candidata.recalcular();
 
-                    if (tiempo < mejorTiempo) {
-                        mejorTiempo = tiempo;
+                    // Las restricciones físicas y operativas siguen siendo duras.
+                    // El plazo, en cambio, se penaliza y no elimina la alternativa.
+                    if (candidata.isIntransitable() || candidata.isFueraDeTurno()) continue;
+
+                    CalidadInsercion calidad = evaluarInsercion(candidata, ruta, ruta.getCostoTotal());
+                    if (mejorCalidad == null || compararInserciones(calidad, mejorCalidad) < 0) {
+                        mejorCalidad = calidad;
                         mejorRuta = ruta;
                         mejorAlmacen = almacen;
                     }
@@ -309,6 +364,7 @@ public final class ConstructorVoraz {
             } else {
                 mejorRuta.setAlmacenOrigen(mejorAlmacen);
                 mejorRuta.getSecuenciaPedidos().add(pedido);
+                mejorRuta.recalcular();
             }
         }
     }

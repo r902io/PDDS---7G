@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import type { AlmacenOperativo, PedidoOperativo } from '../../types/api';
 import { obtenerColorSemaforoAlmacen, obtenerColorHexAlmacen } from '../../utilitarios/almacenes';
 import type { Seleccion } from '../../hooks/useMapaOperacion';
+import { IndicadorSemaforoGlobal } from './IndicadorSemaforoGlobal';
+import { formatoEntero } from '../../utilitarios/formato';
 
 export type SemaforoFiltro = 'VERDE' | 'AMARILLO' | 'ROJO' | 'VACIO';
 
@@ -71,6 +73,24 @@ export function ListaAlmacenes({
             );
         }
     };
+
+    // El indicador global considera únicamente almacenes intermedios con capacidad finita.
+    // No depende de los filtros de búsqueda/tipo/semaforo aplicados a las tarjetas.
+    const almacenesConCapacidad = useMemo(() => almacenes.filter((a) =>
+        a.tipo === 'INTERMEDIO' && a.capacidadMaxima != null && a.capacidadMaxima > 0 && a.stockActual != null
+    ), [almacenes]);
+    const stockTotalAlmacenes = useMemo(() => almacenesConCapacidad.reduce(
+        (total, almacen) => total + Math.max(0, almacen.stockActual ?? 0), 0
+    ), [almacenesConCapacidad]);
+    const capacidadTotalAlmacenes = useMemo(() => almacenesConCapacidad.reduce(
+        (total, almacen) => total + Math.max(0, almacen.capacidadMaxima ?? 0), 0
+    ), [almacenesConCapacidad]);
+    const llenadoAlmacenesPct = capacidadTotalAlmacenes > 0
+        ? (stockTotalAlmacenes / capacidadTotalAlmacenes) * 100
+        : null;
+    const estadoAlmacenesGlobal = llenadoAlmacenesPct == null ? null
+        : llenadoAlmacenesPct >= 80 ? 'ROJO'
+            : llenadoAlmacenesPct >= 50 ? 'AMARILLO' : 'VERDE';
 
     // Convierte fecha ISO/Local a Timestamp
     const ahoraMs = useMemo(() => {
@@ -154,6 +174,14 @@ export function ListaAlmacenes({
 
     return (
         <div className="flex flex-col gap-3 p-3">
+            <IndicadorSemaforoGlobal
+                titulo="Llenado de almacenes"
+                porcentaje={llenadoAlmacenesPct}
+                estado={estadoAlmacenesGlobal}
+                detalle={capacidadTotalAlmacenes > 0
+                    ? `${formatoEntero(stockTotalAlmacenes)} / ${formatoEntero(capacidadTotalAlmacenes)} paquetes en almacenes intermedios (${almacenesConCapacidad.length})`
+                    : 'No hay almacenes intermedios con capacidad finita'}
+            />
             {/* Controles: Búsqueda y Selector de Horizonte X Horas */}
             <div className="flex flex-col gap-2">
                 <div className="flex gap-2">
@@ -180,10 +208,10 @@ export function ListaAlmacenes({
                     <span className="text-[11px] font-semibold text-slate-400">Estado Capacidad:</span>
                     <div className="flex justify-between gap-1">
                         {[
-                            { id: 'VERDE', label: 'Verde', color: 'bg-emerald-500' },
-                            { id: 'AMARILLO', label: 'Amarillo', color: 'bg-amber-500' },
-                            { id: 'ROJO', label: 'Rojo', color: 'bg-rose-500' },
-                            { id: 'VACIO', label: 'Vacío', color: 'bg-slate-400' },
+                            { id: 'VERDE', label: 'Verde', color: '#34d399' },
+                            { id: 'AMARILLO', label: 'Amarillo', color: '#fbbf24' },
+                            { id: 'ROJO', label: 'Rojo', color: '#fb7185' },
+                            { id: 'VACIO', label: 'Vacío', color: '#94a3b8' },
                         ].map((item) => {
                             const activo = semaforosActivos.includes(item.id as SemaforoFiltro);
                             return (
@@ -192,13 +220,14 @@ export function ListaAlmacenes({
                                     type="button"
                                     onClick={() => toggleSemaforo(item.id as SemaforoFiltro)}
                                     aria-pressed={activo}
-                                    className={`flex-1 flex items-center justify-center gap-1 px-2 py-1 rounded text-[10px] font-semibold border transition-colors ${
-                                        activo
-                                            ? 'bg-slate-800 border-slate-600 text-slate-100 shadow-sm'
-                                            : 'bg-slate-950 border-slate-800 text-slate-500 opacity-50 hover:opacity-80'
-                                    }`}
+                                    className="flex-1 flex items-center justify-center px-2 py-1.5 rounded text-[10px] font-semibold border transition-colors"
+                                    style={{
+                                        color: item.color,
+                                        backgroundColor: activo ? `${item.color}20` : `${item.color}08`,
+                                        borderColor: activo ? `${item.color}B3` : `${item.color}45`,
+                                        opacity: activo ? 1 : 0.62,
+                                    }}
                                 >
-                                    <span className={`w-1.5 h-1.5 rounded-full ${item.color}`} />
                                     {item.label}
                                 </button>
                             );

@@ -97,6 +97,11 @@ public class MotorSimulacion {
     private final Map<String, Long> secuenciasVisuales = new HashMap<>();
     private final Map<String, PuntoSimulacion> posicionesPersistidas = new HashMap<>();
     private final Map<String, CargaAveriada> cargasAveriadas = new LinkedHashMap<>();
+    /**
+     * Incidencias activas por vehículo. No depende de cargasAveriadas:
+     * una unidad puede averiarse sin llevar pedidos a bordo.
+     */
+    private Map<String, AveriaVehiculo> averiasActivasSnapshot = Map.of();
     private final List<EntregaEnCliente> entregasEnCliente = new ArrayList<>();
     private final AcumuladorIndicadores indicadores = new AcumuladorIndicadores();
     private final RegistroEnvios envios = new RegistroEnvios();
@@ -236,6 +241,7 @@ public class MotorSimulacion {
         idSimulacion = id;
         revisionOperativa = 0L;
         reloj = nuevaConfiguracion.fechaHoraInicio();
+        averiasActivasSnapshot = Map.copyOf(repositorio.cargarAveriasActivas(reloj));
         indicadores.iniciar(reloj, repositorio.cargarPerfilesFlota());
         bloqueados = repositorio.cargarNodosBloqueados(reloj);
         estado = EstadoSimulacion.EJECUTANDO;
@@ -384,6 +390,9 @@ public class MotorSimulacion {
                     new PuntoSimulacion(plan.posicion.getX(), plan.posicion.getY())));
         }
         AveriaVehiculo averia = guardarAveria.apply(reloj);
+        Map<String, AveriaVehiculo> averiasActualizadas = new HashMap<>(averiasActivasSnapshot);
+        averiasActualizadas.put(idVehiculo, averia);
+        averiasActivasSnapshot = Map.copyOf(averiasActualizadas);
         if (plan != null) {
             registrarEventoRecorrido(plan, "AVERIA");
             interrumpirPorAveria(plan, averia);
@@ -1323,8 +1332,7 @@ public class MotorSimulacion {
             for (int i = 0; i < ruta.getSecuenciaPedidos().size(); i++) {
                 Pedido pedido = ruta.getSecuenciaPedidos().get(i);
                 if (!pendientes.contains(pedido.getIdPedido())
-                        || pedidosAsignados.contains(pedido.getIdPedido())
-                        || ruta.retrasoDe(i) > 1e-9) {
+                        || pedidosAsignados.contains(pedido.getIdPedido())) {
                     valida = false;
                     break;
                 }
@@ -1354,25 +1362,73 @@ public class MotorSimulacion {
             registrarDiagnosticosSinRuta(contexto.getPedidos(), "SIN_RUTA_ACEPTADA");
             mensajeEstado = solucion.getPedidosNoAsignados().isEmpty()
                     ? "No hubo rutas nuevas"
-                    : "Hay pedidos pendientes sin vehículo/ruta factible";
+                    : "Hay pedidos pendientes sin vehículo/ruta físicamente factible";
+            // No fijar la firma de un ciclo vacío: permite volver a intentar
+            // cuando el reloj avance y cambie la disponibilidad/plazo.
+            firmaUltimaPlanificacion = null;
+            proximaPlanificacionVirtual = reloj.plusMinutes(INTERVALO_PLANIFICACION_MIN);
             return;
         }
+
+        // Evalúa el despacho contra los pedidos que realmente se van a subir a
+        // las unidades. Los demás permanecen pendientes para el siguiente ciclo;
+        // no deben convertir un subconjunto válido en un plan aparentemente vacío.
+        List<Pedido> pedidosDespachados = rutasAceptadas.stream()
+                .flatMap(r -> r.getSecuenciaPedidos().stream())
+                .distinct()
+                .toList();
+        ContextoPlanificacion contextoDespacho = contextoConPedidos(contexto, pedidosDespachados);
+        objetivo.actualizarContexto(contextoDespacho);
 
         Solucion ejecutable = new Solucion();
         ejecutable.setRutas(rutasAceptadas);
         objetivo.calcular(ejecutable);
-        if (!ejecutable.isEsFactible() || ejecutable.getValorR() > 1e-9) {
-            registrarDiagnosticosSinRuta(contexto.getPedidos(), "PLAN_RECHAZADO_POR_RESTRICCIONES");
-            mensajeEstado = "La planificación incumple restricciones operativas";
+        // Las restricciones físicas siguen siendo obligatorias. Un SLA vencido
+        // se registra y penaliza, pero no anula las otras rutas válidas ni detiene
+        // el reloj de la simulación: el mejor esfuerzo se despacha y queda medido.
+        if (ejecutable.getValorV() > 0.0 || ejecutable.getValorN() > 0) {
+            registrarDiagnosticosSinRuta(pedidosDespachados,
+                    "PLAN_RECHAZADO_POR_RESTRICCIONES_OPERATIVAS");
+            mensajeEstado = "No se despachó el plan por restricciones físicas u operativas";
+            firmaUltimaPlanificacion = null;
             return;
         }
+
+        List<Pedido> pedidosConRiesgoPlazo = new ArrayList<>();
+        for (Ruta ruta : rutasAceptadas) {
+            for (int i = 0; i < ruta.getSecuenciaPedidos().size(); i++) {
+                if (ruta.retrasoDe(i) > 1e-9) {
+                    pedidosConRiesgoPlazo.add(ruta.getSecuenciaPedidos().get(i));
+                }
+            }
+        }
+        registrarDiagnosticosSinRuta(pedidosConRiesgoPlazo,
+                "PLAN_DESPACHADO_CON_RIESGO_DE_INCUMPLIMIENTO_PLAZO");
         registrarDiagnosticosSinRuta(contexto.getPedidos().stream()
                 .filter(p -> !pedidosAsignados.contains(p.getIdPedido())).toList(),
                 "SIN_ASIGNACION_EN_CICLO");
-        repositorio.guardarPlan(idSimulacion, reloj, ejecutable, rutasAceptadas,
-                operativo.configuracion().numero("objetivo.beta1"),
-                operativo.configuracion().numero("objetivo.beta2"),
-                operativo.configuracion().numero("objetivo.beta3"));
+
+        try {
+            repositorio.guardarPlan(idSimulacion, reloj, ejecutable, rutasAceptadas,
+                    operativo.configuracion().numero("objetivo.beta1"),
+                    operativo.configuracion().numero("objetivo.beta2"),
+                    operativo.configuracion().numero("objetivo.beta3"));
+        } catch (RuntimeException errorPersistencia) {
+            // La transacción JDBC revierte el plan. No se detiene toda la corrida:
+            // las unidades/pedidos siguen sin cambiar de estado y se reintenta
+            // en el siguiente ciclo de planificación.
+            firmaUltimaPlanificacion = null;
+            proximaPlanificacionVirtual = reloj.plusMinutes(1);
+            Throwable causa = errorPersistencia.getCause() == null
+                    ? errorPersistencia : errorPersistencia.getCause();
+            String detalle = causa.getMessage() == null ? causa.getClass().getSimpleName()
+                    : causa.getMessage();
+            LOG.error("Corrida {}: no se pudo almacenar el plan; se reintentará sin detener la simulación",
+                    idSimulacion, errorPersistencia);
+            mensajeEstado = "No se pudo guardar el plan; se reintentará: " + detalle;
+            return;
+        }
+
         repositorio.marcarPedidosEnRuta(pedidosAsignados);
         for (PlanUnidad plan : nuevos) {
             repositorio.actualizarEstadoVehiculo(plan.idVehiculo, "EN_RUTA");
@@ -1380,7 +1436,11 @@ public class MotorSimulacion {
             registrarAsignaciones(plan);
         }
 
-        mensajeEstado = "Planificación generada: " + nuevos.size() + " rutas nuevas";
+        mensajeEstado = "Planificación generada: " + nuevos.size() + " rutas nuevas"
+                + (ejecutable.getPedidosTardios() > 0
+                    ? " | " + ejecutable.getPedidosTardios()
+                        + " pedido(s) con ETA fuera del plazo; se mantiene el despacho y se registra el incumplimiento"
+                    : " | todos los pedidos despachados cumplen su plazo");
     }
 
 
@@ -1525,6 +1585,7 @@ public class MotorSimulacion {
 
     private void cancelarPlanesInterrumpidos(Map<String, VehiculoPersistido> estados) {
         Map<String, AveriaVehiculo> averias = repositorio.cargarAveriasActivas(reloj);
+        averiasActivasSnapshot = Map.copyOf(averias);
         for (PlanUnidad plan : new ArrayList<>(planes.values())) {
             VehiculoPersistido persistido = estados.get(plan.idVehiculo);
             if (persistido == null) {
@@ -2337,6 +2398,19 @@ public class MotorSimulacion {
         }
     }
 
+    private static VehiculoSnapshot conTipoAveria(
+            VehiculoSnapshot vehiculo, TipoAveria tipoAveria) {
+        return new VehiculoSnapshot(
+                vehiculo.idVehiculo(), vehiculo.estado(), vehiculo.x(), vehiculo.y(),
+                vehiculo.pedidoObjetivo(), vehiculo.caminoActual(),
+                vehiculo.capacidadPaquetes(), vehiculo.cargaActualPaquetes(),
+                vehiculo.cargaPorRecogerPaquetes(), vehiculo.entregasPendientes(),
+                vehiculo.xVisual(), vehiculo.yVisual(), vehiculo.secuenciaMovimiento(),
+                vehiculo.movimientosRecientes(), vehiculo.horaSalida(),
+                vehiculo.horaLlegadaEstimada(), vehiculo.distanciaRecorridaKm(),
+                vehiculo.distanciaPorRecorrerKm(), tipoAveria);
+    }
+
     private void publicarSnapshot(boolean forzar) {
         long ahora = System.nanoTime();
         // Los snapshots completos son costosos (consultas, indicadores y lista
@@ -2409,6 +2483,15 @@ public class MotorSimulacion {
                             avance.recorridaKm(), avance.porRecorrerKm()));
         }
 
+        // La severidad se transmite para toda unidad averiada, incluso si no
+        // transportaba pedidos y por ello no existe una CargaAveriada asociada.
+        for (AveriaVehiculo averia : averiasActivasSnapshot.values()) {
+            VehiculoSnapshot vehiculo = porId.get(averia.idVehiculo());
+            if (vehiculo != null && "EN_AVERIA".equals(vehiculo.estado())) {
+                porId.put(vehiculo.idVehiculo(), conTipoAveria(vehiculo, averia.tipoAveria()));
+            }
+        }
+
         for (CargaAveriada carga : cargasAveriadas.values()) {
             VehiculoSnapshot averiado = porId.get(carga.averia.idVehiculo());
             if (averiado == null) continue;
@@ -2417,15 +2500,17 @@ public class MotorSimulacion {
             porId.put(averiado.idVehiculo(), new VehiculoSnapshot(
                     averiado.idVehiculo(), averiado.estado(), averiado.x(), averiado.y(),
                     null, List.of(), averiado.capacidadPaquetes(), aBordo, 0,
-                    carga.trasladadaAlCentral ? 0 : carga.pendientes.size()));
+                    carga.trasladadaAlCentral ? 0 : carga.pendientes.size(),
+                    carga.averia.tipoAveria()));
         }
 
-        // Conservar el último tramo también al terminar una ruta entre dos envíos.
+        // Conservar el último tramo y los metadatos de avería al terminar una ruta.
         porId.replaceAll((id, v) -> planes.containsKey(id) ? v : new VehiculoSnapshot(
                 v.idVehiculo(), v.estado(), v.x(), v.y(), v.pedidoObjetivo(), v.caminoActual(),
                 v.capacidadPaquetes(), v.cargaActualPaquetes(), v.cargaPorRecogerPaquetes(),
                 v.entregasPendientes(), v.x(), v.y(), secuenciasVisuales.getOrDefault(id, 0L),
-                List.of()));
+                List.of(), v.horaSalida(), v.horaLlegadaEstimada(),
+                v.distanciaRecorridaKm(), v.distanciaPorRecorrerKm(), v.tipoAveria()));
 
         var indicadoresActuales = indicadores.obtener(reloj,
                 new LinkedHashSet<>(planes.keySet()), resumen, true);
