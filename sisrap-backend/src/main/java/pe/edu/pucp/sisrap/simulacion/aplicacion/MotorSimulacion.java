@@ -427,13 +427,35 @@ public class MotorSimulacion {
         if (estado != EstadoSimulacion.EJECUTANDO && estado != EstadoSimulacion.PAUSADA) {
             return;
         }
-        actualizarCalendarioBloqueos(repositorio.cargarCalendarioBloqueos(reloj,reloj.plusHours(48)));
+
+        /*
+         * Los bloqueos manuales se escriben mediante JdbcBloqueos, mientras que
+         * el motor lee el calendario desde JdbcSimulacion. Ambos comparten la
+         * base de datos, pero JdbcSimulacion conserva una caché operativa propia.
+         * Sin invalidarla aquí, el mapa muestra el bloqueo recién insertado pero
+         * el planificador y el movimiento siguen usando el calendario anterior.
+         */
+        long firmaAnterior = firmaCalendarioBloqueos;
+        repositorio.invalidarCacheOperativo();
+
+        actualizarCalendarioBloqueos(
+                repositorio.cargarCalendarioBloqueos(reloj, reloj.plusHours(48)));
+
         boolean cambioActivos = actualizarBloqueosActivos();
-        mensajeEstado = cambioActivos
-                ? "Bloqueos viales actualizados"
+        boolean cambioCalendario = firmaAnterior != firmaCalendarioBloqueos;
+
+        /*
+         * Un bloqueo futuro o uno que se superpone con otro puede cambiar el
+         * calendario sin cambiar el conjunto de nodos bloqueados en este instante.
+         * La planificación pendiente debe conocer también esos cambios.
+         */
+        if (cambioCalendario && !cambioActivos) {
+            programarPlanificacionInmediata();
+        }
+
+        mensajeEstado = cambioActivos || cambioCalendario
+                ? "Bloqueos viales actualizados; rutas verificadas contra el nuevo calendario"
                 : "Calendario de bloqueos actualizado";
-        // También se publica cuando el bloqueo es futuro y todavía no modifica
-        // la retícula activa. Los clientes necesitan refrescar el catálogo ya.
         publicarSnapshot(true);
     }
 
@@ -1853,8 +1875,38 @@ public class MotorSimulacion {
             if (plan.destinoActual == null || mismaPosicion(plan.posicion, plan.destinoActual)) {
                 continue;
             }
+
+            Nodo siguiente = plan.camino.peekFirst();
+            if (siguiente == null) {
+                continue;
+            }
+
+            boolean pasoPermitido = plan.velocidadKmh > 0
+                    && pe.edu.pucp.sisrap.planificador.dominio.modelo.DistanciaReticula
+                            .pasoTemporalPermitido(
+                                    plan.posicion,
+                                    siguiente,
+                                    plan.posicionAnterior,
+                                    mismaPosicion(siguiente, plan.destinoActual),
+                                    instanteEvento(plan),
+                                    plan.distanciaNodoKm / plan.velocidadKmh,
+                                    bloqueados,
+                                    calendarioBloqueos);
+
+            if (pasoPermitido) {
+                // El próximo arco sigue siendo transitable. Los pasos siguientes
+                // se comprobarán individualmente antes de que la unidad los alcance.
+                continue;
+            }
+
+            /*
+             * No se permite conservar crédito parcial del arco que acaba de
+             * bloquearse: el vehículo queda en el último nodo confirmado y
+             * debe calcular un desvío antes de volver a avanzar.
+             */
             plan.camino.clear();
             plan.salidasCamino.clear();
+            plan.creditoHoras = 0;
             plan.sinRutaDisponible = false;
             registrarEventoRecorrido(plan, "DESVIO_BLOQUEO");
         }

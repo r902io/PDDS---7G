@@ -51,6 +51,8 @@ interface Opciones {
   atenuado: boolean;
   animar: boolean;
   rutasDestacadas: RutaDestacada[];
+  modoCapturaCoordenada?: boolean;
+  alCapturarCoordenada?: (punto: PuntoSimulacion) => void;
 }
 
 const MARGEN = 34;
@@ -935,11 +937,20 @@ export function useMapCanvas(op: Opciones) {
   };
 
   const onPointerDown = (e: EventoPuntero<HTMLCanvasElement>) => {
+    if (op.modoCapturaCoordenada) {
+      arrastre.current = null;
+      return;
+    }
     arrastre.current = { x0: e.clientX, y0: e.clientY, dx0: vista.x, dy0: vista.y, movido: false };
   };
 
   const onPointerMove = (e: EventoPuntero<HTMLCanvasElement>) => {
     const { mx, my } = posicion(e);
+    if (op.modoCapturaCoordenada) {
+      setCursorKm(aKm(mx, my));
+      setHover(null);
+      return;
+    }
     const a = arrastre.current;
     if (a && e.buttons === 1) {
       const dx = e.clientX - a.x0;
@@ -965,6 +976,11 @@ export function useMapCanvas(op: Opciones) {
     arrastre.current = null;
     if (a?.movido) return;
     const { mx, my } = posicion(e);
+    if (op.modoCapturaCoordenada) {
+      const punto = aKm(mx, my);
+      if (punto) op.alCapturarCoordenada?.(punto);
+      return;
+    }
     const o = buscarObjetivo(mx, my);
     if (!o) op.alSeleccionar(null);
     else if (o.tipo === 'vehiculo') op.alSeleccionar({ tipo: 'vehiculo', id: o.id });
@@ -973,7 +989,16 @@ export function useMapCanvas(op: Opciones) {
     else op.alSeleccionar(null);
   };
 
-  const onPointerLeave = () => {
+  const onPointerLeave = (e: EventoPuntero<HTMLCanvasElement>) => {
+    // El canvas cede el puntero a la tarjeta emergente del vehículo. Se conserva
+    // el objetivo para que esa misma tarjeta pueda recibir clics y acciones.
+    if (e.relatedTarget instanceof Element && e.relatedTarget.closest('[data-ficha-vehiculo="true"]')) return;
+    arrastre.current = null;
+    setHover(null);
+    setCursorKm(null);
+  };
+
+  const limpiarHover = () => {
     arrastre.current = null;
     setHover(null);
     setCursorKm(null);
@@ -1014,14 +1039,18 @@ export function useMapCanvas(op: Opciones) {
   const alejar = () => aplicarZoom(1 / PASO_ZOOM_BOTON, tamano.w / 2, tamano.h / 2);
 
   return {
+    proyectarPunto: (x: number, y: number) => ({ x: proy.px(x), y: proy.py(y) }),
     canvasRef,
     relojVisualRef,
     rutasCanvasRef,
     vehiculosCanvasRef,
     almacenesCanvasRef,
     hover,
+    limpiarHover,
     cursorKm,
     escalaPx: proy.escala,
+    anchoPx: tamano.w,
+    altoPx: tamano.h,
     zoom: vista.zoom,
     encuadrar,
     acercar,

@@ -2,8 +2,6 @@ import { useMemo, useState } from 'react';
 import type { AlmacenOperativo, PedidoOperativo } from '../../types/api';
 import { obtenerColorSemaforoAlmacen, obtenerColorHexAlmacen } from '../../utilitarios/almacenes';
 import type { Seleccion } from '../../hooks/useMapaOperacion';
-import { IndicadorSemaforoGlobal } from './IndicadorSemaforoGlobal';
-import { formatoEntero } from '../../utilitarios/formato';
 
 export type SemaforoFiltro = 'VERDE' | 'AMARILLO' | 'ROJO' | 'VACIO';
 
@@ -73,24 +71,6 @@ export function ListaAlmacenes({
             );
         }
     };
-
-    // El indicador global considera únicamente almacenes intermedios con capacidad finita.
-    // No depende de los filtros de búsqueda/tipo/semaforo aplicados a las tarjetas.
-    const almacenesConCapacidad = useMemo(() => almacenes.filter((a) =>
-        a.tipo === 'INTERMEDIO' && a.capacidadMaxima != null && a.capacidadMaxima > 0 && a.stockActual != null
-    ), [almacenes]);
-    const stockTotalAlmacenes = useMemo(() => almacenesConCapacidad.reduce(
-        (total, almacen) => total + Math.max(0, almacen.stockActual ?? 0), 0
-    ), [almacenesConCapacidad]);
-    const capacidadTotalAlmacenes = useMemo(() => almacenesConCapacidad.reduce(
-        (total, almacen) => total + Math.max(0, almacen.capacidadMaxima ?? 0), 0
-    ), [almacenesConCapacidad]);
-    const llenadoAlmacenesPct = capacidadTotalAlmacenes > 0
-        ? (stockTotalAlmacenes / capacidadTotalAlmacenes) * 100
-        : null;
-    const estadoAlmacenesGlobal = llenadoAlmacenesPct == null ? null
-        : llenadoAlmacenesPct >= 80 ? 'ROJO'
-            : llenadoAlmacenesPct >= 50 ? 'AMARILLO' : 'VERDE';
 
     // Convierte fecha ISO/Local a Timestamp
     const ahoraMs = useMemo(() => {
@@ -174,14 +154,6 @@ export function ListaAlmacenes({
 
     return (
         <div className="flex flex-col gap-3 p-3">
-            <IndicadorSemaforoGlobal
-                titulo="Llenado de almacenes"
-                porcentaje={llenadoAlmacenesPct}
-                estado={estadoAlmacenesGlobal}
-                detalle={capacidadTotalAlmacenes > 0
-                    ? `${formatoEntero(stockTotalAlmacenes)} / ${formatoEntero(capacidadTotalAlmacenes)} paquetes en almacenes intermedios (${almacenesConCapacidad.length})`
-                    : 'No hay almacenes intermedios con capacidad finita'}
-            />
             {/* Controles: Búsqueda y Selector de Horizonte X Horas */}
             <div className="flex flex-col gap-2">
                 <div className="flex gap-2">

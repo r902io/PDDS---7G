@@ -30,7 +30,6 @@ export function Cabecera({ vista }: { vista: Vista }) {
           <BotonNav activo={vista.nombre === 'datos'} onClick={() => navegar({ nombre: 'datos' })}>Parámetros del escenario</BotonNav>
           <BotonNav activo={vista.nombre === 'operacion'} onClick={() => navegar({ nombre: 'operacion' })}>Operación</BotonNav>
           <BotonNav activo={vista.nombre === 'resultado'} onClick={() => navegar({ nombre: 'resultado' })}>Resultados</BotonNav>
-          <BotonNav activo={vista.nombre === 'mantenimiento'} onClick={() => navegar({ nombre: 'mantenimiento', pestana: 'vehiculos' })}>Mantenimiento</BotonNav>
         </nav>
 
         {mostrarOperacion && (
