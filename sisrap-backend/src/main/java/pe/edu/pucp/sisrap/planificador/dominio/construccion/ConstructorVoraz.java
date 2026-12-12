@@ -90,23 +90,117 @@ public final class ConstructorVoraz {
         return copia;
     }
 
+    /** Resultado reutilizable: evita calcular dos veces la misma holgura en un ciclo. */
+    public record OrdenUrgencia(List<Pedido> pedidos, Map<Long, Double> margenes) {
+        public OrdenUrgencia {
+            pedidos = List.copyOf(pedidos);
+            margenes = Map.copyOf(margenes);
+        }
+    }
+
+    /** Par vehículo/almacén con la distancia fija precalculada para un contexto. */
+    private record CandidatoHolgura(Vehiculo vehiculo, Almacen almacen,
+                                    double distanciaVehiculoAlmacen) { }
+
+    /** Clave compacta para reutilizar cotas cuando varios pedidos comparten zona y cantidad. */
+    private record ClaveDemanda(int x, int y, int cantidad) { }
+
+    /**
+     * Evalúa cotas optimistas usando distancias vehículo-almacén precalculadas.
+     * Solo sirve para ordenar/alertar; nunca autoriza un despacho.
+     */
+    public static final class EvaluadorHolgura {
+        private final List<CandidatoHolgura> candidatos;
+        private final LocalDateTime instante;
+        private final ReglasPlanificacion reglas;
+        private final Map<ClaveDemanda, Double> cacheHolgura = new HashMap<>();
+
+        private EvaluadorHolgura(List<Vehiculo> vehiculos, List<Almacen> almacenes,
+                                 LocalDateTime instante, ReglasPlanificacion reglas) {
+            this.instante = instante;
+            this.reglas = reglas;
+            List<CandidatoHolgura> pares = new ArrayList<>(vehiculos.size() * Math.max(1, almacenes.size()));
+            for (Vehiculo vehiculo : vehiculos) {
+                if (!vehiculo.isDisponible()) continue;
+                for (Almacen almacen : almacenes) {
+                    if (!almacen.tieneStockDisponible()) continue;
+                    double distancia = vehiculo.getPosicionActual()
+                            .distanciaManhattan(almacen.getUbicacion());
+                    pares.add(new CandidatoHolgura(vehiculo, almacen, distancia));
+                }
+            }
+            this.candidatos = List.copyOf(pares);
+        }
+
+        public double evaluar(Pedido pedido) {
+            if (pedido == null) return Double.NEGATIVE_INFINITY;
+            ClaveDemanda clave = new ClaveDemanda(pedido.getUbicacion().getX(),
+                    pedido.getUbicacion().getY(), pedido.getCantidadQq());
+            Double almacenado = cacheHolgura.get(clave);
+            if (almacenado != null) return margenDesdeHoras(pedido, almacenado);
+
+            // JornadaOperativa.avanzar es monótona: basta encontrar el menor
+            // tiempo efectivo de viaje y aplicar una sola vez el calendario laboral.
+            double mejorHorasEfectivas = Double.POSITIVE_INFINITY;
+            for (CandidatoHolgura candidato : candidatos) {
+                Vehiculo vehiculo = candidato.vehiculo();
+                Almacen almacen = candidato.almacen();
+                if (vehiculo.getCapacidadPaquetes() < pedido.getCantidadQq()) continue;
+                if (almacen.getCapacidadMaxima() != null
+                        && (almacen.getStockActual() == null
+                            || almacen.getStockActual() < pedido.getCantidadQq())) continue;
+
+                double distancia = candidato.distanciaVehiculoAlmacen()
+                        + almacen.getUbicacion().distanciaManhattan(pedido.getUbicacion());
+                double horas = distancia * reglas.distanciaNodoKm() / vehiculo.getVelocidadKmh();
+                mejorHorasEfectivas = Math.min(mejorHorasEfectivas, horas);
+            }
+            double horasCalendario = Double.POSITIVE_INFINITY;
+            if (Double.isFinite(mejorHorasEfectivas)) {
+                LocalDateTime llegada = pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa
+                        .avanzar(instante, mejorHorasEfectivas);
+                horasCalendario = java.time.Duration.between(instante, llegada)
+                        .toNanos() / 3_600_000_000_000.0;
+            }
+            cacheHolgura.put(clave, horasCalendario);
+            return margenDesdeHoras(pedido, horasCalendario);
+        }
+
+        private double margenDesdeHoras(Pedido pedido, double horasCalendario) {
+            if (!Double.isFinite(horasCalendario)) return Double.NEGATIVE_INFINITY;
+            double restante = java.time.Duration.between(instante, pedido.getFechaLimite())
+                    .toNanos() / 3_600_000_000_000.0;
+            return restante - horasCalendario;
+        }
+    }
+
+    public static EvaluadorHolgura prepararEvaluadorHolgura(ContextoPlanificacion contexto) {
+        return new EvaluadorHolgura(contexto.getVehiculos(), contexto.getAlmacenes(),
+                contexto.instante(), contexto.reglas());
+    }
+
     /** Menor holgura operativa primero, con vencimiento absoluto como desempate. */
+    public static OrdenUrgencia evaluarOrdenUrgencia(ContextoPlanificacion contexto) {
+        EvaluadorHolgura evaluador = prepararEvaluadorHolgura(contexto);
+        Map<Long, Double> margenes = new HashMap<>(contexto.getPedidos().size());
+        for (Pedido pedido : contexto.getPedidos()) {
+            margenes.put(pedido.getIdPedido(), evaluador.evaluar(pedido));
+        }
+        List<Pedido> ordenados = new ArrayList<>(contexto.getPedidos());
+        ordenados.sort(Comparator
+                .comparingDouble((Pedido p) -> margenes.getOrDefault(p.getIdPedido(), Double.NEGATIVE_INFINITY))
+                .thenComparing(Pedido::getFechaLimite)
+                .thenComparing(Pedido::getIdPedido));
+        return new OrdenUrgencia(ordenados, margenes);
+    }
+
     public static List<Pedido> ordenarPorUrgencia(ContextoPlanificacion contexto) {
-        Map<Long, Double> margenes = new HashMap<>();
-        for (Pedido p : contexto.getPedidos()) margenes.put(p.getIdPedido(), holguraOptimista(p, contexto));
-        return contexto.getPedidos().stream().sorted(
-                Comparator.comparingDouble((Pedido p) -> margenes.get(p.getIdPedido()))
-                        .thenComparing(Pedido::getFechaLimite).thenComparing(Pedido::getIdPedido)).toList();
+        return evaluarOrdenUrgencia(contexto).pedidos();
     }
 
     /** Cota optimista usada solo para ordenar y alertar; nunca autoriza un despacho. */
     public static double holguraOptimista(Pedido pedido, ContextoPlanificacion contexto) {
-        double mejorMargen = Double.NEGATIVE_INFINITY;
-        for (var vehiculo : contexto.getVehiculos()) {
-            mejorMargen = Math.max(mejorMargen, holguraOptimista(
-                    pedido, vehiculo, contexto.getAlmacenes(), contexto.instante(), contexto.reglas()));
-        }
-        return mejorMargen;
+        return prepararEvaluadorHolgura(contexto).evaluar(pedido);
     }
 
     /**
@@ -124,20 +218,23 @@ public final class ConstructorVoraz {
             return Double.NEGATIVE_INFINITY;
         }
 
-        double mejor = Double.POSITIVE_INFINITY;
+        double mejorHorasEfectivas = Double.POSITIVE_INFINITY;
         for (Almacen almacen : almacenes) {
             if (!almacen.tieneStockDisponible() || (almacen.getCapacidadMaxima() != null
                     && almacen.getStockActual() < pedido.getCantidadQq())) continue;
             double distancia = vehiculo.getPosicionActual().distanciaManhattan(almacen.getUbicacion())
                     + almacen.getUbicacion().distanciaManhattan(pedido.getUbicacion());
-            LocalDateTime llegada = pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa.avanzar(
-                    instante, distancia * reglas.distanciaNodoKm() / vehiculo.getVelocidadKmh());
-            mejor = Math.min(mejor, java.time.Duration.between(instante, llegada)
-                    .toNanos() / 3_600_000_000_000.0);
+            double horas = distancia * reglas.distanciaNodoKm() / vehiculo.getVelocidadKmh();
+            mejorHorasEfectivas = Math.min(mejorHorasEfectivas, horas);
         }
+        if (!Double.isFinite(mejorHorasEfectivas)) return Double.NEGATIVE_INFINITY;
+        LocalDateTime llegada = pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa
+                .avanzar(instante, mejorHorasEfectivas);
+        double mejor = java.time.Duration.between(instante, llegada)
+                .toNanos() / 3_600_000_000_000.0;
         double restante = java.time.Duration.between(instante, pedido.getFechaLimite())
                 .toNanos() / 3_600_000_000_000.0;
-        return Double.isFinite(mejor) ? restante - mejor : Double.NEGATIVE_INFINITY;
+        return restante - mejor;
     }
 
     public static double holgura(Pedido pedido, ContextoPlanificacion contexto) {

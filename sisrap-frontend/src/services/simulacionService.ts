@@ -1,9 +1,18 @@
-import type { IniciarSimulacionRequest, LoteMovimientosVehiculo, PaginaEnvios, ResultadoPersistido, SnapshotSimulacion, ResumenRecorridoVehiculo, DetalleRecorridoVehiculo, VentanaEnvios } from '../types/api';
+import type {
+  IniciarSimulacionRequest,
+  LoteMovimientosVehiculo,
+  NotificacionSimulacion,
+  PaginaEventosSimulacion,
+  PaginaEnvios,
+  ResultadoPersistido,
+  SnapshotSimulacion,
+  ResumenRecorridoVehiculo,
+  DetalleRecorridoVehiculo,
+  VentanaEnvios,
+} from '../types/api';
 import { apiFetch } from './apiClient';
 
-/**
- * Operaciones de simulación que la interfaz puede usar.
- */
+/** Operaciones HTTP y suscripción al registro central de eventos. */
 export const simulacionService = {
   resultado(idSimulacion: number, senal?: AbortSignal): Promise<ResultadoPersistido> {
     return apiFetch<ResultadoPersistido>(`/api/simulacion/${idSimulacion}/resultado`, { autenticar: false, senal });
@@ -34,13 +43,30 @@ export const simulacionService = {
     return apiFetch<PaginaEnvios>(`/api/simulacion/envios?${q.toString()}`, { autenticar: false, senal });
   },
 
-  /** Un envío completo, con todas sus unidades, sin importar los filtros de la lista. */
   envio(idPedido: number, senal?: AbortSignal): Promise<PaginaEnvios> {
     return apiFetch<PaginaEnvios>(`/api/simulacion/envios?idPedido=${idPedido}`, { autenticar: false, senal });
   },
 
   estado(): Promise<SnapshotSimulacion> {
     return apiFetch<SnapshotSimulacion>('/api/simulacion/estado', { autenticar: false });
+  },
+
+  eventosDesde(
+    idSimulacion: number,
+    desde: number,
+    hasta: number,
+    limite = 500,
+    senal?: AbortSignal,
+  ): Promise<PaginaEventosSimulacion> {
+    const q = new URLSearchParams({
+      desde: String(desde),
+      hasta: String(hasta),
+      limite: String(limite),
+    });
+    return apiFetch<PaginaEventosSimulacion>(
+      `/api/simulacion/${idSimulacion}/eventos?${q.toString()}`,
+      { autenticar: false, senal }
+    );
   },
 
   iniciar(solicitud: IniciarSimulacionRequest): Promise<SnapshotSimulacion> {
@@ -58,37 +84,24 @@ export const simulacionService = {
 export type EstadoConexion = 'CONECTANDO' | 'ABIERTA' | 'RECONECTANDO';
 
 export interface ManejadoresEventos {
-  alRecibir: (snapshot: SnapshotSimulacion) => void;
+  alRecibir: (snapshot: SnapshotSimulacion, instanteServidorEpochMs?: number) => void;
+  /** Se aplica antes de recuperar el backlog para reflejar averías/bloqueos. */
+  alRecibirOperativo: (snapshot: SnapshotSimulacion, instanteServidorEpochMs?: number) => void;
   alRecibirMovimientos: (lote: LoteMovimientosVehiculo) => void;
-  alResincronizar: (snapshot: SnapshotSimulacion) => void;
   alCambiarConexion: (estado: EstadoConexion) => void;
-  /** Hay una corrida activa: el backend publica un snapshot cada ~0,5 s. */
   esperaActividad: () => boolean;
 }
 
 const ESPERA_MIN_MS = 1_000;
 const ESPERA_MAX_MS = 15_000;
-/**
- * Vigilante de silencio. Un intermediario (nginx, proxy) puede dejar la
- * conexión abierta pero muerta, sin disparar `error`. Con una corrida
- * activa el backend emite varias veces por segundo; sin corrida no emite
- * nada, así que la conexión se renueva periódicamente para recibir el
- * snapshot vigente (el backend lo envía al conectar) y detectar una
- * corrida iniciada desde otro dispositivo.
- */
 const SILENCIO_ACTIVO_MS = 6_000;
 const SILENCIO_INACTIVO_MS = 20_000;
+const TAMANIO_PAGINA_EVENTOS = 500;
 
 /**
- * Suscripción a GET /api/simulacion/eventos (SSE, evento "snapshot").
- *
- * El backend envía el snapshot vigente apenas se conecta un cliente, así
- * que un dispositivo que entra a mitad de corrida ve el estado actual de
- * inmediato. Si la conexión se cae, EventSource reintenta por su cuenta;
- * si el navegador la da por cerrada (p. ej. el backend respondió con
- * error), se vuelve a abrir con espera exponencial.
- *
- * Devuelve la función para cerrar la suscripción.
+ * SSE no transporta todos los movimientos: solo anuncia el cursor disponible.
+ * El navegador recupera las páginas que le faltan desde MySQL. El cursor vive
+ * dentro de esta suscripción, por lo que sobrevive a las reconexiones SSE.
  */
 export function suscribirEventos(manejadores: ManejadoresEventos): () => void {
   let fuente: EventSource | null = null;
@@ -96,11 +109,69 @@ export function suscribirEventos(manejadores: ManejadoresEventos): () => void {
   let espera = ESPERA_MIN_MS;
   let cerrado = false;
   let ultimoEvento = Date.now();
+  let idSimulacionCursor: number | null = null;
+  let cursor = 0;
+  let inicializado = false;
+  let cadenaLectura: Promise<void> = Promise.resolve();
+
+  const procesarNotificacion = async (notificacion: NotificacionSimulacion) => {
+    const snapshot = notificacion?.snapshot;
+    if (!snapshot) return;
+    const idActual = snapshot.idSimulacion;
+    const mismoSimulacion = inicializado && idActual != null && idActual === idSimulacionCursor;
+
+    // Primer ingreso o una nueva corrida: la muestra actual es el punto de
+    // partida. No hace falta reproducir el historial previo a la conexión.
+    if (!mismoSimulacion) {
+      idSimulacionCursor = idActual;
+      cursor = Math.max(0, notificacion.ultimoIdEvento ?? 0);
+      inicializado = true;
+      manejadores.alRecibir(snapshot, notificacion.instanteServidorEpochMs);
+      return;
+    }
+
+    const hasta = Math.max(cursor, notificacion.ultimoIdEvento ?? cursor);
+    while (cursor < hasta && idActual != null) {
+      const pagina = await simulacionService.eventosDesde(
+        idActual,
+        cursor,
+        hasta,
+        TAMANIO_PAGINA_EVENTOS,
+      );
+
+      for (const evento of pagina.eventos) {
+        if (evento.idEvento <= cursor) continue;
+        if (evento.tipo === 'MOVIMIENTOS') {
+          manejadores.alRecibirMovimientos(evento.contenido as LoteMovimientosVehiculo);
+        } else if (evento.tipo === 'ESTADO') {
+          manejadores.alRecibirOperativo(evento.contenido as SnapshotSimulacion);
+        }
+        cursor = evento.idEvento;
+      }
+
+      // siguienteCursor avanza hasta el límite notificado cuando ya no quedan
+      // filas de esta corrida; los huecos pueden pertenecer a otras corridas.
+      if (pagina.siguienteCursor > cursor) cursor = pagina.siguienteCursor;
+      if (!pagina.hayMas || pagina.eventos.length === 0) break;
+    }
+
+    // Solo se muestra la muestra nueva después de incorporar todos los
+    // movimientos hasta su cursor. Así un snapshot no adelanta a los tramos.
+    manejadores.alRecibir(snapshot, notificacion.instanteServidorEpochMs);
+  };
+
+  const encolarNotificacion = (notificacion: NotificacionSimulacion) => {
+    cadenaLectura = cadenaLectura
+      .then(() => procesarNotificacion(notificacion))
+      .catch(() => {
+        // No mover el cursor si la lectura falla. La próxima notificación
+        // repetirá la recuperación desde el último evento confirmado.
+        manejadores.alCambiarConexion('RECONECTANDO');
+      });
+  };
 
   const abrir = () => {
     if (cerrado) return;
-    // Al renovar una conexión sana no se anuncia corte: si de verdad cae,
-    // `onerror` o el vigilante de silencio lo informan.
     if (!fuente) manejadores.alCambiarConexion('CONECTANDO');
     fuente?.close();
     ultimoEvento = Date.now();
@@ -111,34 +182,27 @@ export function suscribirEventos(manejadores: ManejadoresEventos): () => void {
       manejadores.alCambiarConexion('ABIERTA');
     };
 
-    fuente.addEventListener('snapshot', (ev) => {
+    fuente.addEventListener('actualizacion', (ev) => {
       ultimoEvento = Date.now();
       try {
-        manejadores.alRecibir(JSON.parse((ev as MessageEvent<string>).data) as SnapshotSimulacion);
+        encolarNotificacion(JSON.parse((ev as MessageEvent<string>).data) as NotificacionSimulacion);
       } catch {
-        // Un mensaje ilegible no reemplaza el último estado válido.
+        // Una notificación inválida no modifica el cursor confirmado.
       }
     });
 
-    fuente.addEventListener('movimientos', (ev) => {
+    fuente.addEventListener('operativo', (ev) => {
       ultimoEvento = Date.now();
       try {
-        manejadores.alRecibirMovimientos(
-          JSON.parse((ev as MessageEvent<string>).data) as LoteMovimientosVehiculo
-        );
+        const notificacion = JSON.parse((ev as MessageEvent<string>).data) as NotificacionSimulacion;
+        // Averías, bloqueos y cambios de estado se reflejan sin esperar a que
+        // el navegador termine de leer su cola histórica.
+        if (notificacion.snapshot) {
+          manejadores.alRecibirOperativo(notificacion.snapshot, notificacion.instanteServidorEpochMs);
+        }
+        encolarNotificacion(notificacion);
       } catch {
-        // Un lote ilegible se descarta; el siguiente snapshot permite resincronizar.
-      }
-    });
-
-    fuente.addEventListener('resync', (ev) => {
-      ultimoEvento = Date.now();
-      try {
-        manejadores.alResincronizar(
-          JSON.parse((ev as MessageEvent<string>).data) as SnapshotSimulacion
-        );
-      } catch {
-        // Se conserva el último estado correcto y el vigilante reintentará.
+        // Se conserva el estado válido anterior.
       }
     });
 
@@ -157,7 +221,6 @@ export function suscribirEventos(manejadores: ManejadoresEventos): () => void {
   };
 
   abrir();
-
   const vigilante = setInterval(() => {
     if (cerrado || temporizador != null) return;
     const limite = manejadores.esperaActividad() ? SILENCIO_ACTIVO_MS : SILENCIO_INACTIVO_MS;

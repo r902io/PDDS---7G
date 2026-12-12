@@ -7,6 +7,7 @@ import pe.edu.pucp.sisrap.control.aplicacion.GestionarControlSimulacion;
 import pe.edu.pucp.sisrap.control.aplicacion.GestionarControlSimulacion.AdquisicionControl;
 import pe.edu.pucp.sisrap.simulacion.dominio.ConfiguracionSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.PaginaEnvios;
+import pe.edu.pucp.sisrap.simulacion.dominio.PaginaEventosSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.SnapshotSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.VentanaEnvios;
 import pe.edu.pucp.sisrap.simulacion.dominio.ResultadoCorrida;
@@ -14,6 +15,7 @@ import pe.edu.pucp.sisrap.simulacion.dominio.RecorridoVehiculo;
 import java.util.List;
 import pe.edu.pucp.sisrap.simulacion.dominio.RepositorioSimulacion;
 import pe.edu.pucp.sisrap.simulacion.infraestructura.SseSimulacion;
+import pe.edu.pucp.sisrap.simulacion.infraestructura.RegistroEventosSimulacion;
 
 @Service
 public class GestionarSimulacion {
@@ -22,17 +24,20 @@ public class GestionarSimulacion {
     private final GestionarControlSimulacion control;
     private final SseSimulacion sse;
     private final RepositorioSimulacion repositorio;
+    private final RegistroEventosSimulacion registroEventos;
 
     public GestionarSimulacion(
             MotorSimulacion motor,
             GestionarControlSimulacion control,
             SseSimulacion sse,
-            RepositorioSimulacion repositorio
+            RepositorioSimulacion repositorio,
+            RegistroEventosSimulacion registroEventos
     ) {
         this.motor = motor;
         this.control = control;
         this.sse = sse;
         this.repositorio = repositorio;
+        this.registroEventos = registroEventos;
     }
 
     public ResultadoCorrida resultado(long idSimulacion) {
@@ -60,9 +65,12 @@ public class GestionarSimulacion {
     }
 
     public SseEmitter eventos() {
-        return sse.conectar(
-                motor.estadoActual()
-        );
+        return sse.conectar(motor.estadoActual());
+    }
+
+    public PaginaEventosSimulacion eventosDesde(long idSimulacion, long desde,
+                                                 long hasta, int limite) {
+        return registroEventos.consultar(idSimulacion, desde, hasta, limite);
     }
 
     /**

@@ -1,13 +1,12 @@
 import { useRangosSemaforo, clasificarVehiculo, COLOR_SEMAFORO, type RangosSemaforo } from '../estado/SemaforoVehiculos';
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as EventoPuntero } from 'react';
 import type { AlmacenOperativo, BloqueoRespuesta, PedidoOperativo, PuntoSimulacion, VehiculoSnapshot } from '../types/api';
-import { dibujarForma, BORDE, type NombreForma } from '../components/iconos/formas';
+import { dibujarForma, BORDE } from '../components/iconos/formas';
 import { distanciaSegmento, type Proyeccion } from '../components/mapa/geometria';
 import { useFlujoVisual } from '../estado/SimulacionContext';
 import { AnimadorVehiculos } from '../components/mapa/animacionVehiculos';
 import {
   colorDeVehiculo,
-  COLOR_TIPO,
   estaAveriado,
   estaEnMantenimiento,
   obtenerFormaAveria,
@@ -77,7 +76,9 @@ interface RutaPersistida {
 }
 
 const DURACION_CAMBIO_RUTA_MS = 320;
-const INTERVALO_DIBUJO_MS = 1_000 / 30;
+// Dibujar a 60 Hz; el trabajo por cuadro se mantiene acotado para que la
+// cantidad de vehículos no bloquee el hilo principal.
+const INTERVALO_DIBUJO_MS = 1_000 / 60;
 
 export function useMapCanvas(op: Opciones) {
   const rangos = useRangosSemaforo();
@@ -256,7 +257,8 @@ export function useMapCanvas(op: Opciones) {
       animacionHabilitada.current = animar;
       ultimaMuestra.current = muestra;
       animador.current.actualizar(s?.vehiculos ?? op.vehiculos, s?.idSimulacion ?? op.corridaId,
-          performance.now(), animar, s?.relojSimulado, forzarResincronizacion);
+          performance.now(), animar, s?.relojSimulado, forzarResincronizacion,
+          flujo?.instanteServidorEpochMs ?? undefined);
       ultimaResincronizacion.current = versionResincronizacion;
       redibujarRutas.current?.();
       despertar.current?.();
@@ -539,7 +541,10 @@ export function useMapCanvas(op: Opciones) {
     if (!canvas || tamano.w === 0 || tamano.h === 0) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    const dpr = Math.min(1.5, window.devicePixelRatio || 1);
+    // Con flotas grandes, una resolución de 1.25x reduce el coste de limpiar
+    // y repintar el canvas móvil sin afectar las capas del mapa ni de las rutas.
+    const limiteDpr = op.vehiculos.length >= 100 ? 1.25 : 1.5;
+    const dpr = Math.min(limiteDpr, window.devicePixelRatio || 1);
     const ancho = Math.round(tamano.w * dpr);
     const alto = Math.round(tamano.h * dpr);
     if (canvas.width !== ancho) canvas.width = ancho;
@@ -548,8 +553,10 @@ export function useMapCanvas(op: Opciones) {
     canvas.style.height = `${tamano.h}px`;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
+    const almacenesPorNodo = new Map(
+      op.almacenes.map((a) => [`${a.ubicacionX},${a.ubicacionY}`, a.idAlmacen] as const)
+    );
     let frame = 0;
-    let ultimoDibujoRutas = -Infinity;
     let ultimoDibujo = -Infinity;
 
     const dibujar = (ahora: number) => {
@@ -572,42 +579,29 @@ export function useMapCanvas(op: Opciones) {
 
       const { px, py } = proy;
       const vehiculos = vehiculosVisuales.current;
-      const vehiculoPorId = new Map(vehiculos.map((v) => [v.idVehiculo, v]));
-      const posiciones = new Map<string, { x: number; y: number }>();
+      const vehiculoPorId = new Map<string, VehiculoSnapshot>();
+      const agrupados = new Map<string, Grupo>();
       const destacadas = rutasDestacadas.current;
       const idsDestacados = new Set(destacadas.map((r) => r.idVehiculo));
       const hayResalte = enfocado != null || destacadas.length > 0;
 
+      // Cada unidad se posiciona y agrupa en una sola pasada. Antes se pintaba
+      // primero cada icono y luego se volvía a pintar al resolver las
+      // agrupaciones, duplicando el trabajo de dibujo de toda la flota.
       for (const v of vehiculos) {
+        vehiculoPorId.set(v.idVehiculo, v);
         const interpolada = animador.current.posicion(v.idVehiculo, ahora);
-        const vx = interpolada?.x ?? v.xVisual ?? v.x;
-        const vy = interpolada?.y ?? v.yVisual ?? v.y;
-        posiciones.set(v.idVehiculo, { x: vx, y: vy });
-
-        const x = px(vx);
-        const y = py(vy);
-        const tipo = tipoDesdeCodigo(v.idVehiculo ?? '') ?? 'AUTO';
-        const color = tipo ? COLOR_TIPO[tipo] : '#e8eef7';
-        if (estaAveriado(v.estado)) {
-          const formaAveria = obtenerFormaAveria(v.tipoAveria);
-          dibujarForma(ctx, formaAveria, x, y - 12, undefined, 1.2);
-        } else if (estaEnMantenimiento(v.estado)) {
-          dibujarForma(ctx, 'mantenimiento', x, y - 10, undefined, 1.1);
-        } else {
-          const formaVehiculo = tipo.toLowerCase() as NombreForma;
-          dibujarForma(ctx, formaVehiculo, x, y, color);
-        }
-      }
-
-      const agrupados = new Map<string, Grupo>();
-      for (const v of vehiculos) {
-        const pos = posiciones.get(v.idVehiculo);
-        if (!pos) continue;
-        const clave = `${pos.x.toFixed(4)},${pos.y.toFixed(4)}`;
+        const x = interpolada?.x ?? v.xVisual ?? v.x;
+        const y = interpolada?.y ?? v.yVisual ?? v.y;
+        const clave = `${Math.round(x * 10_000)},${Math.round(y * 10_000)}`;
         let grupo = agrupados.get(clave);
         if (!grupo) {
-          const almacen = op.almacenes.find((a) => a.ubicacionX === pos.x && a.ubicacionY === pos.y);
-          grupo = { ...pos, ids: [], idAlmacen: almacen?.idAlmacen ?? null };
+          grupo = {
+            x,
+            y,
+            ids: [],
+            idAlmacen: almacenesPorNodo.get(`${x},${y}`) ?? null,
+          };
           agrupados.set(clave, grupo);
         }
         grupo.ids.push(v.idVehiculo);
@@ -668,12 +662,9 @@ export function useMapCanvas(op: Opciones) {
       }
 
       const activo = animacionHabilitada.current && animador.current.enMovimiento(ahora);
-      // La geometría de rutas cambia mucho menos que los iconos: actualizarla
-      // a 10 Hz durante el movimiento evita recalcularla en cada cuadro.
-      if (activo && ahora - ultimoDibujoRutas >= 100) {
-        redibujarRutas.current?.();
-        ultimoDibujoRutas = ahora;
-      }
+      // Las rutas se refrescan al recibir snapshots (2 veces por segundo).
+      // No se recalculan dentro del ciclo de 60 Hz: así el hilo principal queda
+      // disponible para interpolar y dibujar los vehículos sin pausas.
       if (activo && !document.hidden) frame = requestAnimationFrame(dibujar);
     };
 

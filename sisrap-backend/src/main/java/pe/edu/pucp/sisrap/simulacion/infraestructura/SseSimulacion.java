@@ -1,6 +1,7 @@
 package pe.edu.pucp.sisrap.simulacion.infraestructura;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
@@ -14,25 +15,31 @@ import jakarta.annotation.PreDestroy;
 import org.springframework.http.server.ServerHttpResponse;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
 import pe.edu.pucp.sisrap.simulacion.dominio.LoteMovimientosVehiculo;
 import pe.edu.pucp.sisrap.simulacion.dominio.SnapshotSimulacion;
 
 /**
- * Publica snapshots reemplazables y lotes de movimientos ordenados.
- * El motor nunca espera por la red y cada cliente tiene una cola acotada.
+ * SSE funciona únicamente como canal de aviso. Los movimientos y estados
+ * importantes quedan primero en RegistroEventosSimulacion; cada navegador
+ * recupera lo pendiente mediante su propio cursor HTTP.
  */
 @Component
 public final class SseSimulacion {
-    private static final int MAX_LOTES_MOVIMIENTO_POR_CLIENTE = 128;
-
     private final Set<Cliente> clientes = ConcurrentHashMap.newKeySet();
+    private final RegistroEventosSimulacion registro;
     private volatile SnapshotSimulacion ultimo;
+
     private final ThreadPoolExecutor envios = new ThreadPoolExecutor(
             2, 2, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(64), r -> {
                 Thread hilo = new Thread(r, "sisrap-eventos");
                 hilo.setDaemon(true);
                 return hilo;
             });
+
+    public SseSimulacion(RegistroEventosSimulacion registro) {
+        this.registro = registro;
+    }
 
     public synchronized SseEmitter conectar(SnapshotSimulacion snapshotActual) {
         SseEmitter emitter = new SseEmitter(0L) {
@@ -55,29 +62,58 @@ public final class SseSimulacion {
                 && vigente.relojSimulado() != null && snapshotActual.relojSimulado() != null
                 && vigente.relojSimulado().isAfter(snapshotActual.relojSimulado())) {
             snapshotActual = vigente;
+        } else if (vigente != null && snapshotActual == null) {
+            snapshotActual = vigente;
         }
-        if (snapshotActual != null) cliente.ofrecer(snapshotActual);
+
+        cliente.ofrecer(notificacion(snapshotActual), false);
         return emitter;
     }
 
-    /** Compatibilidad para publicaciones que no contienen nuevos movimientos. */
     public synchronized void publicar(SnapshotSimulacion snapshot) {
-        publicar(snapshot, null);
+        publicar(snapshot, null, true);
+    }
+
+    /** Compatibilidad con publicaciones que registran movimientos. */
+    public synchronized void publicar(SnapshotSimulacion snapshot,
+                                      LoteMovimientosVehiculo movimientos) {
+        publicar(snapshot, movimientos, false);
     }
 
     /**
-     * Publica el lote antes del snapshot del mismo ciclo. El orden permite
-     * que el navegador programe los tramos y luego sincronice su reloj/estado.
+     * Registra primero los tramos y, si corresponde, el cambio operativo en
+     * la secuencia central en memoria. La escritura en MySQL la realiza un
+     * hilo de persistencia independiente. Después avisa a los navegadores.
+     * registrarEstado=true se utiliza para inicio, pausa, avería, bloqueo,
+     * cambios manuales y cierre; no para snapshots periódicos.
      */
     public synchronized void publicar(SnapshotSimulacion snapshot,
-                                      LoteMovimientosVehiculo movimientos) {
+                                      LoteMovimientosVehiculo movimientos,
+                                      boolean registrarEstado) {
         ultimo = snapshot;
-        for (Cliente cliente : clientes) {
+        if (snapshot != null && snapshot.idSimulacion() != null) {
             if (movimientos != null && !movimientos.movimientos().isEmpty()) {
-                cliente.ofrecer(movimientos);
+                registro.registrarMovimientos(movimientos, snapshot.relojSimulado());
             }
-            cliente.ofrecer(snapshot);
+            if (registrarEstado) registro.registrarEstado(snapshot);
         }
+
+        Notificacion notificacion = notificacion(snapshot);
+        for (Cliente cliente : clientes) {
+            cliente.ofrecer(notificacion, registrarEstado);
+        }
+    }
+
+    private Notificacion notificacion(SnapshotSimulacion snapshot) {
+        long cursor = snapshot == null || snapshot.idSimulacion() == null
+                ? 0L : registro.ultimoId(snapshot.idSimulacion());
+        return new Notificacion(snapshot, cursor, Instant.now().toEpochMilli());
+    }
+
+    private Notificacion conHoraServidor(Notificacion notificacion) {
+        // La marca temporal se crea una sola vez por publicación y se comparte
+        // con todos los navegadores para conservar un reloj de reproducción común.
+        return notificacion;
     }
 
     @PreDestroy
@@ -86,31 +122,29 @@ public final class SseSimulacion {
         envios.shutdownNow();
     }
 
+    public record Notificacion(
+            SnapshotSimulacion snapshot,
+            long ultimoIdEvento,
+            long instanteServidorEpochMs
+    ) { }
+
     private final class Cliente {
         private final SseEmitter emitter;
-        private final AtomicReference<SnapshotSimulacion> snapshotPendiente = new AtomicReference<>();
-        private final ArrayBlockingQueue<LoteMovimientosVehiculo> movimientos =
-                new ArrayBlockingQueue<>(MAX_LOTES_MOVIMIENTO_POR_CLIENTE);
-        private final AtomicBoolean resincronizar = new AtomicBoolean();
+        // Las notificaciones normales se pueden coalescer: el cursor permite
+        // que el cliente lea todos los eventos intermedios desde MySQL.
+        private final AtomicReference<Notificacion> actualizacionPendiente = new AtomicReference<>();
+        // Los incidentes se notifican por una vía prioritaria y no esperan a
+        // que el navegador consuma el backlog de movimientos.
+        private final AtomicReference<Notificacion> operativoPendiente = new AtomicReference<>();
         private final AtomicBoolean enviando = new AtomicBoolean();
         private final AtomicBoolean cerrado = new AtomicBoolean();
 
         Cliente(SseEmitter emitter) { this.emitter = emitter; }
 
-        void ofrecer(SnapshotSimulacion snapshot) {
-            if (cerrado.get() || snapshot == null) return;
-            snapshotPendiente.set(snapshot);
-            programar();
-        }
-
-        void ofrecer(LoteMovimientosVehiculo lote) {
-            if (cerrado.get() || lote == null || lote.movimientos().isEmpty()) return;
-            if (!movimientos.offer(lote)) {
-                // No se conserva una cola ilimitada ni se pierde silenciosamente
-                // la continuidad: se resincroniza con el snapshot más reciente.
-                movimientos.clear();
-                resincronizar.set(true);
-            }
+        void ofrecer(Notificacion notificacion, boolean prioritario) {
+            if (cerrado.get() || notificacion == null) return;
+            actualizacionPendiente.set(notificacion);
+            if (prioritario) operativoPendiente.set(notificacion);
             programar();
         }
 
@@ -127,30 +161,21 @@ public final class SseSimulacion {
         void enviar() {
             try {
                 if (cerrado.get()) return;
-
-                if (resincronizar.getAndSet(false)) {
-                    SnapshotSimulacion vigente = ultimo;
-                    if (vigente != null && !cerrado.get()) {
-                        snapshotPendiente.set(null);
-                        emitter.send(SseEmitter.event().name("resync").data(vigente));
-                    }
+                Notificacion operativa = operativoPendiente.getAndSet(null);
+                if (operativa != null) {
+                    emitter.send(SseEmitter.event().name("operativo").data(conHoraServidor(operativa)));
                 } else {
-                    LoteMovimientosVehiculo lote = movimientos.poll();
-                    if (lote != null) {
-                        emitter.send(SseEmitter.event().name("movimientos").data(lote));
-                    } else {
-                        SnapshotSimulacion snapshot = snapshotPendiente.getAndSet(null);
-                        if (snapshot != null) {
-                            emitter.send(SseEmitter.event().name("snapshot").data(snapshot));
-                        }
+                    Notificacion actualizacion = actualizacionPendiente.getAndSet(null);
+                    if (actualizacion != null) {
+                        emitter.send(SseEmitter.event().name("actualizacion").data(conHoraServidor(actualizacion)));
                     }
                 }
             } catch (IOException | RuntimeException e) {
                 cerrar();
             } finally {
                 enviando.set(false);
-                if (!cerrado.get() && (resincronizar.get() || !movimientos.isEmpty()
-                        || snapshotPendiente.get() != null)) {
+                if (!cerrado.get() && (operativoPendiente.get() != null
+                        || actualizacionPendiente.get() != null)) {
                     programar();
                 }
             }
@@ -158,15 +183,15 @@ public final class SseSimulacion {
 
         void retirar() {
             cerrado.set(true);
-            snapshotPendiente.set(null);
-            movimientos.clear();
+            actualizacionPendiente.set(null);
+            operativoPendiente.set(null);
             clientes.remove(this);
         }
 
         void cerrar() {
             if (cerrado.getAndSet(true)) return;
-            snapshotPendiente.set(null);
-            movimientos.clear();
+            actualizacionPendiente.set(null);
+            operativoPendiente.set(null);
             clientes.remove(this);
             try { emitter.complete(); } catch (RuntimeException ignored) { }
         }

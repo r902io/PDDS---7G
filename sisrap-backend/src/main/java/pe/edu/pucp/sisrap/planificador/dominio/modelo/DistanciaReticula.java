@@ -210,6 +210,8 @@ public final class DistanciaReticula {
                         destino.getX(),
                         destino.getY())));
 
+        ArcoReticula.IndiceBloqueos indiceArcos = ArcoReticula.compilar(arcosCerrados);
+
         while (!abiertos.isEmpty()) {
             Estado actual = abiertos.poll();
 
@@ -233,8 +235,8 @@ public final class DistanciaReticula {
                 boolean salidaOrigen = actual.x() == origen.getX()
                         && actual.y() == origen.getY();
                 if ((bloqueados[nx][ny] && !llegadaDestino)
-                        || !ArcoReticula.transitableComoExtremo(
-                                actual.x(), actual.y(), nx, ny, arcosCerrados,
+                        || !indiceArcos.transitableComoExtremo(
+                                actual.x(), actual.y(), nx, ny,
                                 salidaOrigen, llegadaDestino)) {
                     continue;
                 }
@@ -394,7 +396,9 @@ public final class DistanciaReticula {
             return java.util.Optional.of(new Trayecto(tiempo,java.util.List.copyOf(nodos),
                     java.util.List.copyOf(salidas)));
         }
-        var cierres = indiceCierres(calendario).cierres();
+        var indiceCalendario = indiceCierres(calendario);
+        var cierres = indiceCalendario.cierres();
+        ArcoReticula.IndiceBloqueos indiceFijos = ArcoReticula.compilar(fijos);
         double horasArco = distanciaNodo / velocidad;
         var cola = new PriorityQueue<Etiqueta>(Comparator.comparing(Etiqueta::estimada)
                 .thenComparing(Etiqueta::llegada, Comparator.reverseOrder()).thenComparingInt(Etiqueta::x).thenComparingInt(Etiqueta::y));
@@ -423,11 +427,11 @@ public final class DistanciaReticula {
                 boolean finalTramo = nx==destino.getX() && ny==destino.getY();
                 java.time.LocalDateTime partida = JornadaOperativa.avanzar(e.llegada(), 0);
                 java.time.LocalDateTime llegada = JornadaOperativa.avanzar(partida, horasArco);
-                if (!pasoPermitido(e.x(),e.y(),nx,ny,e.px(),e.py(),finalTramo,fijos)) continue;
+                if (!pasoPermitido(e.x(),e.y(),nx,ny,e.px(),e.py(),finalTramo,indiceFijos)) continue;
                 boolean interrumpido = false;
                 for (var cierre : cierres) {
                     if (cierre.inicio().isBefore(llegada) && cierre.fin().isAfter(partida)
-                            && !pasoPermitido(e.x(),e.y(),nx,ny,e.px(),e.py(),finalTramo,cierre.nodos())) {
+                            && !pasoPermitido(e.x(),e.y(),nx,ny,e.px(),e.py(),finalTramo,cierre.indice())) {
                         interrumpido = true;
                         break;
                     }
@@ -455,12 +459,13 @@ public final class DistanciaReticula {
         int px = anterior == null ? -1 : anterior.getX(), py = anterior == null ? -1 : anterior.getY();
         var indice = indiceCierres(calendario == null ? java.util.List.of() : calendario);
         fijos.removeAll(indice.nodos());
+        ArcoReticula.IndiceBloqueos indiceFijos = ArcoReticula.compilar(fijos);
         for (var b : indice.cierres()) {
             if (b.inicio().isBefore(llegada) && b.fin().isAfter(partida)
-                    && !pasoPermitido(desde.getX(),desde.getY(),hasta.getX(),hasta.getY(),px,py,destino,b.nodos()))
+                    && !pasoPermitido(desde.getX(),desde.getY(),hasta.getX(),hasta.getY(),px,py,destino,b.indice()))
                 return false;
         }
-        return pasoPermitido(desde.getX(),desde.getY(),hasta.getX(),hasta.getY(),px,py,destino,fijos);
+        return pasoPermitido(desde.getX(),desde.getY(),hasta.getX(),hasta.getY(),px,py,destino,indiceFijos);
     }
 
     private record IndiceCierres(java.util.List<pe.edu.pucp.sisrap.experimentacion.dominio.Bloqueo> fuente,
@@ -474,7 +479,8 @@ public final class DistanciaReticula {
         for (var b : fuente) {
             var tramo = BloqueosReticula.cerrarTramos(b.vertices());
             nodos.addAll(tramo);
-            cierres.add(new CierreTemporal(b.inicio(), b.fin(), tramo));
+            cierres.add(new CierreTemporal(b.inicio(), b.fin(), tramo,
+                    ArcoReticula.compilar(tramo)));
         }
         var nuevo = new IndiceCierres(fuente, java.util.List.copyOf(cierres), Set.copyOf(nodos));
         INDICE_CIERRES.set(nuevo);
@@ -482,11 +488,11 @@ public final class DistanciaReticula {
     }
 
     private record CierreTemporal(java.time.LocalDateTime inicio, java.time.LocalDateTime fin,
-                                   Set<String> nodos) { }
+                                   Set<String> nodos, ArcoReticula.IndiceBloqueos indice) { }
 
     private static boolean pasoPermitido(int x,int y,int nx,int ny,int px,int py,
-                                         boolean destino,Set<String> cierres) {
-        if (!ArcoReticula.transitableComoExtremo(x,y,nx,ny,cierres,true,destino)) return false;
-        return !cierres.contains(x+","+y) || px<0 || (nx==px && ny==py);
+                                         boolean destino,ArcoReticula.IndiceBloqueos cierres) {
+        if (!cierres.transitableComoExtremo(x,y,nx,ny,true,destino)) return false;
+        return !cierres.nodoBloqueado(x,y) || px<0 || (nx==px && ny==py);
     }
 }

@@ -124,12 +124,13 @@ function OperacionConSemaforo() {
   // Datos complementarios del backend.
   const mapa = useConsulta((s) => catalogoService.mapa(s), `mapa-${snapshot?.idSimulacion}`);
   const almacenes = useConsulta((s) => catalogoService.almacenes(s), `almacenes-${snapshot?.idSimulacion}-${snapshot?.estado}`, activa ? 15_000 : null);
-  const flota = useConsulta((s) => catalogoService.vehiculos(s), `vehiculos-${snapshot?.idSimulacion}`);
+  const flota = useConsulta((s) => catalogoService.vehiculos(s),
+    `vehiculos-${snapshot?.idSimulacion}-${snapshot?.revisionOperativa ?? 0}`);
   const reloj = useRef<string | null>(null);
   reloj.current = snapshot?.relojSimulado ?? null;
   const bloqueos = useConsulta(
     (s) => catalogoService.bloqueos(reloj.current ? reloj.current.slice(0, 19) : null, s),
-    `bloqueos-${snapshot?.idSimulacion}-${snapshot?.estado}-${snapshot?.bloqueosActivos}`,
+    `bloqueos-${snapshot?.idSimulacion}-${snapshot?.estado}-${snapshot?.bloqueosActivos}-${snapshot?.revisionOperativa ?? 0}`,
     activa ? 2_000 : null
   );
   const pedidosMap = useConsulta(

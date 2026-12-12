@@ -184,7 +184,9 @@ function tonoEstadoVehiculo(e: string): 'ok' | 'aviso' | 'info' | 'neutro' {
 }
 
 function VistaVehiculos() {
-  const c = useConsulta((s) => catalogoService.vehiculos(s), 'mant-vehiculos');
+  const { snapshot } = useSimulacion();
+  const c = useConsulta((s) => catalogoService.vehiculos(s),
+    `mant-vehiculos-${snapshot?.revisionOperativa ?? 0}`);
   const [elegido, setElegido] = useState<string | null>(null);
   const lista = c.datos ?? [];
 
@@ -249,12 +251,13 @@ function VistaVehiculos() {
 
 function FichaVehiculo({ id, cerrar, alCambiar }: { id: string; cerrar: () => void; alCambiar: () => void }) {
   const { snapshot, sesion } = useSimulacion();
+  const revision = snapshot?.revisionOperativa ?? 0;
   const detalle = useConsulta(
     (s) => apiFetch<VehiculoOperativo>(`/api/vehiculos/${encodeURIComponent(id)}`, { autenticar: false, senal: s }),
-    `vehiculo-detalle-${id}`
+    `vehiculo-detalle-${id}-${revision}`
   );
-  const averias = useConsulta((s) => catalogoService.averias(id, s), `averias-${id}`);
-  const mants = useConsulta((s) => catalogoService.mantenimientos(id, s), `mant-${id}`);
+  const averias = useConsulta((s) => catalogoService.averias(id, s), `averias-${id}-${revision}`);
+  const mants = useConsulta((s) => catalogoService.mantenimientos(id, s), `mant-${id}-${revision}`);
   const [modalAveria, setModalAveria] = useState(false);
   const [modalMant, setModalMant] = useState(false);
   const [accion, setAccion] = useState<string | null>(null);
@@ -792,7 +795,8 @@ function VistaBloqueos() {
   const [errorAccion, setErrorAccion] = useState<string | null>(null);
   const [eliminando, setEliminando] = useState<number | null>(null);
 
-  const c = useConsulta((s) => catalogoService.bloqueos(instante ? `${instante}:00` : null, s), `bloqueos-${instante}`);
+  const c = useConsulta((s) => catalogoService.bloqueos(instante ? `${instante}:00` : null, s),
+    `bloqueos-${instante}-${snapshot?.revisionOperativa ?? 0}`);
   const mapa = useConsulta((s) => catalogoService.mapa(s), 'mant-bloqueos-mapa');
   const filtrados = useMemo(() => (c.datos ?? []).filter((b) => !estado || b.estado === estado), [c.datos, estado]);
   const totalPaginas = Math.max(1, Math.ceil(filtrados.length / TAMANIO_PAGINA));

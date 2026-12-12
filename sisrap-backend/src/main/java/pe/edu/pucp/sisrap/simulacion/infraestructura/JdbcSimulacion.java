@@ -24,6 +24,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.NavigableMap;
 import java.util.NavigableSet;
+import java.util.PriorityQueue;
 import java.util.TreeMap;
 import java.util.TreeSet;
 
@@ -76,9 +77,13 @@ public class JdbcSimulacion implements RepositorioSimulacion {
     @Value("${sisrap.simulacion.archivos-dir:${SISRAP_DATOS_DIR:datos-caso}}")
     private String directorioHistoricos = "";
     private ProgramadorIncidenciasHistoricas programadorIncidencias;
-    private final List<Bloqueo> bloqueosProgramados = new ArrayList<>();
-    private final List<ProgramadorIncidenciasHistoricas.MantenimientoProgramado>
-            mantenimientosProgramados = new ArrayList<>();
+    private final PriorityQueue<Bloqueo> bloqueosProgramados = new PriorityQueue<>(
+            Comparator.comparing(Bloqueo::inicio).thenComparing(Bloqueo::fin));
+    private final PriorityQueue<ProgramadorIncidenciasHistoricas.MantenimientoProgramado>
+            mantenimientosProgramados = new PriorityQueue<>(Comparator
+                    .comparing(ProgramadorIncidenciasHistoricas.MantenimientoProgramado::inicio)
+                    .thenComparing(ProgramadorIncidenciasHistoricas.MantenimientoProgramado::idVehiculo)
+                    .thenComparing(ProgramadorIncidenciasHistoricas.MantenimientoProgramado::fin));
     private LocalDate ultimoDiaIncidencias;
     private ConfiguracionSimulacion configuracionIncidencias;
     private int anchoIncidencias;
@@ -91,6 +96,8 @@ public class JdbcSimulacion implements RepositorioSimulacion {
     private final NavigableMap<LocalDateTime, Set<Long>> pedidosPorLlegada = new TreeMap<>();
     /** Índice temporal de vencimientos y pedidos asociados. */
     private final NavigableMap<LocalDateTime, Set<Long>> pedidosPorVencimiento = new TreeMap<>();
+    /** Índice incremental: solo contiene pedidos/fracciones que pueden entrar al planificador. */
+    private final Set<Long> idsPedidosPlanificables = new HashSet<>();
     private LocalDateTime ultimoVencimientoMarcado;
     private LocalDateTime ultimoVencimientoRevisado;
     private final Map<Long, FraccionPedido> fracciones = new LinkedHashMap<>();
@@ -111,7 +118,8 @@ public class JdbcSimulacion implements RepositorioSimulacion {
     private LocalDateTime turnoAsignado;
 
     private record ResumenCache(LocalDateTime inicio, LocalDateTime fin,
-                                LocalDateTime reloj, ResumenPedidosSimulacion valor) {}
+                                LocalDateTime reloj, LocalDateTime proximoVencimiento,
+                                ResumenPedidosSimulacion valor) {}
     private ResumenCache resumenCache;
 
     private record MantenimientoCache(String idVehiculo, LocalDateTime inicio, LocalDateTime fin) {}
@@ -120,10 +128,20 @@ public class JdbcSimulacion implements RepositorioSimulacion {
             List<MantenimientoCache> mantenimientos,
             List<Bloqueo> bloqueos,
             Map<Bloqueo, Set<String>> nodosPorBloqueo,
-            NavigableSet<LocalDateTime> instantes) {}
+            NavigableSet<LocalDateTime> instantes,
+            NavigableSet<LocalDateTime> instantesBloqueos) {}
 
     /** Datos inmutables de la corrida: se consultan una vez y se invalidan ante cambios operativos. */
     private CacheEventosOperativos cacheEventosOperativos;
+    private LocalDateTime relojBloqueosCache;
+    private Set<String> nodosBloqueadosCache = Set.of();
+    private int cantidadBloqueosCache;
+    private List<VehiculoSnapshot> vehiculosSnapshotCache;
+    private record AlmacenCache(String idAlmacen, Nodo ubicacion,
+                                Integer capacidadMaxima, Integer stockActual) {}
+    private record DimensionesCache(int ancho, int alto) {}
+    private List<AlmacenCache> almacenesCache;
+    private DimensionesCache dimensionesCache;
     private Map<String, LocalTime> horariosRecarga;
 
     public JdbcSimulacion(DataSource fuente,
@@ -135,6 +153,9 @@ public class JdbcSimulacion implements RepositorioSimulacion {
     @Override
     public synchronized void invalidarCacheOperativo() {
         cacheEventosOperativos = null;
+        relojBloqueosCache = null;
+        nodosBloqueadosCache = Set.of();
+        cantidadBloqueosCache = 0;
     }
 
     private CacheEventosOperativos cacheEventos() {
@@ -142,6 +163,7 @@ public class JdbcSimulacion implements RepositorioSimulacion {
         if (configuracionIncidencias == null) {
             cacheEventosOperativos = new CacheEventosOperativos(
                     List.of(), List.of(), List.of(), Map.of(),
+                    Collections.unmodifiableNavigableSet(new TreeSet<>()),
                     Collections.unmodifiableNavigableSet(new TreeSet<>()));
             return cacheEventosOperativos;
         }
@@ -153,6 +175,7 @@ public class JdbcSimulacion implements RepositorioSimulacion {
         Map<String, MantenimientoCache> mantenimientos = new LinkedHashMap<>();
         Map<String, Bloqueo> bloqueos = new LinkedHashMap<>();
         NavigableSet<LocalDateTime> instantes = new TreeSet<>();
+        NavigableSet<LocalDateTime> instantesBloqueos = new TreeSet<>();
 
         try (Connection cn = fuente.getConnection()) {
             try (PreparedStatement ps = cn.prepareStatement("""
@@ -231,6 +254,10 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                 nodos.forEach((id, vertices) -> {
                     Bloqueo b = new Bloqueo(inicios.get(id), fines.get(id), vertices);
                     bloqueos.put(claveBloqueo(b), b);
+                    instantes.add(b.inicio());
+                    instantes.add(b.fin());
+                    instantesBloqueos.add(b.inicio());
+                    instantesBloqueos.add(b.fin());
                 });
             }
         } catch (SQLException e) {
@@ -252,6 +279,8 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                         bloqueos.put(claveBloqueo(b), b);
                         instantes.add(b.inicio());
                         instantes.add(b.fin());
+                        instantesBloqueos.add(b.inicio());
+                        instantesBloqueos.add(b.fin());
                     }
                 }
                 for (var m : programacion.mantenimientos()) {
@@ -277,13 +306,17 @@ public class JdbcSimulacion implements RepositorioSimulacion {
         cacheEventosOperativos = new CacheEventosOperativos(
                 List.copyOf(averias), List.copyOf(mantenimientos.values()), bloqueosOrdenados,
                 Map.copyOf(nodosPorBloqueo),
-                Collections.unmodifiableNavigableSet(new TreeSet<>(instantes)));
+                Collections.unmodifiableNavigableSet(new TreeSet<>(instantes)),
+                Collections.unmodifiableNavigableSet(new TreeSet<>(instantesBloqueos)));
         return cacheEventosOperativos;
     }
 
     @Override
     public synchronized void prepararEjecucion(ConfiguracionSimulacion configuracion) {
         resumenCache = null;
+        vehiculosSnapshotCache = null;
+        almacenesCache = null;
+        dimensionesCache = null;
         invalidarCacheOperativo();
         horariosRecarga = null;
         if (configuracion == null) {
@@ -395,17 +428,23 @@ public class JdbcSimulacion implements RepositorioSimulacion {
             }
             ultimoDiaIncidencias = dia;
         }
-        List<Bloqueo> bloqueosDebidos = bloqueosProgramados.stream()
-                .filter(b -> !b.inicio().isAfter(reloj)).toList();
+        // Las colas están ordenadas por inicio: solo se extraen incidencias que ya vencieron.
+        List<Bloqueo> bloqueosDebidos = new ArrayList<>();
+        while (!bloqueosProgramados.isEmpty()
+                && !bloqueosProgramados.peek().inicio().isAfter(reloj)) {
+            bloqueosDebidos.add(bloqueosProgramados.poll());
+        }
         List<ProgramadorIncidenciasHistoricas.MantenimientoProgramado> mantenimientosDebidos =
-                mantenimientosProgramados.stream()
-                        .filter(m -> !m.inicio().isAfter(reloj)).toList();
+                new ArrayList<>();
+        while (!mantenimientosProgramados.isEmpty()
+                && !mantenimientosProgramados.peek().inicio().isAfter(reloj)) {
+            mantenimientosDebidos.add(mantenimientosProgramados.poll());
+        }
         if (bloqueosDebidos.isEmpty() && mantenimientosDebidos.isEmpty()) return false;
         try (Connection cn = fuente.getConnection()) {
             cn.setAutoCommit(false);
             try {
                 boolean cambios = false;
-                List<ProgramadorIncidenciasHistoricas.MantenimientoProgramado> atendidos = new ArrayList<>();
                 for (Bloqueo bloqueo : bloqueosDebidos) {
                     if (bloqueo.fin().isAfter(reloj)) {
                         registrarBloqueoHistorico(cn, bloqueo);
@@ -429,19 +468,22 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                         }
                         cambios = true;
                     }
-                    atendidos.add(mantenimiento);
                 }
                 cn.commit();
-                bloqueosProgramados.removeAll(bloqueosDebidos);
-                mantenimientosProgramados.removeAll(atendidos);
+                // Los elementos vencidos quedan consumidos; un mantenimiento futuro ya expirado
+                // no se inserta, igual que en la lógica anterior.
                 if (cambios) invalidarCacheOperativo();
                 return cambios;
             } catch (RuntimeException | SQLException ex) {
                 cn.rollback();
+                bloqueosProgramados.addAll(bloqueosDebidos);
+                mantenimientosProgramados.addAll(mantenimientosDebidos);
                 if (ex instanceof RuntimeException r) throw r;
                 throw new IllegalStateException("No se pudieron activar incidencias históricas", ex);
             }
         } catch (SQLException ex) {
+            bloqueosProgramados.addAll(bloqueosDebidos);
+            mantenimientosProgramados.addAll(mantenimientosDebidos);
             throw new IllegalStateException("No se pudieron activar incidencias históricas", ex);
         }
     }
@@ -744,9 +786,26 @@ public class JdbcSimulacion implements RepositorioSimulacion {
         if (ultimoVencimientoRevisado != null && !pedido.fechaLimite().isAfter(ultimoVencimientoRevisado)) {
             ultimoVencimientoRevisado = pedido.fechaLimite().minusNanos(1);
         }
+        actualizarIndicePlanificable(pedido);
+    }
+
+    private void actualizarIndicePlanificable(PedidoSimulado pedido) {
+        if (pedido == null || pedido.id <= 0) {
+            if (pedido != null) idsPedidosPlanificables.remove(pedido.id);
+            return;
+        }
+        boolean elegible;
+        if (pedido.fracciones.isEmpty()) {
+            elegible = pendienteParaPlanificar(pedido.estado);
+        } else {
+            elegible = pedido.fracciones.stream().anyMatch(f -> pendienteParaPlanificar(f.estado));
+        }
+        if (elegible) idsPedidosPlanificables.add(pedido.id);
+        else idsPedidosPlanificables.remove(pedido.id);
     }
 
     private void cambiarIdIndexado(long anterior, PedidoSimulado pedido) {
+        idsPedidosPlanificables.remove(anterior);
         Set<Long> idsLlegada = pedidosPorLlegada.get(pedido.fechaLlegada);
         if (idsLlegada != null) {
             idsLlegada.remove(anterior);
@@ -768,12 +827,13 @@ public class JdbcSimulacion implements RepositorioSimulacion {
         if (ultimoVencimientoRevisado != null && !pedido.fechaLimite().isAfter(ultimoVencimientoRevisado)) {
             ultimoVencimientoRevisado = pedido.fechaLimite().minusNanos(1);
         }
+        actualizarIndicePlanificable(pedido);
+        resumenCache = null;
     }
 
     /** Registra únicamente pedidos cuyo instante de llegada ya ocurrió. */
     @Override
     public synchronized void publicarPedidosHasta(LocalDateTime reloj) {
-        resumenCache = null;
         asegurarDemandaGeneradaHasta(reloj.toLocalDate());
         List<PedidoSimulado> nuevos = new ArrayList<>();
         for (Set<Long> ids : pedidosPorLlegada.headMap(reloj, true).values()) {
@@ -1277,7 +1337,7 @@ public class JdbcSimulacion implements RepositorioSimulacion {
     }
 
     @Override
-    public ContextoOperativo cargarContexto(
+    public synchronized ContextoOperativo cargarContexto(
             String perfil,
             LocalDateTime reloj,
             LocalDateTime finVentana) {
@@ -1291,11 +1351,11 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                 Configuracion configuracion = JdbcParametros.leer(cn, perfil, false);
                 JdbcParametros.validar(configuracion);
 
-                int[] dimensiones = leerDimensiones(cn);
+                int[] dimensiones = dimensionesCacheadas(cn);
                 int ancho = dimensiones[0];
                 int alto = dimensiones[1];
 
-                List<Almacen> almacenes = leerAlmacenes(cn, ancho, alto);
+                List<Almacen> almacenes = cargarAlmacenesCacheados(cn, ancho, alto);
                 List<Vehiculo> vehiculos = leerVehiculos(cn, ancho, alto);
                 int capacidadMaxima = vehiculos.stream().mapToInt(Vehiculo::getCapacidadPaquetes)
                         .max().orElseThrow(() -> new IllegalArgumentException("No hay flota configurada"));
@@ -1382,25 +1442,77 @@ public class JdbcSimulacion implements RepositorioSimulacion {
         return siguiente;
     }
 
-    @Override
-    public synchronized Set<String> cargarNodosBloqueados(LocalDateTime reloj) {
+    private void actualizarCacheBloqueos(LocalDateTime reloj) {
         CacheEventosOperativos cache = cacheEventos();
+        if (reloj == null) return;
+        if (relojBloqueosCache != null && !reloj.isBefore(relojBloqueosCache)) {
+            LocalDateTime siguienteCambio = cache.instantesBloqueos().higher(relojBloqueosCache);
+            if (siguienteCambio == null || reloj.isBefore(siguienteCambio)) return;
+        }
         Set<String> salida = new HashSet<>();
+        int total = 0;
         for (Bloqueo bloqueo : cache.bloqueos()) {
             if (bloqueo.activoEn(reloj)) {
+                total++;
                 salida.addAll(cache.nodosPorBloqueo().getOrDefault(bloqueo, Set.of()));
             }
         }
-        return Set.copyOf(salida);
+        nodosBloqueadosCache = Set.copyOf(salida);
+        cantidadBloqueosCache = total;
+        relojBloqueosCache = reloj;
+    }
+
+    @Override
+    public synchronized Set<String> cargarNodosBloqueados(LocalDateTime reloj) {
+        actualizarCacheBloqueos(reloj);
+        return nodosBloqueadosCache;
     }
 
     @Override
     public synchronized int contarBloqueosActivos(LocalDateTime reloj) {
-        int total = 0;
-        for (Bloqueo bloqueo : cacheEventos().bloqueos()) {
-            if (bloqueo.activoEn(reloj)) total++;
+        actualizarCacheBloqueos(reloj);
+        return cantidadBloqueosCache;
+    }
+
+    @Override
+    public synchronized List<Almacen> cargarAlmacenesActuales() {
+        try (Connection cn = fuente.getConnection()) {
+            int[] dimensiones = dimensionesCacheadas(cn);
+            return cargarAlmacenesCacheados(cn, dimensiones[0], dimensiones[1]);
+        } catch (SQLException e) {
+            throw new IllegalStateException("No se pudieron consultar los almacenes", e);
         }
-        return total;
+    }
+
+    /**
+     * Dimensiones y metadatos de almacén son estables durante una corrida.
+     * El stock se invalida en cada consumo, devolución o recarga.
+     */
+    private int[] dimensionesCacheadas(Connection cn) throws SQLException {
+        if (dimensionesCache == null) {
+            int[] dimensiones = leerDimensiones(cn);
+            dimensionesCache = new DimensionesCache(dimensiones[0], dimensiones[1]);
+        }
+        return new int[]{dimensionesCache.ancho(), dimensionesCache.alto()};
+    }
+
+    private List<Almacen> cargarAlmacenesCacheados(Connection cn, int ancho, int alto)
+            throws SQLException {
+        if (almacenesCache == null) {
+            almacenesCache = leerAlmacenes(cn, ancho, alto).stream()
+                    .map(a -> new AlmacenCache(a.getIdAlmacen(), a.getUbicacion(),
+                            a.getCapacidadMaxima(), a.getStockActual()))
+                    .toList();
+        }
+        // Cada contexto recibe instancias independientes: Almacen mantiene stock mutable.
+        return almacenesCache.stream()
+                .map(a -> new Almacen(a.idAlmacen(), a.ubicacion(),
+                        a.capacidadMaxima(), a.stockActual()))
+                .toList();
+    }
+
+    private synchronized void invalidarCacheAlmacenes() {
+        almacenesCache = null;
     }
 
     @Override
@@ -1460,7 +1572,8 @@ public class JdbcSimulacion implements RepositorioSimulacion {
     }
 
     @Override
-    public List<VehiculoSnapshot> cargarVehiculosSnapshot() {
+    public synchronized List<VehiculoSnapshot> cargarVehiculosSnapshot() {
+        if (vehiculosSnapshotCache != null) return vehiculosSnapshotCache;
         List<VehiculoSnapshot> salida = new ArrayList<>();
         try (Connection cn = fuente.getConnection();
              PreparedStatement ps = cn.prepareStatement("""
@@ -1481,7 +1594,8 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                         rs.getInt("capacidad_paquetes"),
                         0, 0, 0));
             }
-            return List.copyOf(salida);
+            vehiculosSnapshotCache = List.copyOf(salida);
+            return vehiculosSnapshotCache;
         } catch (SQLException e) {
             throw new IllegalStateException("No se pudo consultar la flota", e);
         }
@@ -1572,6 +1686,7 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                 }
 
                 cn.commit();
+                vehiculosSnapshotCache = null;
                 turnoAsignado = pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa.inicioTurno(reloj);
                 // Los eventos permanecen cacheados durante la corrida: las averías
                 // con retorno cumplido se filtran por reloj en cargarAveriasActivas.
@@ -1700,6 +1815,7 @@ public class JdbcSimulacion implements RepositorioSimulacion {
             if (pedido != null && pendienteParaPlanificar(pedido.estado)) {
                 cambiarEstadoPedido(id, "EN_RUTA", null);
                 pedido.estado = EstadoPedido.EN_RUTA;
+                actualizarIndicePlanificable(pedido);
             }
         }
     }
@@ -1726,6 +1842,7 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                     ? EstadoPedido.RETRASADO : EstadoPedido.REASIGNADO;
             cambiarEstadoPedido(id, nuevo.name(), null);
             pedido.estado = nuevo;
+            actualizarIndicePlanificable(pedido);
         }
     }
 
@@ -1749,6 +1866,7 @@ public class JdbcSimulacion implements RepositorioSimulacion {
             cambiarEstadoPedido(idPedido, "ENTREGADO", fechaEntrega);
             pedido.estado = EstadoPedido.ENTREGADO;
             pedido.fechaEntregaReal = fechaEntrega;
+            actualizarIndicePlanificable(pedido);
         }
     }
 
@@ -1786,13 +1904,12 @@ public class JdbcSimulacion implements RepositorioSimulacion {
 
     @Override
     public synchronized void marcarPedidosRetrasados(LocalDateTime reloj) {
-        resumenCache = null;
+        boolean huboCambios = false;
         NavigableMap<LocalDateTime, Set<Long>> vencidos = ultimoVencimientoMarcado == null
                 ? pedidosPorVencimiento.headMap(reloj, false)
                 : pedidosPorVencimiento.subMap(ultimoVencimientoMarcado, false, reloj, false);
         // El cursor representa la última fecha límite ya examinada, no el reloj.
-        // Si un evento coincide exactamente con un vencimiento, se debe revisar
-        // en el siguiente avance (la regla original es fechaLimite < reloj).
+        // Si un evento coincide exactamente con un vencimiento, se revisa en el siguiente avance.
         LocalDateTime ultimoVencimientoDisponible = pedidosPorVencimiento.lowerKey(reloj);
         if (vencidos.isEmpty()) {
             ultimoVencimientoMarcado = ultimoVencimientoDisponible;
@@ -1813,23 +1930,30 @@ public class JdbcSimulacion implements RepositorioSimulacion {
         ultimoVencimientoMarcado = ultimoVencimientoDisponible;
 
         for (PedidoSimulado pedido : candidatos) {
+            boolean cambioPedido = false;
             if (!pedido.fracciones.isEmpty()) {
                 for (FraccionPedido fraccion : pedido.fracciones) {
                     // EN_RUTA se conserva hasta que exista un evento de reencolado.
                     if (fraccion.fechaArribo == null
                             && fraccion.estado != EstadoPedido.ENTREGADO
-                            && fraccion.estado != EstadoPedido.EN_RUTA) {
+                            && fraccion.estado != EstadoPedido.EN_RUTA
+                            && fraccion.estado != EstadoPedido.RETRASADO) {
                         fraccion.estado = EstadoPedido.RETRASADO;
+                        cambioPedido = true;
                     }
                 }
-                sincronizarPedidoAgrupado(pedido);
+                if (cambioPedido) sincronizarPedidoAgrupado(pedido);
             } else if (pedido.estado != EstadoPedido.ENTREGADO
                     && pedido.estado != EstadoPedido.EN_RUTA
                     && pedido.estado != EstadoPedido.RETRASADO) {
                 cambiarEstadoPedido(pedido.id, "RETRASADO", null);
                 pedido.estado = EstadoPedido.RETRASADO;
+                actualizarIndicePlanificable(pedido);
+                cambioPedido = true;
             }
+            huboCambios |= cambioPedido;
         }
+        if (huboCambios) resumenCache = null;
     }
 
     @Override
@@ -1961,6 +2085,7 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                 ps.addBatch();
             }
             ps.executeBatch();
+            synchronized (this) { vehiculosSnapshotCache = null; }
         } catch (SQLException e) {
             throw new IllegalStateException("No se pudieron actualizar posiciones", e);
         }
@@ -1979,6 +2104,7 @@ public class JdbcSimulacion implements RepositorioSimulacion {
             if (ps.executeUpdate() == 0) {
                 throw new IllegalArgumentException("Vehículo inexistente: " + idVehiculo);
             }
+            synchronized (this) { vehiculosSnapshotCache = null; }
         } catch (SQLException e) {
             throw new IllegalStateException("No se pudo actualizar el vehículo", e);
         }
@@ -2025,6 +2151,7 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                     ps.setInt(3, cantidad);
                     boolean consumido = ps.executeUpdate() == 1;
                     cn.commit();
+                    if (consumido) invalidarCacheAlmacenes();
                     return consumido;
                 }
             } catch (RuntimeException | SQLException e) {
@@ -2053,7 +2180,8 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                      """)) {
             ps.setInt(1, cantidad);
             ps.setString(2, idAlmacen);
-            ps.executeUpdate();
+            int actualizados = ps.executeUpdate();
+            if (actualizados > 0) invalidarCacheAlmacenes();
         } catch (SQLException e) {
             throw new IllegalStateException("No se pudo devolver stock", e);
         }
@@ -2101,6 +2229,7 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                 update.addBatch();
             }
             update.executeBatch();
+            invalidarCacheAlmacenes();
         } catch (SQLException e) {
             throw new IllegalStateException("No se pudo recargar almacenes", e);
         }
@@ -2113,7 +2242,10 @@ public class JdbcSimulacion implements RepositorioSimulacion {
             LocalDateTime reloj) {
 
         if (resumenCache != null && resumenCache.inicio().equals(inicio)
-                && resumenCache.fin().equals(fin) && resumenCache.reloj().equals(reloj))
+                && resumenCache.fin().equals(fin)
+                && !reloj.isBefore(resumenCache.reloj())
+                && (resumenCache.proximoVencimiento() == null
+                    || !reloj.isAfter(resumenCache.proximoVencimiento())))
             return resumenCache.valor();
 
         int total = 0;
@@ -2180,7 +2312,11 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                 total, futuros, pendientes, enRuta, reasignados,
                 retrasados, entregados, retrasadosSinEntregar,
                 retrasadosEntregados, retrasadosEnRuta, arribadosEnPlazo, sinArriboVigentes);
-        resumenCache = new ResumenCache(inicio, fin, reloj, resumen);
+        // El resumen solo cambia por una mutación de estado/arribo/llegada o al
+        // cruzar un vencimiento. Reutilizarlo entre snapshots evita escanear todo
+        // el histórico de la corrida dos veces por segundo.
+        LocalDateTime proximoVencimiento = pedidosPorVencimiento.ceilingKey(reloj);
+        resumenCache = new ResumenCache(inicio, fin, reloj, proximoVencimiento, resumen);
         return resumen;
     }
 
@@ -2245,10 +2381,12 @@ public class JdbcSimulacion implements RepositorioSimulacion {
             int alto,
             int capacidadMaxima,
             int capacidadDisponible) {
-        resumenCache = null;
-
         List<Pedido> salida = new ArrayList<>();
-        for (PedidoSimulado pedido : pedidosSimulados.values()) {
+        // Recorre únicamente pedidos candidatos al planificador, no todos los
+        // pedidos históricos ya entregados o comprometidos en rutas.
+        for (Long idPedido : idsPedidosPlanificables) {
+            PedidoSimulado pedido = pedidosSimulados.get(idPedido);
+            if (pedido == null) continue;
             if (pedido.id < 0 || pedido.fechaLlegada.isAfter(reloj)
                     || !pedido.fechaLlegada.isBefore(finVentana)) {
                 continue;
@@ -2293,6 +2431,8 @@ public class JdbcSimulacion implements RepositorioSimulacion {
             pedido.fracciones.add(f); fracciones.put(f.id,f);
             restante-=unidades;
         }
+        actualizarIndicePlanificable(pedido);
+        resumenCache = null;
     }
 
     private static boolean pendienteParaPlanificar(EstadoPedido estado) {
@@ -2321,6 +2461,8 @@ public class JdbcSimulacion implements RepositorioSimulacion {
             pedido.estado = nuevo;
             if (ultimaEntrega != null) pedido.fechaEntregaReal = ultimaEntrega;
         }
+        actualizarIndicePlanificable(pedido);
+        resumenCache = null;
     }
 
     /**
@@ -2393,6 +2535,9 @@ public class JdbcSimulacion implements RepositorioSimulacion {
         pedidosSimulados.clear();
         pedidosPorLlegada.clear();
         pedidosPorVencimiento.clear();
+        idsPedidosPlanificables.clear();
+        resumenCache = null;
+        vehiculosSnapshotCache = null;
         ultimoVencimientoMarcado = null;
         ultimoVencimientoRevisado = null;
         fracciones.clear();
@@ -2621,6 +2766,8 @@ public class JdbcSimulacion implements RepositorioSimulacion {
         inicioCacheBloquePlantillas = null;
         cachePlantillasBloque = Map.of();
         modeloColapso = null;
+        dimensionesCache = null;
+        almacenesCache = null;
         invalidarCacheOperativo();
         horariosRecarga = null;
     }

@@ -82,7 +82,7 @@ type Accion =
   | { tipo: 'SESION_LISTA'; sesionId: string }
   | { tipo: 'SESION_ERROR'; error: string }
   | { tipo: 'SESION_CARGANDO' }
-  | { tipo: 'SNAPSHOT'; snapshot: SnapshotSimulacion; origen: 'SSE' | 'HTTP' | 'RESYNC' }
+  | { tipo: 'SNAPSHOT'; snapshot: SnapshotSimulacion; origen: 'SSE' | 'HTTP' | 'RESYNC' | 'EVENTO' }
   | { tipo: 'ERROR_ESTADO'; error: string }
   | { tipo: 'CONEXION'; conexion: Conexion }
   | { tipo: 'CONTROL'; control: RegistroControl | null }
@@ -171,6 +171,7 @@ interface FlujoVisual {
   resincronizacion: number;
   oyentes: Set<(s: SnapshotSimulacion) => void>;
   oyentesMovimiento: Set<(lote: LoteMovimientosVehiculo) => void>;
+  instanteServidorEpochMs: number | null;
 }
 const ContextoVisual = createContext<FlujoVisual | null>(null);
 export function useFlujoVisual() { return useContext(ContextoVisual); }
@@ -193,6 +194,7 @@ export function FiltroFlujoVisual({ visible, children }: {
         return actual;
       },
       get resincronizacion() { return origen.resincronizacion; },
+      get instanteServidorEpochMs() { return origen.instanteServidorEpochMs; },
       oyentes: new Set(),
       oyentesMovimiento: new Set(),
     };
@@ -227,16 +229,25 @@ export function SimulacionProvider({ children }: { children: React.ReactNode }) 
   const [intentoSesion, setIntentoSesion] = useState(0);
   const [ahora, setAhora] = useState(() => Date.now());
   const snapshotActual = useRef<SnapshotSimulacion | null>(null);
-  const flujoVisual = useRef<FlujoVisual>({ actual: null, resincronizacion: 0, oyentes: new Set(), oyentesMovimiento: new Set() });
+  const flujoVisual = useRef<FlujoVisual>({
+    actual: null,
+    resincronizacion: 0,
+    oyentes: new Set(),
+    oyentesMovimiento: new Set(),
+    instanteServidorEpochMs: null,
+  });
   const pendiente = useRef<SnapshotSimulacion | null>(null);
   const ultimoPanel = useRef(0);
   const temporizador = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const recibir = useCallback((s: SnapshotSimulacion, origen: 'SSE' | 'HTTP' | 'RESYNC') => {
+  const recibir = useCallback((s: SnapshotSimulacion, origen: 'SSE' | 'HTTP' | 'RESYNC' | 'EVENTO', instanteServidorEpochMs?: number) => {
     if (origen !== 'RESYNC' && !esMasReciente(s, snapshotActual.current)) return;
     const anterior = snapshotActual.current;
     snapshotActual.current = s;
     registrarFinReal(s);
     flujoVisual.current.actual = s;
+    if (Number.isFinite(instanteServidorEpochMs)) {
+      flujoVisual.current.instanteServidorEpochMs = instanteServidorEpochMs!;
+    }
     if (origen === 'RESYNC') flujoVisual.current.resincronizacion += 1;
     for (const oyente of flujoVisual.current.oyentes) oyente(s);
     pendiente.current = s;
@@ -286,11 +297,11 @@ export function SimulacionProvider({ children }: { children: React.ReactNode }) 
       .catch((e) => vigente && despachar({ tipo: 'ERROR_ESTADO', error: textoError(e) }));
 
     const cerrar = suscribirEventos({
-      alRecibir: (s) => recibir(s, 'SSE'),
+      alRecibir: (s, marcaServidor) => recibir(s, 'SSE', marcaServidor),
+      alRecibirOperativo: (s, marcaServidor) => recibir(s, 'EVENTO', marcaServidor),
       alRecibirMovimientos: (lote) => {
         for (const oyente of flujoVisual.current.oyentesMovimiento) oyente(lote);
       },
-      alResincronizar: (s) => recibir(s, 'RESYNC'),
       alCambiarConexion: (c) => despachar({ tipo: 'CONEXION', conexion: c }),
       esperaActividad: () => corridaActiva(snapshotActual.current),
     });

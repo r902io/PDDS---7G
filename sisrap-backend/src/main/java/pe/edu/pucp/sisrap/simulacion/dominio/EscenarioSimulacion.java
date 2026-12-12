@@ -17,7 +17,7 @@ public enum EscenarioSimulacion {
             "SIMULACION_5D",
             5,
             5,
-            Duration.ofMinutes(40)
+            Duration.ofSeconds(47 * 60L + 30L)
     ),
 
     // Referencia temporal: 5 días simulados por 20 minutos reales.

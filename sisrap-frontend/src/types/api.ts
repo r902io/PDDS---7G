@@ -79,6 +79,27 @@ export interface LoteMovimientosVehiculo {
   movimientos: MovimientoVehiculo[];
 }
 
+/** Evento leído desde el registro compartido de una corrida. */
+export interface EventoSimulacion {
+  idEvento: number;
+  tipo: 'MOVIMIENTOS' | 'ESTADO';
+  relojSimulado: FechaHoraLocal;
+  contenido: LoteMovimientosVehiculo | SnapshotSimulacion;
+}
+
+export interface PaginaEventosSimulacion {
+  eventos: EventoSimulacion[];
+  siguienteCursor: number;
+  hayMas: boolean;
+}
+
+/** Notificación SSE pequeña; el contenido completo se recupera por cursor. */
+export interface NotificacionSimulacion {
+  snapshot: SnapshotSimulacion;
+  ultimoIdEvento: number;
+  instanteServidorEpochMs: number;
+}
+
 /** VentanaEnvios: filtro por tiempo, medido con el reloj simulado. */
 export type VentanaEnvios = 'TODOS' | 'ENTREGADOS' | 'POR_ENTREGAR';
 
@@ -172,6 +193,8 @@ export interface SnapshotSimulacion {
   vehiculos: VehiculoSnapshot[];
   mensaje: string | null;
   indicadores?: IndicadoresOperacion | null;
+  /** Cambia ante operaciones forzadas para refrescar averías y bloqueos sin polling. */
+  revisionOperativa: number;
 }
 
 export interface IndicadoresOperacion {
