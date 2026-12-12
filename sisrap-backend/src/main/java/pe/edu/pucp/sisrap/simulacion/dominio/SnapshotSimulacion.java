@@ -1,5 +1,6 @@
 package pe.edu.pucp.sisrap.simulacion.dominio;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -18,7 +19,12 @@ public record SnapshotSimulacion(
         String mensaje,
         IndicadoresOperacion indicadores,
         long revisionOperativa,
-        boolean enRefrigerio
+        boolean enRefrigerio,
+        /** Hora real en que empezó la corrida; no depende del reloj de cada navegador. */
+        Instant inicioReal,
+        /** Hora real en que terminó; null mientras sigue activa. */
+        Instant finReal,
+        JornadaActual jornada
 ) {
 
     public SnapshotSimulacion {
@@ -59,7 +65,10 @@ public record SnapshotSimulacion(
                 null,
                 IndicadoresOperacion.vacios(),
                 0L,
-                false
+                false,
+                null,
+                null,
+                null
         );
     }
 }

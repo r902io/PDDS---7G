@@ -1,6 +1,7 @@
 package pe.edu.pucp.sisrap.simulacion.aplicacion;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
@@ -52,6 +53,7 @@ import pe.edu.pucp.sisrap.simulacion.dominio.ContextoOperativo;
 import pe.edu.pucp.sisrap.simulacion.dominio.VistaEnvios;
 import pe.edu.pucp.sisrap.simulacion.dominio.EstadoSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.EscenarioSimulacion;
+import pe.edu.pucp.sisrap.simulacion.dominio.JornadaActual;
 import pe.edu.pucp.sisrap.simulacion.dominio.PuntoSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.RepositorioSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.RecorridoVehiculo;
@@ -133,6 +135,8 @@ public class MotorSimulacion {
     private final Map<String, CacheDisponibilidadRiesgo> cacheDisponibilidadesRiesgo = new HashMap<>();
 
     private long nanoInicioReal;
+    private Instant inicioReal;
+    private Instant finReal;
     private long nanoUltimoTick;
     private long nanoUltimaPlanificacion;
     private long nanoUltimaPersistencia;
@@ -260,6 +264,8 @@ public class MotorSimulacion {
 
         long ahora = System.nanoTime();
         nanoInicioReal = ahora;
+        inicioReal = Instant.now();
+        finReal = null;
         nanoUltimoTick = ahora;
         nanoUltimaPlanificacion = 0L;
         nanoUltimaPersistencia = 0L;
@@ -2216,6 +2222,7 @@ public class MotorSimulacion {
         entregasEnCliente.clear();
 
         estado = natural ? EstadoSimulacion.FINALIZADA : EstadoSimulacion.DETENIDA;
+        finReal = Instant.now();
         mensajeEstado = mensaje;
 
         long tiempoMs = Math.max(
@@ -2251,6 +2258,7 @@ public class MotorSimulacion {
         }
         cerrarVistaEnvios();
         estado = EstadoSimulacion.ERROR;
+        finReal = Instant.now();
         mensajeEstado = "Error de simulación: " + mensaje(error);
 
         try {
@@ -2540,7 +2548,10 @@ public class MotorSimulacion {
                                 : mensajeEstado + " | " + advertenciaRecorrido),
                 indicadoresActuales,
                 revisionOperativa,
-                JornadaOperativa.refrigerio(reloj));
+                JornadaOperativa.refrigerio(reloj),
+                inicioReal,
+                finReal,
+                JornadaActual.en(reloj));
 
         LoteMovimientosVehiculo loteMovimientos = movimientosPendientesPublicacion.isEmpty()
                 ? null

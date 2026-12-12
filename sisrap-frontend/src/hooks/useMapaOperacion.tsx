@@ -14,6 +14,7 @@ import {
 } from '../utilitarios/vehiculos';
 import { obtenerColorSemaforoAlmacen, obtenerColorHexAlmacen } from '../utilitarios/almacenes';
 import type { RutaDestacada } from '../utilitarios/envios';
+import type { CanalReloj } from '../utilitarios/canalReloj';
 
 export interface Dimensiones {
   anchoKm: number;
@@ -51,6 +52,8 @@ interface Opciones {
   atenuado: boolean;
   animar: boolean;
   rutasDestacadas: RutaDestacada[];
+  /** Recibe la hora simulada que corresponde a las posiciones dibujadas. */
+  canalReloj: CanalReloj;
 }
 
 /** Lo justo para la numeración de los ejes: el mapa ocupa todo el alto. */
@@ -207,6 +210,26 @@ function interpolarMuestrasVisuales(
 }
 
 
+interface MuestraReloj {
+  instante: number;
+  /** Milisegundos de la hora simulada, sin zona: solo sirve de eje numérico. */
+  simulado: number;
+}
+
+/** Hora simulada en pantalla: usa el mismo búfer y el mismo retraso que las posiciones. */
+function horaEnPantalla(muestras: MuestraReloj[], ahora: number): string | null {
+  if (muestras.length === 0) return null;
+  const objetivo = ahora - RETRASO_INTERPOLACION_SNAPSHOT_MS;
+  const aTexto = (ms: number) => new Date(ms).toISOString().slice(0, 19);
+  if (objetivo <= muestras[0].instante) return aTexto(muestras[0].simulado);
+  for (let i = 1; i < muestras.length; i++) {
+    const a = muestras[i - 1], b = muestras[i];
+    if (objetivo > b.instante) continue;
+    return aTexto(a.simulado + (b.simulado - a.simulado) * (objetivo - a.instante) / (b.instante - a.instante));
+  }
+  return aTexto(muestras[muestras.length - 1].simulado);
+}
+
 export function useMapCanvas(op: Opciones) {
   const rangos = useRangosSemaforo();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -217,7 +240,8 @@ export function useMapCanvas(op: Opciones) {
   const flujo = useFlujoVisual();
   const despertar = useRef<(() => void) | null>(null);
   const redibujarRutas = useRef<(() => void) | null>(null);
-  const relojVisualRef = useRef<HTMLSpanElement | null>(null);
+  const historialReloj = useRef<MuestraReloj[]>([]);
+  const canalReloj = op.canalReloj;
   const ultimaMuestra = useRef<unknown>(null);
   const ultimaResincronizacion = useRef(0);
   const animacionHabilitada = useRef(false);
@@ -385,6 +409,7 @@ export function useMapCanvas(op: Opciones) {
         rutasPersistidas.current.clear();
         gruposAnimados.current = [];
         historialVisual.current.clear();
+        historialReloj.current = [];
         corridaVisual.current = corrida;
       }
 
@@ -395,6 +420,15 @@ export function useMapCanvas(op: Opciones) {
       // sobre una pausa o sobre una posición que ya no es vigente.
       if (!animar || !animacionHabilitada.current || forzarResincronizacion) {
         historialVisual.current.clear();
+        historialReloj.current = [];
+      }
+      const simulado = s?.relojSimulado ? Date.parse(`${s.relojSimulado.slice(0, 19)}Z`) : NaN;
+      if (Number.isFinite(simulado)) {
+        const relojes = historialReloj.current;
+        if (instanteVisual > (relojes[relojes.length - 1]?.instante ?? -Infinity)) {
+          relojes.push({ instante: instanteVisual, simulado });
+        }
+        if (relojes.length > MAX_MUESTRAS_VISUALES) relojes.shift();
       }
       const idsPresentes = new Set<string>();
       for (const vehiculo of vehiculosMuestra) {
@@ -747,11 +781,8 @@ export function useMapCanvas(op: Opciones) {
         return;
       }
       ultimoDibujo = ahora;
-      const reloj = animador.current.reloj(ahora);
-      if (relojVisualRef.current && reloj) {
-        const texto = 'Hora del mapa: ' + reloj.slice(11, 19);
-        if (relojVisualRef.current.textContent !== texto) relojVisualRef.current.textContent = texto;
-      }
+      const hora = horaEnPantalla(historialReloj.current, ahora);
+      if (hora) canalReloj.emitir(hora);
 
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -863,6 +894,7 @@ export function useMapCanvas(op: Opciones) {
       if (!document.hidden) {
         ultimoDibujo = -Infinity;
         historialVisual.current.clear();
+        historialReloj.current = [];
         const s = flujo?.actual;
         animador.current.actualizar(s?.vehiculos ?? op.vehiculos, s?.idSimulacion ?? op.corridaId,
             performance.now(), false, s?.relojSimulado);
@@ -884,7 +916,7 @@ export function useMapCanvas(op: Opciones) {
       document.removeEventListener('visibilitychange', alCambiarVisibilidad);
     };
   }, [op.vehiculos, op.corridaId, op.animar, op.almacenes, op.seleccion,
-    tamano, proy, enfocado, rangos]);
+    tamano, proy, enfocado, rangos, canalReloj]);
 
   const aKm = useCallback(
       (mx: number, my: number) => {
@@ -1019,7 +1051,6 @@ export function useMapCanvas(op: Opciones) {
 
   return {
     canvasRef,
-    relojVisualRef,
     rutasCanvasRef,
     vehiculosCanvasRef,
     almacenesCanvasRef,

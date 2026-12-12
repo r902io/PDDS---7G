@@ -197,6 +197,19 @@ export interface SnapshotSimulacion {
   revisionOperativa: number;
   /** true durante el refrigerio del turno, cuando las unidades están en pausa. */
   enRefrigerio?: boolean;
+  /** Hora real de inicio y de fin de la corrida, según el servidor. */
+  inicioReal?: Instante | null;
+  finReal?: Instante | null;
+  jornada?: JornadaActual | null;
+}
+
+/** JornadaActual: turno vigente con los horarios configurados. */
+export interface JornadaActual {
+  turno: number;
+  inicio: FechaHoraLocal;
+  fin: FechaHoraLocal;
+  refrigerioInicio: FechaHoraLocal;
+  refrigerioFin: FechaHoraLocal;
 }
 
 export interface IndicadoresOperacion {

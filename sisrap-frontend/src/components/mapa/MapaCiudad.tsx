@@ -18,6 +18,7 @@ import {
     tipoDesdeCodigo,
 } from '../../utilitarios/vehiculos';
 import type { RutaDestacada } from '../../utilitarios/envios';
+import type { CanalReloj } from '../../utilitarios/canalReloj';
 
 interface Props {
     dimensiones: Dimensiones;
@@ -32,6 +33,7 @@ interface Props {
     animar: boolean;
     rutasDestacadas?: RutaDestacada[];
     vehiculoVisible?: (vehiculo: VehiculoSnapshot) => boolean;
+    canalReloj: CanalReloj;
     pantalla: PantallaCompleta;
     /** Contenido de la ventana "Filtros" y cuántos hay activos. */
     filtros: ReactNode;

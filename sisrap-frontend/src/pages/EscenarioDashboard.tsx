@@ -24,6 +24,7 @@ import { Boton } from '../components/ui/Boton';
 import { Modal } from '../components/ui/Modal';
 import { Cargando, ErrorCarga } from '../components/ui/Avisos';
 import { IconoDetener } from '../components/iconos';
+import { crearCanalReloj } from '../utilitarios/canalReloj';
 import { corridaActiva, hayCorrida } from '../utilitarios/escenarios';
 import { tipoDesdeCodigo } from '../utilitarios/vehiculos';
 
@@ -65,6 +66,7 @@ function Operacion({ contenedor }: { contenedor: RefObject<HTMLDivElement | null
   const [pestana, setPestana] = useState<PestanaPanel | null>(null);
   const [confirmarDetener, setConfirmarDetener] = useState(false);
   const pantalla = usePantallaCompleta(contenedor);
+  const [canalReloj] = useState(crearCanalReloj);
 
   const [seleccion, setSeleccion] = useState<Seleccion>(null);
   const alternarSeleccion = useCallback((siguiente: Seleccion) => {
@@ -194,13 +196,14 @@ function Operacion({ contenedor }: { contenedor: RefObject<HTMLDivElement | null
           atenuado={corrida && !datosVigentes}
           animar={snapshot.estado === 'EJECUTANDO'}
           rutasDestacadas={rutasDestacadas}
+          canalReloj={canalReloj}
           pantalla={pantalla}
           filtros={<VentanaFiltros {...controlFiltros} />}
           filtrosActivos={controlFiltros.activos}
         />
 
         <div className="absolute left-3 top-14 z-20 flex flex-col items-start gap-2">
-          <RelojesOperacion snapshot={snapshot} pedirDetener={() => setConfirmarDetener(true)} />
+          <RelojesOperacion snapshot={snapshot} canal={canalReloj} pedirDetener={() => setConfirmarDetener(true)} />
         </div>
 
         <AvisosOperacion

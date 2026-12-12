@@ -110,26 +110,6 @@ export function horaNavegador(ms: number | null): string {
 }
 
 // ---------------------------------------------------------------------------
-// Turnos: cambios a las 07:00, 15:00 y 23:00
-// ---------------------------------------------------------------------------
-
-export type Turno = 'T1' | 'T2' | 'T3';
-
-export function turnoDe(iso: string | null | undefined): Turno | null {
-  const p = partesFechaHora(iso);
-  if (!p) return null;
-  if (p.hora >= 7 && p.hora < 15) return 'T1';
-  if (p.hora >= 15 && p.hora < 23) return 'T2';
-  return 'T3';
-}
-
-export const ETIQUETA_TURNO: Record<Turno, string> = {
-  T1: 'Turno 1 · 07:00–15:00',
-  T2: 'Turno 2 · 15:00–23:00',
-  T3: 'Turno 3 · 23:00–07:00',
-};
-
-// ---------------------------------------------------------------------------
 // Cifras
 // ---------------------------------------------------------------------------
 

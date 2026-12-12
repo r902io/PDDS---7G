@@ -104,6 +104,11 @@ public final class JornadaOperativa {
         return inicio.plusMinutes(duracionMinutos(horario.inicio(), horario.fin()));
     }
 
+    /** Número del turno dentro del día: el 1 es el que empieza más temprano. */
+    public static int numeroTurno(LocalDateTime momento) {
+        return horarios.indexOf(horarioDe(inicioTurno(momento))) + 1;
+    }
+
     public static LocalDateTime inicioRefrigerio(LocalDateTime inicioTurno) {
         LocalDateTime inicio = normalizarInicioTurno(inicioTurno);
         HorarioTurno horario = horarioDe(inicio);

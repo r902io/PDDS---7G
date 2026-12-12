@@ -12,8 +12,8 @@ import type { EscenarioSimulacion, LoteMovimientosVehiculo, SnapshotSimulacion, 
 import { ApiError, textoError } from '../services/apiClient';
 import { asegurarSesion } from '../services/sessionService';
 import { simulacionService, suscribirEventos, type EstadoConexion } from '../services/simulacionService';
-import { registrarInicioReal, registrarFinReal } from '../components/TiemposOperacion';
 import { corridaActiva } from '../utilitarios/escenarios';
+import { registrarFinReal, registrarInicioReal } from '../utilitarios/tiempoReal';
 
 // ---------------------------------------------------------------------------
 // Control de la corrida
@@ -172,6 +172,8 @@ interface FlujoVisual {
   oyentes: Set<(s: SnapshotSimulacion) => void>;
   oyentesMovimiento: Set<(lote: LoteMovimientosVehiculo) => void>;
   instanteServidorEpochMs: number | null;
+  /** Cuánto adelanta el reloj de este equipo al del servidor. */
+  desfaseServidorMs: number;
 }
 const ContextoVisual = createContext<FlujoVisual | null>(null);
 export function useFlujoVisual() { return useContext(ContextoVisual); }
@@ -195,6 +197,7 @@ export function FiltroFlujoVisual({ visible, children }: {
       },
       get resincronizacion() { return origen.resincronizacion; },
       get instanteServidorEpochMs() { return origen.instanteServidorEpochMs; },
+      get desfaseServidorMs() { return origen.desfaseServidorMs; },
       oyentes: new Set(),
       oyentesMovimiento: new Set(),
     };
@@ -235,6 +238,7 @@ export function SimulacionProvider({ children }: { children: React.ReactNode }) 
     oyentes: new Set(),
     oyentesMovimiento: new Set(),
     instanteServidorEpochMs: null,
+    desfaseServidorMs: 0,
   });
   const pendiente = useRef<SnapshotSimulacion | null>(null);
   const ultimoPanel = useRef(0);
@@ -247,6 +251,7 @@ export function SimulacionProvider({ children }: { children: React.ReactNode }) 
     flujoVisual.current.actual = s;
     if (Number.isFinite(instanteServidorEpochMs)) {
       flujoVisual.current.instanteServidorEpochMs = instanteServidorEpochMs!;
+      flujoVisual.current.desfaseServidorMs = Date.now() - instanteServidorEpochMs!;
     }
     if (origen === 'RESYNC') flujoVisual.current.resincronizacion += 1;
     for (const oyente of flujoVisual.current.oyentes) oyente(s);
