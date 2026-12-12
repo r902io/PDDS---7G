@@ -5,11 +5,11 @@ import type {
   EstadoBloqueo,
   EstadoPedido,
   MantenimientoVehiculo,
-  TipoAveria,
   TipoMantenimiento,
   VehiculoOperativo,
 } from '../types/api';
 import { navegar, type PestanaMantenimiento } from '../estado/navegacion';
+import { SemaforoProvider } from '../estado/SemaforoVehiculos';
 import { useSimulacion } from '../estado/SimulacionContext';
 import { catalogoService } from '../services/catalogoService';
 import { apiFetch, textoError } from '../services/apiClient';
@@ -17,7 +17,9 @@ import { useConsulta } from '../hooks/useConsulta';
 import { Cargando, ErrorCarga, Nota } from '../components/ui/Avisos';
 import { Boton } from '../components/ui/Boton';
 import { Modal } from '../components/ui/Modal';
+import { FormularioAveria } from '../components/averias/FormularioAveria';
 import { IconoCerrar, IconoMapaSvg, IconoRecargar } from '../components/iconos';
+import { AVERIAS } from '../utilitarios/averias';
 import {
   formatoCoordenada,
   formatoDecimal,
@@ -170,12 +172,6 @@ function EstadoConsulta({ error, cargando, vacio, recargar }: { error: string | 
 // Vehículos
 // ---------------------------------------------------------------------------
 
-const ETIQUETA_AVERIA: Record<TipoAveria, string> = {
-  TIPO1_MENOR: 'Tipo 1 · Leve',
-  TIPO2_INTERMEDIA: 'Tipo 2 · Moderada',
-  TIPO3_MAYOR: 'Tipo 3 · Grave',
-};
-
 function tonoEstadoVehiculo(e: string): 'ok' | 'aviso' | 'info' | 'neutro' {
   if (e === 'DISPONIBLE') return 'ok';
   if (e === 'EN_AVERIA') return 'aviso';
@@ -269,23 +265,6 @@ function FichaVehiculo({ id, cerrar, alCambiar }: { id: string; cerrar: () => vo
     averias.recargar();
     mants.recargar();
     alCambiar();
-  };
-
-  const registrarAveria = async (datos: { tipoAveria: TipoAveria; fechaOcurrencia: string; horaRetornoEstimada: string | null }) => {
-    setAccion('averia-nueva');
-    setErrorAccion(null);
-    try {
-      await apiFetch<AveriaVehiculo>(`/api/vehiculos/${encodeURIComponent(id)}/averias`, {
-        metodo: 'POST',
-        cuerpo: datos,
-      });
-      setModalAveria(false);
-      refrescar();
-    } catch (e) {
-      setErrorAccion(textoError(e));
-    } finally {
-      setAccion(null);
-    }
   };
 
   const resolverAveria = async (idIncidencia: number) => {
@@ -452,7 +431,7 @@ function FichaVehiculo({ id, cerrar, alCambiar }: { id: string; cerrar: () => vo
                   <li key={a.idIncidencia} className="bg-bg border border-borde rounded-md px-3 py-2 text-xs">
                     <div className="flex items-center gap-2">
                       <IconoMapaSvg forma={obtenerFormaAveria(a.tipoAveria)} tamano={24} />
-                      <span className="text-texto font-semibold">{ETIQUETA_AVERIA[a.tipoAveria] ?? a.tipoAveria}</span>
+                      <span className="text-texto font-semibold">{AVERIAS[a.tipoAveria].nombre}, {AVERIAS[a.tipoAveria].gravedad}</span>
                       <span className="ml-auto"><Insignia texto={a.activa ? 'Activa' : 'Resuelta'} tono={a.activa ? 'aviso' : 'ok'} /></span>
                     </div>
                     <div className="font-mono text-texto mt-1">{formatoFechaHora(a.fechaOcurrencia)} · {formatoCoordenada(a.ubicacionX, a.ubicacionY)}</div>
@@ -493,16 +472,18 @@ function FichaVehiculo({ id, cerrar, alCambiar }: { id: string; cerrar: () => vo
 
       <Modal
         isOpen={modalAveria}
-        onClose={() => accion !== 'averia-nueva' && setModalAveria(false)}
+        onClose={() => setModalAveria(false)}
         titulo="Registrar avería"
         subtitulo={`Vehículo ${id}`}
       >
-        <FormularioAveria
-          guardando={accion === 'averia-nueva'}
-          relojSim={snapshot?.relojSimulado?.slice(0, 16) ?? ''}
-          cancelar={() => setModalAveria(false)}
-          guardar={registrarAveria}
-        />
+        <SemaforoProvider escenario={snapshot?.escenario ?? null}>
+          <FormularioAveria
+            idVehiculo={id}
+            estadoUnidad={vehiculo?.estado}
+            alRegistrar={() => { setModalAveria(false); refrescar(); }}
+            cancelar={() => setModalAveria(false)}
+          />
+        </SemaforoProvider>
       </Modal>
     </>
   );
@@ -575,74 +556,6 @@ function FormularioMantenimiento({
       <div className="flex justify-end gap-2">
         <Boton type="button" variant="secundario" onClick={cancelar} disabled={guardando} disabledReason="Guardando mantenimiento.">Cerrar</Boton>
         <Boton type="submit" disabled={guardando} disabledReason="Guardando mantenimiento.">{guardando ? 'Guardando…' : 'Programar mantenimiento'}</Boton>
-      </div>
-    </form>
-  );
-}
-
-function FormularioAveria({
-  guardando,
-  relojSim,
-  cancelar,
-  guardar,
-}: {
-  guardando: boolean;
-  relojSim: string;
-  cancelar: () => void;
-  guardar: (datos: { tipoAveria: TipoAveria; fechaOcurrencia: string; horaRetornoEstimada: string | null }) => Promise<void>;
-}) {
-  const [tipo, setTipo] = useState<TipoAveria>('TIPO1_MENOR');
-  const [ocurrencia, setOcurrencia] = useState(relojSim || ahoraLocalInput());
-  const [retorno, setRetorno] = useState('');
-  const [error, setError] = useState<string | null>(null);
-
-  const enviar = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!ocurrencia) {
-      setError('Indica cuándo ocurrió la avería.');
-      return;
-    }
-    if (retorno && retorno <= ocurrencia) {
-      setError('El retorno estimado debe ser posterior a la avería.');
-      return;
-    }
-    setError(null);
-    await guardar({
-      tipoAveria: tipo,
-      fechaOcurrencia: conSegundos(ocurrencia),
-      horaRetornoEstimada: retorno ? conSegundos(retorno) : null,
-    });
-  };
-
-  return (
-    <form onSubmit={enviar} className="space-y-4">
-      <label className="flex flex-col gap-1 text-xs text-texto2">
-        Severidad
-        <select
-          value={tipo}
-          onChange={(e) => setTipo(e.target.value as TipoAveria)}
-          className="bg-bg border border-borde rounded-md px-3 py-2 text-sm text-texto focus:outline-none focus:border-mint"
-        >
-          <option value="TIPO1_MENOR">Tipo 1 · Leve</option>
-          <option value="TIPO2_INTERMEDIA">Tipo 2 · Moderada</option>
-          <option value="TIPO3_MAYOR">Tipo 3 · Grave</option>
-        </select>
-      </label>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <label className="flex flex-col gap-1 text-xs text-texto2">
-          Fecha y hora de ocurrencia
-          <input type="datetime-local" value={ocurrencia} onChange={(e) => setOcurrencia(e.target.value)} className="bg-bg border border-borde rounded-md px-3 py-2 font-mono text-sm text-texto" />
-        </label>
-        <label className="flex flex-col gap-1 text-xs text-texto2">
-          Retorno estimado <span className="text-[10px]">(opcional)</span>
-          <input type="datetime-local" min={ocurrencia || undefined} value={retorno} onChange={(e) => setRetorno(e.target.value)} className="bg-bg border border-borde rounded-md px-3 py-2 font-mono text-sm text-texto" />
-        </label>
-      </div>
-      <Nota>Si hay una simulación en curso, el formulario toma por defecto el reloj simulado como instante de ocurrencia.</Nota>
-      {error && <ErrorCarga titulo="Revisa los datos" error={error} />}
-      <div className="flex justify-end gap-2">
-        <Boton type="button" variant="secundario" onClick={cancelar} disabled={guardando} disabledReason="Registrando avería.">Cerrar</Boton>
-        <Boton type="submit" disabled={guardando} disabledReason="Registrando avería.">{guardando ? 'Registrando…' : 'Registrar avería'}</Boton>
       </div>
     </form>
   );

@@ -3,8 +3,6 @@ package pe.edu.pucp.sisrap.simulacion.dominio;
 import java.time.LocalDateTime;
 import java.util.List;
 
-import pe.edu.pucp.sisrap.flota.dominio.TipoAveria;
-
 public record VehiculoSnapshot(
         String idVehiculo,
         String estado,
@@ -25,15 +23,12 @@ public record VehiculoSnapshot(
         LocalDateTime horaLlegadaEstimada,
         Double distanciaRecorridaKm,
         Double distanciaPorRecorrerKm,
-        TipoAveria tipoAveria) {
+        /* Solo mientras la unidad está averiada. */
+        AveriaSnapshot averia) {
 
     /** Nodos realmente recorridos, numerados dentro de una corrida. */
     public record PasoVisual(long secuencia, int x, int y) { }
 
-    /**
-     * Constructor compatible con los snapshots anteriores sin dato de avería.
-     * Los vehículos no averiados mantienen tipoAveria = null.
-     */
     public VehiculoSnapshot(String idVehiculo, String estado, int x, int y,
                            Long pedidoObjetivo, List<PuntoSimulacion> caminoActual,
                            int capacidadPaquetes, int cargaActualPaquetes,
@@ -61,20 +56,6 @@ public record VehiculoSnapshot(
                 null, null, null, null, null);
     }
 
-    /**
-     * Constructor compacto para vehículos con una avería activa.
-     * Permite transmitir la severidad incluso si la unidad no lleva pedidos.
-     */
-    public VehiculoSnapshot(String idVehiculo, String estado, int x, int y,
-                           Long pedidoObjetivo, List<PuntoSimulacion> caminoActual,
-                           int capacidadPaquetes, int cargaActualPaquetes,
-                           int cargaPorRecogerPaquetes, int entregasPendientes,
-                           TipoAveria tipoAveria) {
-        this(idVehiculo, estado, x, y, pedidoObjetivo, caminoActual, capacidadPaquetes,
-                cargaActualPaquetes, cargaPorRecogerPaquetes, entregasPendientes,
-                x, y, 0, List.of(), null, null, null, null, tipoAveria);
-    }
-
     public VehiculoSnapshot(String idVehiculo, String estado, int x, int y,
                            Long pedidoObjetivo, List<PuntoSimulacion> caminoActual,
                            int capacidadPaquetes, int cargaActualPaquetes,
@@ -82,6 +63,13 @@ public record VehiculoSnapshot(
         this(idVehiculo, estado, x, y, pedidoObjetivo, caminoActual, capacidadPaquetes,
                 cargaActualPaquetes, cargaPorRecogerPaquetes, entregasPendientes,
                 x, y, 0, List.of(), null, null, null, null, null);
+    }
+
+    public VehiculoSnapshot conAveria(AveriaSnapshot averia) {
+        return new VehiculoSnapshot(idVehiculo, estado, x, y, pedidoObjetivo, caminoActual, capacidadPaquetes,
+                cargaActualPaquetes, cargaPorRecogerPaquetes, entregasPendientes,
+                xVisual, yVisual, secuenciaMovimiento, movimientosRecientes,
+                horaSalida, horaLlegadaEstimada, distanciaRecorridaKm, distanciaPorRecorrerKm, averia);
     }
 
     public VehiculoSnapshot {

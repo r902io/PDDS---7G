@@ -1,8 +1,14 @@
 import { useRangosSemaforo, clasificarCarga, COLOR_SEMAFORO } from '../../estado/SemaforoVehiculos';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { AlmacenOperativo, PedidoOperativo, VehiculoOperativo, VehiculoSnapshot } from '../../types/api';
 import type { Seleccion } from '../../hooks/useMapaOperacion';
-import { IconoCerrar, IconoMapaSvg } from '../iconos';
+import { useSimulacion } from '../../estado/SimulacionContext';
+import { situacionAveria } from '../../utilitarios/averias';
+import { FormularioAveria, useBloqueoAveria } from '../averias/FormularioAveria';
+import { InsigniaAveria } from '../averias/InsigniaAveria';
+import { SeccionAveria } from '../averias/SeccionAveria';
+import { Boton } from '../ui/Boton';
+import { IconoAlerta, IconoCerrar, IconoMapaSvg } from '../iconos';
 import {
   formatoCoordenada,
   formatoDecimal,
@@ -21,7 +27,6 @@ import {
   etiquetaEstadoVehiculo,
   tipoDesdeCodigo,
   obtenerFormaAveria,
-  obtenerEtiquetaAveria,
 } from '../../utilitarios/vehiculos';
 import { pasosUnitarios } from './geometria';
 
@@ -34,15 +39,6 @@ interface Props {
   alSeleccionar: (s: Seleccion) => void;
 }
 
-/** Mantiene el color del indicador consistente con el enum que envía Java. */
-function colorAveria(tipoAveria?: string | null): string {
-  const tipo = String(tipoAveria ?? '').toUpperCase();
-  if (tipo.includes('3') || tipo.includes('MAYOR')) return '#e11d48';
-  if (tipo.includes('2') || tipo.includes('INTERMEDIA')) return '#f97316';
-  return '#f59e0b';
-}
-
-/** Panel lateral con el detalle de la unidad (o del nodo) seleccionado en el mapa. */
 /** Panel lateral con el detalle de la unidad, almacén o nodo seleccionado en el mapa. */
 export function PanelDetalle({ seleccion, vehiculos, pedidos, catalogo, almacenes, alSeleccionar }: Props) {
   const cerrar = () => alSeleccionar(null);
@@ -76,6 +72,7 @@ export function PanelDetalle({ seleccion, vehiculos, pedidos, catalogo, almacene
             </div>
         ) : seleccion.tipo === 'vehiculo' ? (
             <DetalleVehiculo
+                key={seleccion.id}
                 v={vehiculos.find((u) => u.idVehiculo === seleccion.id) ?? null}
                 id={seleccion.id}
                 catalogo={catalogo?.find((c) => c.idVehiculo === seleccion.id) ?? null}
@@ -161,9 +158,11 @@ function DetalleVehiculo({
   cerrar: () => void;
 }) {
   const rangos = useRangosSemaforo();
+  const { snapshot } = useSimulacion();
+  const reloj = snapshot?.relojSimulado ?? null;
   const tipo = tipoDesdeCodigo(id);
   const forma = v && estaAveriado(v.estado)
-      ? obtenerFormaAveria(v.tipoAveria)
+      ? obtenerFormaAveria(v.averia?.tipo)
       : v && estaEnMantenimiento(v.estado)
           ? 'mantenimiento'
           : tipo === 'MOTO'
@@ -200,27 +199,16 @@ function DetalleVehiculo({
             cerrar={cerrar}
         />
         <div className="flex-1 overflow-y-auto px-4 py-3">
+          {v.averia ? <SeccionAveria averia={v.averia} reloj={reloj} /> : <RegistrarAveria id={id} estado={v.estado} />}
+
           <h3 className="text-[11px] uppercase tracking-wider text-texto2 font-semibold mb-1">Estado actual</h3>
           <Dato k="Código" v={id} mono />
           <Dato k="Tipo" v={tipo ? ETIQUETA_TIPO[tipo] : NO_DISPONIBLE} />
           <Dato
               k="Estado"
               v={
-                estaAveriado(v.estado) ? (
-                    <span
-                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-xs font-semibold"
-                        style={{
-                          backgroundColor: `${colorAveria(v.tipoAveria)}20`,
-                          color: colorAveria(v.tipoAveria),
-                          border: `1px solid ${colorAveria(v.tipoAveria)}40`,
-                        }}
-                    >
-                <span
-                    className="w-2 h-2 rounded-full animate-pulse"
-                    style={{ backgroundColor: colorAveria(v.tipoAveria) }}
-                />
-                Averiado: {obtenerEtiquetaAveria(v.tipoAveria)}
-              </span>
+                v.averia ? (
+                    <span><InsigniaAveria averia={v.averia} /> {situacionAveria(v.averia, reloj)}</span>
                 ) : (
                     etiquetaEstadoVehiculo(v.estado)
                 )
@@ -288,6 +276,36 @@ function DetalleVehiculo({
   );
 }
 
+/** Registro desde el propio detalle: si no se puede, el motivo queda a la vista. */
+function RegistrarAveria({ id, estado }: { id: string; estado: string }) {
+  const [abierto, setAbierto] = useState(false);
+  const bloqueo = useBloqueoAveria(estado);
+  if (abierto) {
+    return (
+        <section className="mb-3 rounded-lg border border-borde bg-panel2 p-3">
+          <h3 className="mb-1.5 text-sm font-semibold text-texto">Registrar avería</h3>
+          <FormularioAveria idVehiculo={id} estadoUnidad={estado} alRegistrar={() => setAbierto(false)} cancelar={() => setAbierto(false)} />
+        </section>
+    );
+  }
+  return (
+      <div className="mb-3">
+        <Boton
+            type="button"
+            variant="secundario"
+            className="w-full py-1.5 text-xs"
+            icono={<IconoAlerta tamano={15} />}
+            onClick={() => setAbierto(true)}
+            disabled={bloqueo != null}
+            disabledReason={bloqueo ?? undefined}
+            motivoVisible
+        >
+          Registrar avería
+        </Boton>
+      </div>
+  );
+}
+
 function DetalleNodo({
                        x,
                        y,
@@ -336,7 +354,7 @@ function DetalleNodo({
             {ordenados.map((v) => {
               const tipo = tipoDesdeCodigo(v.idVehiculo);
               const formaNodo = estaAveriado(v.estado)
-                  ? obtenerFormaAveria(v.tipoAveria)
+                  ? obtenerFormaAveria(v.averia?.tipo)
                   : estaEnMantenimiento(v.estado)
                       ? 'mantenimiento'
                       : tipo === 'MOTO'
@@ -358,7 +376,7 @@ function DetalleNodo({
                       />
                       <div className="flex flex-col flex-1 min-w-0 text-left">
                         <span className="font-mono text-xs text-texto">{v.idVehiculo}</span>
-                        <span className="text-[11px] text-texto2 truncate">{etiquetaEstadoVehiculo(v.estado)}</span>
+                        <span className="text-[11px] text-texto2 truncate">{v.averia?.enTaller ? 'En taller' : etiquetaEstadoVehiculo(v.estado)}</span>
                       </div>
                       {(() => {
                         const stock = v.cargaActualPaquetes ?? 0;

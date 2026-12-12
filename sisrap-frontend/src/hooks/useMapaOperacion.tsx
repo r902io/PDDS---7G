@@ -9,9 +9,10 @@ import {
   colorDeVehiculo,
   estaAveriado,
   estaEnMantenimiento,
-  obtenerFormaAveria,
   tipoDesdeCodigo,
 } from '../utilitarios/vehiculos';
+import { AVERIAS } from '../utilitarios/averias';
+import { horaEnContexto } from '../utilitarios/formato';
 import { clasificarAlmacen } from '../utilitarios/almacenes';
 import type { RutaDestacada } from '../utilitarios/envios';
 import type { CanalReloj } from '../utilitarios/canalReloj';
@@ -63,6 +64,10 @@ const GROSOR_RUTA = 1.6;
 const ALFA_RUTA = 0.55;
 const RADIO_MARCA = 8.0;
 const RADIO_ALMACEN = 10;
+/** El triángulo del tipo 2 mide unos 26 px; los otros, un poco menos y un poco más. */
+const ESCALA_AVERIA = 1.18;
+const RADIO_AVERIA = 17;
+const PERIODO_HALO_MS = 1_600;
 const RADIO_INTERACCION = 15;
 const RADIO_INTERACCION_ALMACEN = 12;
 const ZOOM_MINIMO = 1;
@@ -625,15 +630,33 @@ export function useMapCanvas(op: Opciones) {
       }
       gruposAnimados.current = [...agrupados.values()];
 
-      for (const grupo of gruposAnimados.current) {
+      const averiada = (grupo: Grupo): VehiculoSnapshot | undefined => masGrave(grupo.ids.map((id) => vehiculoPorId.get(id)));
+      // Las averías van al final: ninguna otra unidad las tapa.
+      const ordenados = [...gruposAnimados.current].sort((a, b) =>
+          Number(!a.idAlmacen && averiada(a) != null) - Number(!b.idAlmacen && averiada(b) != null));
+
+      for (const grupo of ordenados) {
         const x = px(grupo.x);
         const y = py(grupo.y);
         const contieneEnfocado = enfocado != null && grupo.ids.includes(enfocado);
         const contieneDestacada = grupo.ids.some((id) => idsDestacados.has(id));
+        const conAveria = averiada(grupo);
         ctx.save();
-        ctx.globalAlpha = !hayResalte || contieneEnfocado || contieneDestacada ? 1 : 0.35;
+        ctx.globalAlpha = !hayResalte || contieneEnfocado || contieneDestacada ? 1 : conAveria ? 0.75 : 0.35;
         if (grupo.idAlmacen) {
           insignia(ctx, x + RADIO_ALMACEN + 1, y - 7, String(grupo.ids.length), contieneEnfocado);
+          if (conAveria) {
+            const cantidad = grupo.ids.filter((id) => estaAveriado(vehiculoPorId.get(id)?.estado)).length;
+            insigniaAveria(ctx, x + RADIO_ALMACEN + 1, y + 8, cantidad, conAveria);
+          }
+          ctx.restore();
+          continue;
+        }
+
+        if (conAveria) {
+          dibujarAveria(ctx, conAveria, x, y, ahora, hora);
+          if (contieneEnfocado) anillo(ctx, x, y, RADIO_AVERIA);
+          if (grupo.ids.length > 1) insignia(ctx, x + 9, y - 13, String(grupo.ids.length), contieneEnfocado);
           ctx.restore();
           continue;
         }
@@ -641,13 +664,7 @@ export function useMapCanvas(op: Opciones) {
         const seleccionado =
             (op.seleccion?.tipo === 'nodo' && op.seleccion.x === grupo.x && op.seleccion.y === grupo.y) ||
             (op.seleccion?.tipo === 'vehiculo' && grupo.ids.includes(op.seleccion.id));
-        if (seleccionado || contieneEnfocado) {
-          ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.arc(x, y, RADIO_MARCA + 3, 0, Math.PI * 2);
-          ctx.stroke();
-        }
+        if (seleccionado || contieneEnfocado) anillo(ctx, x, y, RADIO_MARCA + 3);
 
         if (grupo.ids.length === 1) {
           const unidad = vehiculoPorId.get(grupo.ids[0]);
@@ -665,13 +682,7 @@ export function useMapCanvas(op: Opciones) {
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText(String(grupo.ids.length), x, y + 0.5);
-          const estados = grupo.ids.map((id) => vehiculoPorId.get(id)?.estado);
-          if (estados.some((estado) => (estado ? estaAveriado(estado) : false))) {
-            const tipoAveria = grupo.ids
-                .map((id) => vehiculoPorId.get(id)?.tipoAveria)
-                .find(Boolean);
-            dibujarForma(ctx, obtenerFormaAveria(tipoAveria), x + 9, y - 9, undefined, 0.88);
-          } else if (estados.some((estado) => (estado ? estaEnMantenimiento(estado) : false))) {
+          if (grupo.ids.some((id) => estaEnMantenimiento(vehiculoPorId.get(id)?.estado))) {
             dibujarForma(ctx, 'mantenimiento', x + 8, y - 8, undefined, 0.73);
           }
         }
@@ -1006,15 +1017,45 @@ const GIRO: Record<Direccion, Giro | undefined> = {
   S: { rotacion: Math.PI / 2 },
 };
 
-function dibujarUnidad(ctx: CanvasRenderingContext2D, v: VehiculoSnapshot, x: number, y: number, rangos: RangosSemaforo, direccion: Direccion) {
-  // La avería usa exactamente la misma forma y paleta de la leyenda. No se
-  // dibuja el círculo oscuro que llevan los vehículos normales, porque altera
-  // la silueta y hace que el aviso se vea distinto al símbolo de referencia.
-  if (estaAveriado(v.estado)) {
-    dibujarForma(ctx, obtenerFormaAveria(v.tipoAveria), x, y, undefined, 0.90);
-    return;
-  }
+/** Unidad con la avería más grave del grupo, si hay alguna. */
+function masGrave(unidades: Array<VehiculoSnapshot | undefined>): VehiculoSnapshot | undefined {
+  const gravedad = (v: VehiculoSnapshot) => AVERIAS[v.averia?.tipo ?? 'TIPO1_MENOR'].numero;
+  return unidades.reduce<VehiculoSnapshot | undefined>((peor, v) =>
+    v && estaAveriado(v.estado) && (!peor || gravedad(v) > gravedad(peor)) ? v : peor, undefined);
+}
 
+/** Marcador de avería: el triángulo de la leyenda, un halo que pulsa y hasta cuándo se queda ahí. */
+function dibujarAveria(ctx: CanvasRenderingContext2D, v: VehiculoSnapshot, x: number, y: number, ahora: number, hora: string | null) {
+  const { color, forma } = AVERIAS[v.averia?.tipo ?? 'TIPO1_MENOR'];
+  const fase = (ahora % PERIODO_HALO_MS) / PERIODO_HALO_MS;
+  ctx.save();
+  ctx.globalAlpha *= 0.8 * (1 - fase);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.arc(x, y, 13 + 12 * fase, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+  dibujarForma(ctx, forma, x, y, undefined, ESCALA_AVERIA);
+  const hasta = v.averia ? ` hasta ${horaEnContexto(v.averia.finInmovilizacion, hora?.slice(0, 10) ?? null)}` : '';
+  etiqueta(ctx, `${v.idVehiculo}${hasta}`, x, y + 19, '#e8eef7');
+}
+
+/** Unidades averiadas dentro de un almacén: triángulo pequeño y cuántas son. */
+function insigniaAveria(ctx: CanvasRenderingContext2D, x: number, y: number, cantidad: number, peor: VehiculoSnapshot) {
+  dibujarForma(ctx, AVERIAS[peor.averia?.tipo ?? 'TIPO1_MENOR'].forma, x, y, undefined, 0.62);
+  if (cantidad > 1) insignia(ctx, x + 14, y, String(cantidad), false);
+}
+
+function anillo(ctx: CanvasRenderingContext2D, x: number, y: number, radio: number) {
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(x, y, radio, 0, Math.PI * 2);
+  ctx.stroke();
+}
+
+function dibujarUnidad(ctx: CanvasRenderingContext2D, v: VehiculoSnapshot, x: number, y: number, rangos: RangosSemaforo, direccion: Direccion) {
   ctx.save();
   ctx.globalAlpha = 1;
   ctx.fillStyle = BORDE;

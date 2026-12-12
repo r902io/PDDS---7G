@@ -48,6 +48,7 @@ import pe.edu.pucp.sisrap.planificador.dominio.modelo.Ruta;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.Solucion;
 import pe.edu.pucp.sisrap.planificador.dominio.objetivo.FuncionObjetivo;
+import pe.edu.pucp.sisrap.simulacion.dominio.AveriaSnapshot;
 import pe.edu.pucp.sisrap.simulacion.dominio.ConfiguracionSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.ContextoOperativo;
 import pe.edu.pucp.sisrap.simulacion.dominio.VistaEnvios;
@@ -2413,17 +2414,12 @@ public class MotorSimulacion {
         }
     }
 
-    private static VehiculoSnapshot conTipoAveria(
-            VehiculoSnapshot vehiculo, TipoAveria tipoAveria) {
-        return new VehiculoSnapshot(
-                vehiculo.idVehiculo(), vehiculo.estado(), vehiculo.x(), vehiculo.y(),
-                vehiculo.pedidoObjetivo(), vehiculo.caminoActual(),
-                vehiculo.capacidadPaquetes(), vehiculo.cargaActualPaquetes(),
-                vehiculo.cargaPorRecogerPaquetes(), vehiculo.entregasPendientes(),
-                vehiculo.xVisual(), vehiculo.yVisual(), vehiculo.secuenciaMovimiento(),
-                vehiculo.movimientosRecientes(), vehiculo.horaSalida(),
-                vehiculo.horaLlegadaEstimada(), vehiculo.distanciaRecorridaKm(),
-                vehiculo.distanciaPorRecorrerKm(), tipoAveria);
+    private AveriaSnapshot describir(AveriaVehiculo averia) {
+        Optional<LocalDateTime> traslado = parametrosAverias.traslado(averia.tipoAveria(), averia.fechaOcurrencia());
+        return new AveriaSnapshot(averia.tipoAveria(), averia.fechaOcurrencia(),
+                traslado.orElse(averia.horaRetornoEstimada()), averia.horaRetornoEstimada(),
+                traslado.filter(momento -> !reloj.isBefore(momento)).isPresent(),
+                averia.ubicacionX(), averia.ubicacionY());
     }
 
     private void publicarSnapshot(boolean forzar) {
@@ -2498,15 +2494,6 @@ public class MotorSimulacion {
                             avance.recorridaKm(), avance.porRecorrerKm()));
         }
 
-        // La severidad se transmite para toda unidad averiada, incluso si no
-        // transportaba pedidos y por ello no existe una CargaAveriada asociada.
-        for (AveriaVehiculo averia : averiasActivasSnapshot.values()) {
-            VehiculoSnapshot vehiculo = porId.get(averia.idVehiculo());
-            if (vehiculo != null && "EN_AVERIA".equals(vehiculo.estado())) {
-                porId.put(vehiculo.idVehiculo(), conTipoAveria(vehiculo, averia.tipoAveria()));
-            }
-        }
-
         for (CargaAveriada carga : cargasAveriadas.values()) {
             VehiculoSnapshot averiado = porId.get(carga.averia.idVehiculo());
             if (averiado == null) continue;
@@ -2515,17 +2502,22 @@ public class MotorSimulacion {
             porId.put(averiado.idVehiculo(), new VehiculoSnapshot(
                     averiado.idVehiculo(), averiado.estado(), averiado.x(), averiado.y(),
                     null, List.of(), averiado.capacidadPaquetes(), aBordo, 0,
-                    carga.trasladadaAlCentral ? 0 : carga.pendientes.size(),
-                    carga.averia.tipoAveria()));
+                    carga.trasladadaAlCentral ? 0 : carga.pendientes.size()));
         }
 
-        // Conservar el último tramo y los metadatos de avería al terminar una ruta.
+        // Conservar el último tramo al terminar una ruta.
         porId.replaceAll((id, v) -> planes.containsKey(id) ? v : new VehiculoSnapshot(
                 v.idVehiculo(), v.estado(), v.x(), v.y(), v.pedidoObjetivo(), v.caminoActual(),
                 v.capacidadPaquetes(), v.cargaActualPaquetes(), v.cargaPorRecogerPaquetes(),
                 v.entregasPendientes(), v.x(), v.y(), secuenciasVisuales.getOrDefault(id, 0L),
                 List.of(), v.horaSalida(), v.horaLlegadaEstimada(),
-                v.distanciaRecorridaKm(), v.distanciaPorRecorrerKm(), v.tipoAveria()));
+                v.distanciaRecorridaKm(), v.distanciaPorRecorrerKm()));
+
+        // Se informa para toda unidad averiada, lleve o no pedidos a bordo.
+        for (AveriaVehiculo averia : averiasActivasSnapshot.values()) {
+            porId.computeIfPresent(averia.idVehiculo(), (id, v) -> !"EN_AVERIA".equals(v.estado()) ? v
+                    : v.conAveria(describir(averia)));
+        }
 
         var indicadoresActuales = indicadores.obtener(reloj,
                 new LinkedHashSet<>(planes.keySet()), resumen, true);

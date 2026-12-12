@@ -41,7 +41,10 @@ export interface VehiculoSnapshot {
   estado: string;
   x: number;
   y: number;
-  tipoAveria?: string | null; // <--- Agregar este campo opcional
+  /** Solo mientras la unidad está averiada. */
+  averia?: AveriaUnidad | null;
+  /** Lo reemplazó averia.tipo. Solo lo menciona useMapCanvas, que no está en uso. */
+  tipoAveria?: undefined;
   pedidoObjetivo: number | null;
   caminoActual: PuntoSimulacion[];
   capacidadPaquetes: number;
@@ -61,6 +64,19 @@ export interface VehiculoSnapshot {
   distanciaRecorridaKm?: number | null;
   /** Kilómetros hasta el destino inmediato. */
   distanciaPorRecorrerKm?: number | null;
+}
+
+/** AveriaSnapshot: momentos según las reglas del escenario. */
+export interface AveriaUnidad {
+  tipo: TipoAveria;
+  fechaOcurrencia: FechaHoraLocal;
+  /** Hasta cuándo se queda en el lugar; después sigue su ruta (tipo 1) o va al taller. */
+  finInmovilizacion: FechaHoraLocal;
+  horaRetornoEstimada: FechaHoraLocal;
+  enTaller: boolean;
+  /** Lugar de la avería, aunque la unidad ya esté en el taller. */
+  x: number;
+  y: number;
 }
 
 /** Tramo confirmado por el motor para reproducción local en Canvas. */

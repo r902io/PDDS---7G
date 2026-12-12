@@ -4,7 +4,7 @@ import type {
   EstadoAsignacion,
   PuntoSimulacion,
 } from '../types/api';
-import { formatoCoordenada, formatoHora, partesFechaHora } from './formato';
+import { formatoCoordenada } from './formato';
 
 /** Ruta de una unidad resaltada en el mapa: lo real va continuo y lo estimado, discontinuo. */
 export interface RutaDestacada {
@@ -23,14 +23,6 @@ export const ETIQUETA_ASIGNACION: Record<EstadoAsignacion, string> = {
   REASIGNADA: 'Reasignado',
   TRASVASADA: 'Trasvasado',
 };
-
-/** Hora, con la fecha solo si no es la del reloj simulado. */
-export function horaEnContexto(iso: string | null | undefined, fechaReloj: string | null): string {
-  const p = partesFechaHora(iso);
-  if (!p) return 'Sin dato';
-  if (iso?.slice(0, 10) === fechaReloj) return formatoHora(iso);
-  return `${String(p.dia).padStart(2, '0')}/${String(p.mes).padStart(2, '0')} ${formatoHora(iso)}`;
-}
 
 /** Une números seguidos: 7-1 a 7-4, 7-9. */
 export function formatoProductos(productos: string[]): string {

@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import type { PedidoOperativo, SnapshotSimulacion, VehiculoOperativo } from '../../types/api';
 import { navegar } from '../../estado/NavegacionApp';
 import { useRangosSemaforo } from '../../estado/SemaforoVehiculos';
+import { AVERIAS, ORDEN_AVERIAS } from '../../utilitarios/averias';
 import { ESCENARIOS, enColapso, hayCorrida } from '../../utilitarios/escenarios';
 import { formatoDecimal, formatoEntero, formatoFechaHora, formatoPorcentaje, formatoSoles, NO_DISPONIBLE } from '../../utilitarios/formato';
 import { ocupacionFlota } from '../../utilitarios/ocupacion';
@@ -223,15 +224,17 @@ function ComposicionFlota({ flota }: { flota: Consulta<VehiculoOperativo[]> }) {
 }
 
 function Incidencias({ snapshot, bloqueosCargados }: { snapshot: SnapshotSimulacion; bloqueosCargados: boolean }) {
-  const averiadas = snapshot.vehiculos.filter((v) => estaAveriado(v.estado));
-  const deTipo = (numero: string) => averiadas.filter((v) => v.tipoAveria?.startsWith(`TIPO${numero}`)).length;
+  const averias = snapshot.vehiculos.flatMap((v) => v.averia ?? []);
+  const enTaller = averias.filter((a) => a.enTaller).length;
   return (
     <Bloque titulo="Incidencias">
       <Fila k="Bloqueos activos" v={formatoEntero(snapshot.bloqueosActivos)} />
       {!bloqueosCargados && hayCorrida(snapshot) && <p className="text-[11px] text-texto2">Cargando el trazado de los bloqueos…</p>}
-      {['1', '2', '3'].map((numero) => (
-        <Fila key={numero} k={`Averías tipo ${numero}`} v={formatoEntero(deTipo(numero))} claseValor={deTipo(numero) ? '!text-ambar' : ''} />
-      ))}
+      {ORDEN_AVERIAS.map((tipo) => {
+        const cantidad = averias.filter((a) => a.tipo === tipo).length;
+        return <Fila key={tipo} k={`Averías tipo ${AVERIAS[tipo].numero}`} v={formatoEntero(cantidad)} claseValor={cantidad ? 'font-bold' : ''} />;
+      })}
+      <Fila k="Unidades en taller" v={formatoEntero(enTaller)} />
       <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1">
         <Enlace alPulsar={() => navegar({ nombre: 'mantenimiento', pestana: 'bloqueos' })}>Gestionar bloqueos</Enlace>
         <Enlace alPulsar={() => navegar({ nombre: 'mantenimiento', pestana: 'vehiculos' })}>Averías y mantenimientos</Enlace>

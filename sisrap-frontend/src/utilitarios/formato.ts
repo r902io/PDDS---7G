@@ -66,6 +66,14 @@ export function formatoFechaHora(iso: string | null | undefined): string {
   return p ? `${dos(p.dia)}/${dos(p.mes)}/${p.anio} ${dos(p.hora)}:${dos(p.minuto)}` : NO_DISPONIBLE;
 }
 
+/** Hora, con la fecha solo si no es la del reloj simulado. */
+export function horaEnContexto(iso: string | null | undefined, fechaReloj: string | null): string {
+  const p = partesFechaHora(iso);
+  if (!p) return 'Sin dato';
+  if (iso?.slice(0, 10) === fechaReloj) return formatoHora(iso);
+  return `${dos(p.dia)}/${dos(p.mes)} ${formatoHora(iso)}`;
+}
+
 const DIAS_SEMANA = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
 
 /** Nombre del día de la semana de una fecha local. */

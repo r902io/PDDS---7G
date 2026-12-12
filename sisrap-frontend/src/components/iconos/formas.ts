@@ -65,23 +65,22 @@ export const FORMAS = {
     { d: circ(0, 0, 6.6), relleno: '#ef4444', trazo: BORDE, grosor: 1.3 },
     { d: 'M-3.9 -1.2 H3.9 V1.2 H-3.9 Z', relleno: '#ffffff' },
   ],
-  /** Avería: triángulo de advertencia ámbar. */
-  /** Avería Tipo 1: Leve (Inoperatividad 2h, in situ). Triángulo Ámbar. */
+  // Averías: triángulo con el número del tipo. El tamaño y la intensidad del
+  // color crecen con la gravedad; el borde blanco los separa de rutas y unidades.
   averiaTipo1: [
-    { d: 'M0 -7.2 L6.8 4.6 L-6.8 4.6 Z', relleno: '#f59e0b', trazo: BORDE, grosor: 1.3 },
-    { d: 'M-0.8 -2.8 H0.8 V0.8 H-0.8 Z M-0.8 2.0 H0.8 V3.6 H-0.8 Z', relleno: '#1e1b4b' },
+    { d: 'M0 -8 L8 6 H-8 Z', relleno: '#ffffff', trazo: '#ffffff', grosor: 4 },
+    { d: 'M0 -8 L8 6 H-8 Z', relleno: '#F0ABFC', trazo: BORDE, grosor: 1.4 },
+    { d: 'M-1.5 -1.3 L0.3 -2.6 V3.8', trazo: '#3B0764', grosor: 1.9 },
   ],
-
-  /** Avería Tipo 2: Moderada (Hasta fin del sig. turno / Trasvase 4h + Almacén Central). Triángulo Naranja. */
   averiaTipo2: [
-    { d: 'M0 -8.2 L7.8 5.4 L-7.8 5.4 Z', relleno: '#f97316', trazo: BORDE, grosor: 1.4 },
-    { d: 'M-2.2 -2.0 H-0.6 V1.0 H-2.2 Z M0.6 -2.0 H2.2 V1.0 H0.6 Z M-0.8 2.2 H0.8 V3.8 H-0.8 Z', relleno: '#0f172a' },
+    { d: 'M0 -8.8 L8.8 6.6 H-8.8 Z', relleno: '#ffffff', trazo: '#ffffff', grosor: 4 },
+    { d: 'M0 -8.8 L8.8 6.6 H-8.8 Z', relleno: '#D946EF', trazo: BORDE, grosor: 1.4 },
+    { d: 'M-2 -1.4 C-1.8 -3.4 2 -3.4 2 -1 C2 0.8 -2 2.2 -2.1 4.2 H2.2', trazo: '#ffffff', grosor: 1.9 },
   ],
-
-  /** Avería Tipo 3: Grave (Inoperatividad 2 días / Trasvase 4h + Taller/Central). Triángulo Rojo Carmín con Borde Blanco. */
   averiaTipo3: [
-    { d: 'M0 -9.2 L8.8 6.2 L-8.8 6.2 Z', relleno: '#e11d48', trazo: '#ffffff', grosor: 1.5 },
-    { d: 'M-1.1 -3.8 H1.1 V0.8 H-1.1 Z M-1.1 2.2 H1.1 V4.2 H-1.1 Z', relleno: '#ffffff' },
+    { d: 'M0 -9 L9 7 H-9 Z', relleno: '#ffffff', trazo: '#ffffff', grosor: 5.6 },
+    { d: 'M0 -9 L9 7 H-9 Z', relleno: '#A21CAF', trazo: BORDE, grosor: 1.4 },
+    { d: 'M-2.1 -2 C-1.4 -3.6 2 -3.4 2 -1.3 C2 0.3 0.4 0.8 -0.5 0.8 C0.6 0.8 2.3 1.2 2.3 2.8 C2.3 5 -1.6 5.1 -2.3 3.4', trazo: '#ffffff', grosor: 1.9 },
   ],
   /** Mantenimiento preventivo: cuadrado celeste con una llave. Distinto de la avería. */
   mantenimiento: [

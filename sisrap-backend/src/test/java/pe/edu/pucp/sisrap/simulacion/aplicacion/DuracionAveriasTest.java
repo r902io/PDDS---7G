@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -27,6 +28,7 @@ import pe.edu.pucp.sisrap.flota.dominio.TipoAveria;
 import pe.edu.pucp.sisrap.geografia.dominio.Nodo;
 import pe.edu.pucp.sisrap.pedido.dominio.Pedido;
 import pe.edu.pucp.sisrap.pedido.dominio.TipoPrioridad;
+import pe.edu.pucp.sisrap.simulacion.dominio.AveriaSnapshot;
 import pe.edu.pucp.sisrap.simulacion.dominio.ConfiguracionSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.EscenarioSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.EstadoSimulacion;
@@ -152,6 +154,45 @@ class DuracionAveriasTest {
         assertEnCentral();
         assertTrue(repositorio.reencolados.contains(1L), "el pedido debe quedar disponible para otra unidad");
         assertTrue(repositorio.entregados.isEmpty());
+    }
+
+    // ------------------------------------------------------------------
+    // Lo que se informa a la pantalla
+    // ------------------------------------------------------------------
+
+    @Test
+    void informaLaAveriaConSusMomentosYElPasoAlTaller() {
+        iniciarConPedidoLejano(ParametrosAverias.predeterminados(), hora(6, 30));
+        avanzarHasta(hora(7, 20));
+        assertNull(unidad().averia());
+        registrar(TipoAveria.TIPO2_INTERMEDIA);
+        VehiculoSnapshot averiada = unidad();
+
+        assertEquals(new AveriaSnapshot(TipoAveria.TIPO2_INTERMEDIA, hora(7, 20), hora(11, 20), hora(23, 0),
+                false, averiada.x(), averiada.y()), averiada.averia());
+
+        avanzarHasta(hora(11, 20));
+        AveriaSnapshot enTaller = unidad().averia();
+        assertTrue(enTaller.enTaller());
+        assertEnCentral();
+        assertEquals(averiada.x() + "," + averiada.y(), enTaller.x() + "," + enTaller.y(),
+                "conserva el lugar donde ocurrió");
+
+        avanzarHasta(hora(23, 0));
+        assertNull(unidad().averia());
+    }
+
+    @Test
+    void laAveriaTipo1NoPasaPorElTaller() {
+        iniciarConPedidoLejano(ParametrosAverias.predeterminados(), hora(6, 30));
+        avanzarHasta(hora(7, 20));
+        registrar(TipoAveria.TIPO1_MENOR);
+        avanzarHasta(hora(9, 19));
+
+        AveriaSnapshot averia = unidad().averia();
+        assertEquals(hora(9, 20), averia.finInmovilizacion());
+        assertEquals(hora(9, 20), averia.horaRetornoEstimada());
+        assertFalse(averia.enTaller());
     }
 
     // ------------------------------------------------------------------

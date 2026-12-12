@@ -4,6 +4,7 @@
  */
 import type { TipoAveria, VehiculoSnapshot, TipoFlota, SemaforoFiltro, VehiculoOperativo } from '../types/api';
 import type { NombreForma } from '../components/iconos/formas';
+import { AVERIAS } from './averias';
 import { horasEntre } from './formato';
 
 export type TipoVehiculo = 'AUTO' | 'MOTO' | 'BICICLETA';
@@ -106,43 +107,10 @@ export function estaAveriado(estado: string | null | undefined): boolean {
 export function estaEnMantenimiento(estado: string | null | undefined): boolean {
   return estado === 'EN_MANTENIMIENTO';
 }
-/**
- * Retorna la forma de la avería según el tipo (1 = Leve 2h, 2 = Moderada sig. turno, 3 = Grave 2 días).
- */
-export function obtenerFormaAveria(tipoAveria?: TipoAveria | string | number | null): NombreForma {
-  if (!tipoAveria) return 'averiaTipo1';
-  const val = String(tipoAveria).toUpperCase();
-  if (val.includes('3') || val.includes('MAYOR')) return 'averiaTipo3';
-  if (val.includes('2') || val.includes('INTERMEDIA')) return 'averiaTipo2';
-  return 'averiaTipo1';
+/** Forma del marcador. Los nombres, colores y reglas de cada tipo están en averias.ts. */
+export function obtenerFormaAveria(tipo?: TipoAveria | null): NombreForma {
+  return AVERIAS[tipo ?? 'TIPO1_MENOR'].forma;
 }
-export function obtenerEtiquetaAveria(tipoAveria?: string | number | null): string {
-  if (!tipoAveria) return 'Tipo 1 (Leve - 2h)';
-  const val = String(tipoAveria).toUpperCase();
-  if (val.includes('3') || val.includes('MAYOR')) return 'Tipo 3 (Grave - 2 días)';
-  if (val.includes('2') || val.includes('INTERMEDIA')) return 'Tipo 2 (Moderada - Sig. turno)';
-  return 'Tipo 1 (Leve - 2h)';
-}
-
-export function resolverFormaAveria(
-    tipoAveria?: string | number | null
-): 'averiaTipo1' | 'averiaTipo2' | 'averiaTipo3' {
-  if (!tipoAveria) return 'averiaTipo1';
-
-  const val = String(tipoAveria).toUpperCase();
-  if (val.includes('3') || val.includes('MAYOR')) return 'averiaTipo3';
-  if (val.includes('2') || val.includes('INTERMEDIA')) return 'averiaTipo2';
-  return 'averiaTipo1';
-}
-/**
- * Retorna el código Hexadecimal asociado al tipo de avería para insignias y tablas.
- */
-export function obtenerColorAveriaHex(tipoAveria?: string | null): string {  const num = Number(tipoAveria);
-  if (num === 3) return '#e11d48'; // Rojo Carmín
-  if (num === 2) return '#f97316'; // Naranja
-  return '#f59e0b';               // Ámbar
-}
-
 
 /**
  * Calcula el estado de semáforo/ocupación de un vehículo según su carga actual y capacidad.

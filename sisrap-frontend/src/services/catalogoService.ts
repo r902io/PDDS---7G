@@ -8,6 +8,7 @@ import type {
   MapaCiudad,
   PaginaPedidos,
   PedidoOperativo,
+  TipoAveria,
   VehiculoOperativo,
 } from '../types/api';
 import { apiFetch } from './apiClient';
@@ -30,6 +31,14 @@ export const catalogoService = {
     return apiFetch<AveriaVehiculo[]>(`/api/vehiculos/${encodeURIComponent(idVehiculo)}/averias`, {
       autenticar: false,
       senal,
+    });
+  },
+
+  /** El servidor fija la ocurrencia en su reloj simulado y calcula el retorno con las reglas del escenario. */
+  registrarAveria(idVehiculo: string, tipoAveria: TipoAveria, fechaOcurrencia: string): Promise<AveriaVehiculo> {
+    return apiFetch<AveriaVehiculo>(`/api/vehiculos/${encodeURIComponent(idVehiculo)}/averias`, {
+      metodo: 'POST',
+      cuerpo: { tipoAveria, fechaOcurrencia, horaRetornoEstimada: null },
     });
   },
 

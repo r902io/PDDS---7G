@@ -1,6 +1,8 @@
 import { useRangosSemaforo, clasificarVehiculo, filtrarPorRangos } from '../../estado/SemaforoVehiculos';
 import { memo, useMemo, useState } from 'react';
 import type { VehiculoSnapshot } from '../../types/api';
+import { etiquetaAveria } from '../../utilitarios/averias';
+import { InsigniaAveria } from '../averias/InsigniaAveria';
 import { BotonesSemaforo, BotonesTipoUnidad } from './BotonesSemaforo';
 import { IndicadorSemaforoGlobal } from './IndicadorSemaforoGlobal';
 import type { SemaforoFiltro } from '../../types/api';
@@ -11,6 +13,7 @@ import { COLOR_SEMAFORO, describirNivel } from '../../utilitarios/semaforo';
 import {
   CAMPOS_ORDEN_UNIDADES,
   colorDeVehiculo,
+  estaEnMantenimiento,
   etiquetaEstadoVehiculo,
   ordenarUnidades,
   ocupacionVehiculo,
@@ -327,6 +330,8 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, vehiculo
                       <div className="font-mono text-[10px] text-texto2 whitespace-nowrap" title="Paquetes a bordo y capacidad">
                         {formatoEntero(v.cargaActualPaquetes ?? 0)}/{formatoEntero(v.capacidadPaquetes ?? 0)}
                       </div>
+                      {v.averia && <InsigniaAveria averia={v.averia} titulo={etiquetaAveria(v.averia, reloj)} />}
+                      {estaEnMantenimiento(v.estado) && <div className="whitespace-nowrap text-[10px] text-[#38bdf8]">En mantenim.</div>}
                     </td>
                     <CeldaOcupacion v={v} />
                     <CeldaHora iso={v.horaSalida} fechaReloj={fechaReloj} />

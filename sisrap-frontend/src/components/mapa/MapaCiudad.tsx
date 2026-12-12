@@ -1,5 +1,5 @@
 import { memo, type ReactNode } from 'react';
-import { FiltroFlujoVisual } from '../../estado/SimulacionContext';
+import { FiltroFlujoVisual, useSimulacion } from '../../estado/SimulacionContext';
 import type { AlmacenOperativo, BloqueoRespuesta, PedidoOperativo, VehiculoSnapshot } from '../../types/api';
 import { useMapCanvas, type Dimensiones, type Objetivo, type Seleccion } from '../../hooks/useMapaOperacion';
 import type { PantallaCompleta } from '../../hooks/usePantallaCompleta';
@@ -18,6 +18,7 @@ import {
     tipoDesdeCodigo,
 } from '../../utilitarios/vehiculos';
 import { esIlimitado } from '../../utilitarios/almacenes';
+import { etiquetaAveria } from '../../utilitarios/averias';
 import type { RutaDestacada } from '../../utilitarios/envios';
 import type { CanalReloj } from '../../utilitarios/canalReloj';
 
@@ -113,6 +114,7 @@ function Tooltip({
     almacenes: AlmacenOperativo[];
     pedidos: PedidoOperativo[];
 }) {
+    const reloj = useSimulacion().snapshot?.relojSimulado ?? null;
     const estilo = { left: x + 14, top: y + 14 };
     const clase =
         'absolute z-30 pointer-events-none max-w-[300px] bg-[#0d1729] border border-mint rounded-lg px-3 py-2 text-xs shadow-2xl';
@@ -127,7 +129,7 @@ function Tooltip({
                 <Tabla
                     filas={[
                         ['Tipo', tipo ? ETIQUETA_TIPO[tipo] : NO_DISPONIBLE],
-                        ['Estado', etiquetaEstadoVehiculo(v.estado)],
+                        ['Estado', v.averia ? etiquetaAveria(v.averia, reloj) : etiquetaEstadoVehiculo(v.estado)],
                         ['Carga a bordo', `${formatoEntero(v.cargaActualPaquetes ?? 0)} / ${formatoEntero(v.capacidadPaquetes ?? 0)} paquetes`],
                         ['Pedido objetivo', v.pedidoObjetivo != null ? String(v.pedidoObjetivo) : 'Sin pedido asignado'],
                         ['Coordenadas', formatoCoordenada(v.x, v.y)],

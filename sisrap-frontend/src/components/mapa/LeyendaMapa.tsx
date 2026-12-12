@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
-import { useRangosAlmacenes, useRangosSemaforo } from '../../estado/SemaforoVehiculos';
+import { useParametrosAverias, useRangosAlmacenes, useRangosSemaforo } from '../../estado/SemaforoVehiculos';
+import { AVERIAS, ORDEN_AVERIAS, reglaCortaAveria } from '../../utilitarios/averias';
 import { COLOR_TIPO } from '../../utilitarios/vehiculos';
 import type { NombreForma } from '../iconos/formas';
 import { IconoMapaSvg } from '../iconos';
@@ -9,6 +10,7 @@ import { NivelesSemaforo } from '../panel/BotonesSemaforo';
 export function LeyendaMapa() {
   const rangosUnidades = useRangosSemaforo();
   const rangosAlmacenes = useRangosAlmacenes();
+  const averias = useParametrosAverias();
   return (
     <div className="space-y-3">
       <Seccion titulo="Unidades y almacenes">
@@ -29,11 +31,17 @@ export function LeyendaMapa() {
         </div>
       </section>
       <Seccion titulo="Incidencias">
-        <Simbolo forma="averiaTipo1" texto="Avería tipo 1" />
-        <Simbolo forma="averiaTipo2" texto="Avería tipo 2" />
-        <Simbolo forma="averiaTipo3" texto="Avería tipo 3" />
         <Simbolo forma="mantenimiento" texto="En mantenimiento" />
         <Simbolo forma="bloqueo" texto="Tramo bloqueado" />
+        <Elemento icono={<IconoMapaSvg forma="averiaTipo2" tamano={15} />} texto="Averiadas en el almacén" />
+        {ORDEN_AVERIAS.map((tipo) => (
+          <div key={tipo} className="col-span-full">
+            <Elemento
+              icono={<IconoMapaSvg forma={AVERIAS[tipo].forma} tamano={24} />}
+              texto={<><span className="text-texto">{AVERIAS[tipo].nombre}:</span> {reglaCortaAveria(tipo, averias)}</>}
+            />
+          </div>
+        ))}
       </Seccion>
       <Seccion titulo="Pedidos y rutas">
         <Elemento icono={<Linea color={COLOR_TIPO.AUTO} />} texto="Ruta de un auto" />
@@ -59,11 +67,11 @@ function Seccion({ titulo, children }: { titulo: string; children: ReactNode }) 
   );
 }
 
-function Elemento({ icono, texto }: { icono: ReactNode; texto: string }) {
+function Elemento({ icono, texto }: { icono: ReactNode; texto: ReactNode }) {
   return (
     <div className="flex items-center gap-1.5 text-texto2">
       <span className="flex h-[22px] w-[22px] shrink-0 items-center justify-center">{icono}</span>
-      {texto}
+      <span>{texto}</span>
     </div>
   );
 }

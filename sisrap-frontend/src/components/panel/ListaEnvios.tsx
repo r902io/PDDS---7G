@@ -4,13 +4,12 @@ import { simulacionService } from '../../services/simulacionService';
 import { useConsulta } from '../../hooks/useConsulta';
 import { usePreferencia } from '../../hooks/usePreferencia';
 import { Cargando, ErrorCarga } from '../ui/Avisos';
-import { formatoCoordenada, formatoEntero } from '../../utilitarios/formato';
+import { formatoCoordenada, formatoEntero, horaEnContexto } from '../../utilitarios/formato';
 import {
   ETIQUETA_ASIGNACION,
   esVigente,
   formatoProductos,
   formatoRuta,
-  horaEnContexto,
   rutaReal,
 } from '../../utilitarios/envios';
 import { colorDeVehiculo } from '../../utilitarios/vehiculos';
