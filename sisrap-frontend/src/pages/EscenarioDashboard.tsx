@@ -88,10 +88,15 @@ function OperacionConSemaforo() {
   const { snapshot, datosVigentes, recibidoEn, errorEstado } = sim;
   const activa = corridaActiva(snapshot);
   const corrida = hayCorrida(snapshot);
+  // El backend calcula este estado con las horas de turno y alimentación
+  // configuradas en la base de datos; la vista no vuelve a inferir horarios.
+  const enRefrigerio = (snapshot as (SnapshotSimulacion & { enRefrigerio?: boolean }) | null)?.enRefrigerio === true;
+  const mostrarRefrigerio = corrida && datosVigentes && enRefrigerio;
 
-  const angosta = typeof window !== 'undefined' && window.innerWidth < 1024;
-  const [izqColapsado, setIzqColapsado] = useState(angosta);
-  const [derColapsado, setDerColapsado] = useState(angosta);
+  // Al entrar en una corrida, el mapa ocupa el área principal. Los paneles
+  // laterales se abren solo cuando el usuario los solicita.
+  const [izqColapsado, setIzqColapsado] = useState(true);
+  const [derColapsado, setDerColapsado] = useState(true);
   const [seleccion, setSeleccion] = useState<Seleccion>(null);
   const alternarSeleccion = useCallback((siguiente: Seleccion) => {
     setSeleccion(actual => {
@@ -268,6 +273,7 @@ function OperacionConSemaforo() {
             alSeleccionar={alternarSeleccion}
             atenuado={corrida && !datosVigentes}
             animar={snapshot.estado === 'EJECUTANDO'}
+            refrigerio={mostrarRefrigerio}
             rutasDestacadas={rutasDestacadas}
           />
           {pedidoResaltado != null && (
@@ -690,7 +696,7 @@ function PanelParametros({
                                   activo ? 'bg-azul border-azul text-white' : 'bg-panel border-borde text-texto2 hover:bg-panel2'
                               }`}
                           >
-                            {tipo === 'AUTO' ? '🚗 Auto' : tipo === 'MOTO' ? '🏍️ Moto' : '🚲 Bici'}
+                            {tipo === 'AUTO' ? 'Auto' : tipo === 'MOTO' ? 'Moto' : 'Bicicleta'}
                           </button>
                       );
                     })}
@@ -702,10 +708,10 @@ function PanelParametros({
                   <span className="text-[10px] font-bold text-texto2 block mb-1">Estado de carga:</span>
                   <div className="flex gap-1">
                     {[
-                      { id: 'VERDE', label: 'Baja', color: 'bg-mint' },
-                      { id: 'AMARILLO', label: 'Media', color: 'bg-ambar' },
-                      { id: 'ROJO', label: 'Alta', color: 'bg-rojo' },
-                      { id: 'VACIO', label: 'Vacío', color: 'bg-texto2' },
+                      { id: 'VERDE', label: 'Baja', textColor: 'text-mint' },
+                      { id: 'AMARILLO', label: 'Media', textColor: 'text-ambar' },
+                      { id: 'ROJO', label: 'Alta', textColor: 'text-rojo' },
+                      { id: 'VACIO', label: 'Vacío', textColor: 'text-texto2' },
                     ].map((item) => {
                       const activo = filtros.semaforoVehiculos.includes(item.id as SemaforoFiltro);
                       return (
@@ -714,11 +720,10 @@ function PanelParametros({
                               aria-pressed={activo}
                               type="button"
                               onClick={() => onToggleSemaforoVehiculo(item.id as SemaforoFiltro)}
-                              className={`flex-1 flex items-center justify-center gap-1 py-1 rounded text-[10px] font-semibold border transition-colors ${
-                                  activo ? 'bg-panel border-texto text-texto shadow-sm' : 'bg-panel border-borde text-texto2 opacity-50'
-                              }`}
+                              className={`flex-1 flex items-center justify-center py-1 rounded text-[10px] font-semibold border transition-colors ${
+                                  activo ? 'bg-panel border-texto shadow-sm' : 'bg-panel border-borde opacity-70'
+                              } ${item.textColor}`}
                           >
-                            <span className={`w-1.5 h-1.5 rounded-full ${item.color}`} />
                             {item.label}
                           </button>
                       );

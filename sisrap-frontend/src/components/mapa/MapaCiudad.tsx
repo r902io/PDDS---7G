@@ -29,12 +29,11 @@ interface Props {
     alSeleccionar: (s: Seleccion) => void;
     atenuado: boolean;
     animar: boolean;
+    refrigerio?: boolean;
     rutasDestacadas?: RutaDestacada[];
     vehiculoVisible?: (vehiculo: VehiculoSnapshot) => boolean;
 }
 
-
-let preferenciaLeyendaAbierta = true;
 
 const SIN_RUTAS: RutaDestacada[] = [];
 
@@ -46,11 +45,12 @@ export const MapaCiudad = memo(function MapaCiudad(props: Props) {
 
 function MapaCiudadCanvas(props: Props) {
     const { canvasRef, rutasCanvasRef, vehiculosCanvasRef, almacenesCanvasRef, hover, cursorKm, zoom, encuadrar, acercar, alejar, manejadores } = useMapCanvas({ ...props, rutasDestacadas: props.rutasDestacadas ?? SIN_RUTAS });
-    const [leyendaAbierta, setLeyendaAbierta] = useState(preferenciaLeyendaAbierta);
+    const [leyendaAbierta, setLeyendaAbierta] = useState(false);
 
 
     return (
-        <div className="relative w-full h-full overflow-hidden bg-bg">
+        <div className={`relative w-full h-full overflow-hidden bg-bg ${props.refrigerio ? 'ring-2 ring-inset ring-amber-300/50' : ''}`}>
+
             <canvas
                 ref={canvasRef}
                 className="absolute inset-0 z-0 block touch-none cursor-crosshair"
@@ -63,14 +63,33 @@ function MapaCiudadCanvas(props: Props) {
             <canvas ref={vehiculosCanvasRef} className="absolute inset-0 z-[2] pointer-events-none" aria-hidden="true" />
             <canvas ref={almacenesCanvasRef} className="absolute inset-0 z-[3] pointer-events-none" aria-hidden="true" />
 
+            {props.refrigerio && (
+                <>
+                    <div className="absolute inset-0 z-[4] pointer-events-none bg-amber-300/[0.075]" aria-hidden="true" />
+                    <div className="absolute left-1/2 top-4 z-[11] w-[min(92%,440px)] -translate-x-1/2 pointer-events-none">
+                        <div className="flex items-center gap-3 rounded-xl border border-amber-300/70 bg-[#211a10]/95 px-4 py-3 text-amber-100 shadow-xl shadow-black/30 backdrop-blur-sm">
+                            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-amber-300/15 text-amber-300" aria-hidden="true">
+                                <svg viewBox="0 0 32 32" className="h-7 w-7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M7 3v9M11 3v9M15 3v9M7 12h8M11 12v17" />
+                                    <path d="M23 3c-3 4-4 8-4 12h4v16M23 3v28" />
+                                </svg>
+                            </span>
+                            <div className="min-w-0">
+                                <p className="text-xs font-extrabold uppercase tracking-[0.12em] text-amber-300">Horario de refrigerio</p>
+                                <p className="mt-0.5 text-xs leading-snug text-amber-50/90">Las unidades están en pausa. La operación se reanuda al finalizar el descanso.</p>
+                            </div>
+                        </div>
+                    </div>
+                </>
+            )}
 
             {/* Leyenda */}
-            <div className="absolute left-2.5 top-2.5 z-10 bg-panel/95 border border-borde rounded-lg px-3 py-2 text-xs max-w-[340px]">
+            <div className="absolute left-2.5 top-2.5 z-10 bg-panel/95 border border-borde rounded-lg px-3 py-2 text-xs max-w-[390px]">
                 <div className="flex items-center gap-2">
                     <span className="text-[11px] uppercase tracking-wider text-texto2 font-semibold">Leyenda</span>
                     <button
                         className="ml-auto text-[11px] text-texto2 border border-borde rounded px-1.5 py-0.5 hover:text-texto"
-                        onClick={() => { preferenciaLeyendaAbierta = !leyendaAbierta; setLeyendaAbierta(preferenciaLeyendaAbierta); }}
+                        onClick={() => setLeyendaAbierta(abierta => !abierta)}
                         aria-expanded={leyendaAbierta}
                     >
                         {leyendaAbierta ? 'Ocultar' : 'Mostrar'}
@@ -87,7 +106,11 @@ function MapaCiudadCanvas(props: Props) {
                             <ItemLeyenda forma="destinoCliente" color={COLOR_TIPO.AUTO} texto="Destino de ruta" />
                             <span className="text-ambar">● Pedido pendiente</span>
                             <span className="text-azul">● Pedido en ruta</span>
-                            <ItemLeyenda forma="averiaTipo1" texto="Unidad averiada" />
+                            <div className="col-span-2 flex flex-col gap-y-1">
+                                <ItemLeyenda forma="averiaTipo1" texto="Avería tipo 1 · Leve" />
+                                <ItemLeyenda forma="averiaTipo2" texto="Avería tipo 2 · Moderada" />
+                                <ItemLeyenda forma="averiaTipo3" texto="Avería tipo 3 · Grave" />
+                            </div>
                             <ItemLeyenda forma="bloqueo" texto="Tramo bloqueado" />
                             <ItemLeyenda forma="mantenimiento" texto="En mantenimiento" />
                             <LineaLeyenda texto="Ruta real del envío" />
@@ -102,10 +125,6 @@ function MapaCiudadCanvas(props: Props) {
                                 Unidades en un nodo
                             </div>
                         </div>
-                        <p className="mt-1.5 pt-1.5 border-t border-borde text-[11px] text-texto2 leading-snug">
-                            La cifra sobre un almacén indica cuántas unidades están <b className="text-texto">dentro</b> de él.
-                            Pase el cursor sobre una unidad o su ruta para resaltarla; haga clic para abrir su detalle y vuelva a pulsar para cerrarlo.
-                        </p>
                     </>
                 )}
             </div>
@@ -185,10 +204,10 @@ function LineaLeyenda({ texto, discontinua = false }: { texto: string; discontin
     );
 }
 
-function ItemLeyenda({ forma, color, texto }: { forma: Parameters<typeof IconoMapaSvg>[0]['forma']; color?: string; texto: string }) {
+function ItemLeyenda({ forma, color, texto, tamano = 22 }: { forma: Parameters<typeof IconoMapaSvg>[0]['forma']; color?: string; texto: string; tamano?: number }) {
     return (
-        <div className="flex items-center gap-1.5 text-texto2 whitespace-nowrap">
-            <IconoMapaSvg forma={forma} color={color} tamano={22} />
+        <div className="flex items-center gap-1.5 text-texto2 text-[11px] leading-tight">
+            <IconoMapaSvg forma={forma} color={color} tamano={tamano} />
             {texto}
         </div>
     );

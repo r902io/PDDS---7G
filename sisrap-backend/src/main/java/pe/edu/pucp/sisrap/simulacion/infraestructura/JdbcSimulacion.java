@@ -48,6 +48,7 @@ import pe.edu.pucp.sisrap.pedido.dominio.Pedido;
 import pe.edu.pucp.sisrap.pedido.dominio.PedidoOperativo;
 import pe.edu.pucp.sisrap.pedido.dominio.TipoPrioridad;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.ContextoPlanificacion;
+import pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.Ruta;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.Solucion;
 import pe.edu.pucp.sisrap.simulacion.dominio.ConfiguracionSimulacion;
@@ -73,6 +74,8 @@ public class JdbcSimulacion implements RepositorioSimulacion {
 
     private final DataSource fuente;
     private final pe.edu.pucp.sisrap.configuracionoperativa.infraestructura.JdbcConfiguracionEscenario escenarios;
+    private pe.edu.pucp.sisrap.configuracionoperativa.infraestructura.JdbcConfiguracionEscenario.ParametrosAverias parametrosAverias =
+            pe.edu.pucp.sisrap.configuracionoperativa.infraestructura.JdbcConfiguracionEscenario.ParametrosAverias.predeterminados();
 
     @Value("${sisrap.simulacion.archivos-dir:${SISRAP_DATOS_DIR:datos-caso}}")
     private String directorioHistoricos = "";
@@ -204,7 +207,7 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                         instantes.add(averia.fechaOcurrencia());
                         if (averia.horaRetornoEstimada() != null) instantes.add(averia.horaRetornoEstimada());
                         if (averia.tipoAveria() != TipoAveria.TIPO1_MENOR) {
-                            instantes.add(averia.fechaOcurrencia().plusHours(4));
+                            instantes.add(averia.fechaOcurrencia().plusMinutes(Math.round(parametrosAverias.horasAntesTrasladoCentral() * 60)));
                         }
                     }
                 }
@@ -324,10 +327,14 @@ public class JdbcSimulacion implements RepositorioSimulacion {
         }
 
         escenarios.asegurar();
+        parametrosAverias = escenarios.consultar(configuracion.escenario()).parametrosAverias();
         try (Connection cn = fuente.getConnection()) {
             EsquemaDatosSimulacion.asegurar(cn);
             cn.setAutoCommit(false);
             try {
+                // La jornada y el refrigerio se leen de la misma configuración
+                // operativa que utiliza la planificación de cada corrida.
+                cargarHorariosJornada(cn);
                 // El modelo se calcula antes de limpiar; si faltan insumos se aborta sin borrar.
                 inicializarModeloDemanda(cn, configuracion);
 
@@ -371,6 +378,34 @@ public class JdbcSimulacion implements RepositorioSimulacion {
         } catch (SQLException e) {
             limpiarDemandaSimulada();
             throw new IllegalStateException("No se pudo preparar la simulación", e);
+        }
+    }
+
+    private void cargarHorariosJornada(Connection cn) throws SQLException {
+        List<JornadaOperativa.HorarioTurno> turnos = new ArrayList<>();
+        try (PreparedStatement ps = cn.prepareStatement("""
+                SELECT hora_inicio, hora_fin, hora_alimentacion
+                FROM turno
+                ORDER BY hora_inicio
+                """);
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                Time inicio = rs.getTime("hora_inicio");
+                Time fin = rs.getTime("hora_fin");
+                Time alimentacion = rs.getTime("hora_alimentacion");
+                if (inicio == null || fin == null) {
+                    throw new SQLException("Cada turno debe tener hora de inicio y fin configuradas");
+                }
+                turnos.add(new JornadaOperativa.HorarioTurno(
+                        inicio.toLocalTime(),
+                        fin.toLocalTime(),
+                        alimentacion == null ? null : alimentacion.toLocalTime()));
+            }
+        }
+        try {
+            JornadaOperativa.configurar(turnos);
+        } catch (IllegalArgumentException ex) {
+            throw new SQLException("La configuración de turnos o refrigerios no es válida: " + ex.getMessage(), ex);
         }
     }
 
@@ -3070,7 +3105,7 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                     LocalDateTime ocurrencia = rs.getTimestamp("fecha_ocurrencia")
                             .toLocalDateTime();
                     boolean trasladoCentral = tipo != TipoAveria.TIPO1_MENOR
-                            && !reloj.isBefore(ocurrencia.plusHours(4));
+                            && !reloj.isBefore(ocurrencia.plusMinutes(Math.round(parametrosAverias.horasAntesTrasladoCentral() * 60)));
                     int x = trasladoCentral ? central[0] : rs.getInt("ubicacion_x");
                     int y = trasladoCentral ? central[1] : rs.getInt("ubicacion_y");
                     salida.putIfAbsent(rs.getString("id_vehiculo"),

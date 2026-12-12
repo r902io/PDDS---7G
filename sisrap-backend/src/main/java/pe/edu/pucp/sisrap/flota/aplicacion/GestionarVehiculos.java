@@ -1,10 +1,8 @@
 package pe.edu.pucp.sisrap.flota.aplicacion;
 
 import java.time.LocalDateTime;
-import java.time.LocalTime;
 
 import java.util.List;
-import pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa;
 import java.util.NoSuchElementException;
 
 import org.springframework.stereotype.Service;
@@ -91,21 +89,7 @@ public final class GestionarVehiculos {
         exigirSimulacionActiva();
         return motor.registrarAveriaVehiculo(idVehiculo, instante ->
                 repositorio.registrarAveria(idVehiculo, tipo, instante,
-                        calcularRetornoAveria(tipo, instante)));
-    }
-
-    private static LocalDateTime calcularRetornoAveria(
-            TipoAveria tipo, LocalDateTime ocurrencia) {
-        return switch (tipo) {
-            case TIPO1_MENOR -> ocurrencia.plusHours(2);
-            case TIPO2_INTERMEDIA -> JornadaOperativa.finTurno(ocurrencia).plusHours(8);
-            case TIPO3_MAYOR -> {
-                LocalDateTime plazo = ocurrencia.plusDays(2);
-                LocalDateTime retorno = plazo.toLocalDate().atTime(LocalTime.of(15, 0));
-                if (retorno.isBefore(plazo)) retorno = retorno.plusDays(1);
-                yield retorno;
-            }
-        };
+                        motor.calcularRetornoAveria(tipo, instante)));
     }
 
     public AveriaVehiculo resolverAveria(

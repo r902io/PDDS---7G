@@ -17,7 +17,8 @@ public record SnapshotSimulacion(
         List<VehiculoSnapshot> vehiculos,
         String mensaje,
         IndicadoresOperacion indicadores,
-        long revisionOperativa
+        long revisionOperativa,
+        boolean enRefrigerio
 ) {
 
     public SnapshotSimulacion {
@@ -57,7 +58,8 @@ public record SnapshotSimulacion(
                 List.of(),
                 null,
                 IndicadoresOperacion.vacios(),
-                0L
+                0L,
+                false
         );
     }
 }

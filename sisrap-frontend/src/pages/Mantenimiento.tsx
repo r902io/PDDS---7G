@@ -171,9 +171,9 @@ function EstadoConsulta({ error, cargando, vacio, recargar }: { error: string | 
 // ---------------------------------------------------------------------------
 
 const ETIQUETA_AVERIA: Record<TipoAveria, string> = {
-  TIPO1_MENOR: 'Tipo 1 · menor',
-  TIPO2_INTERMEDIA: 'Tipo 2 · intermedia',
-  TIPO3_MAYOR: 'Tipo 3 · mayor',
+  TIPO1_MENOR: 'Tipo 1 · Leve',
+  TIPO2_INTERMEDIA: 'Tipo 2 · Moderada',
+  TIPO3_MAYOR: 'Tipo 3 · Grave',
 };
 
 function tonoEstadoVehiculo(e: string): 'ok' | 'aviso' | 'info' | 'neutro' {
@@ -451,7 +451,7 @@ function FichaVehiculo({ id, cerrar, alCambiar }: { id: string; cerrar: () => vo
                 {averias.datos.map((a) => (
                   <li key={a.idIncidencia} className="bg-bg border border-borde rounded-md px-3 py-2 text-xs">
                     <div className="flex items-center gap-2">
-                      <IconoMapaSvg forma={obtenerFormaAveria(a.tipoAveria)} tamano={18} />
+                      <IconoMapaSvg forma={obtenerFormaAveria(a.tipoAveria)} tamano={24} />
                       <span className="text-texto font-semibold">{ETIQUETA_AVERIA[a.tipoAveria] ?? a.tipoAveria}</span>
                       <span className="ml-auto"><Insignia texto={a.activa ? 'Activa' : 'Resuelta'} tono={a.activa ? 'aviso' : 'ok'} /></span>
                     </div>
@@ -623,9 +623,9 @@ function FormularioAveria({
           onChange={(e) => setTipo(e.target.value as TipoAveria)}
           className="bg-bg border border-borde rounded-md px-3 py-2 text-sm text-texto focus:outline-none focus:border-mint"
         >
-          <option value="TIPO1_MENOR">Tipo 1 · menor</option>
-          <option value="TIPO2_INTERMEDIA">Tipo 2 · intermedia</option>
-          <option value="TIPO3_MAYOR">Tipo 3 · mayor</option>
+          <option value="TIPO1_MENOR">Tipo 1 · Leve</option>
+          <option value="TIPO2_INTERMEDIA">Tipo 2 · Moderada</option>
+          <option value="TIPO3_MAYOR">Tipo 3 · Grave</option>
         </select>
       </label>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

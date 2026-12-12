@@ -3,6 +3,7 @@ package pe.edu.pucp.sisrap.simulacion.aplicacion;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -29,6 +30,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import pe.edu.pucp.sisrap.almacen.dominio.Almacen;
+import pe.edu.pucp.sisrap.configuracionoperativa.infraestructura.JdbcConfiguracionEscenario;
+import pe.edu.pucp.sisrap.configuracionoperativa.infraestructura.JdbcConfiguracionEscenario.ParametrosAverias;
 import pe.edu.pucp.sisrap.control.aplicacion.GestionarControlSimulacion;
 import pe.edu.pucp.sisrap.geografia.dominio.Nodo;
 import pe.edu.pucp.sisrap.flota.dominio.AveriaVehiculo;
@@ -70,13 +73,14 @@ public class MotorSimulacion {
     private static final String ALGORITMO_OPERATIVO = "GENETICO";
     private static final int INTERVALO_PLANIFICACION_MIN = 5;
     private static final int MAX_PEDIDOS_ANTICIPADOS = 60;
-    private static final double HORAS_TRASVASE = 0.5;
     private static final long CONSULTA_ENVIOS_RECIENTE_NS = TimeUnit.SECONDS.toNanos(30);
 
     private final RepositorioSimulacion repositorio;
     private final GestionarControlSimulacion control;
     private final SseSimulacion sse;
     private final ColaPersistenciaRecorridos colaPersistenciaRecorridos;
+    private final JdbcConfiguracionEscenario configuracionesEscenario;
+    private ParametrosAverias parametrosAverias = ParametrosAverias.predeterminados();
     private final String perfil;
     private final long tickMs;
 
@@ -171,6 +175,7 @@ public class MotorSimulacion {
             GestionarControlSimulacion control,
             SseSimulacion sse,
             ColaPersistenciaRecorridos colaPersistenciaRecorridos,
+            JdbcConfiguracionEscenario configuracionesEscenario,
             @Value("${sisrap.simulacion.perfil:BASE}") String perfil,
             @Value("${sisrap.simulacion.tick-ms:250}") long tickMs) {
 
@@ -178,6 +183,7 @@ public class MotorSimulacion {
         this.control = control;
         this.sse = sse;
         this.colaPersistenciaRecorridos = colaPersistenciaRecorridos;
+        this.configuracionesEscenario = configuracionesEscenario;
         this.perfil = perfil == null || perfil.isBlank() ? "BASE" : perfil.trim();
         if (tickMs < 100 || tickMs > 2000) {
             throw new IllegalArgumentException("sisrap.simulacion.tick-ms debe estar entre 100 y 2000 ms");
@@ -205,6 +211,7 @@ public class MotorSimulacion {
             throw new ConflictoSimulacionException("Ya existe una simulación activa");
         }
 
+        parametrosAverias = configuracionesEscenario.consultar(nuevaConfiguracion.escenario()).parametrosAverias();
         repositorio.prepararEjecucion(nuevaConfiguracion);
         repositorio.activarIncidenciasProgramadas(nuevaConfiguracion.fechaHoraInicio());
         repositorio.sincronizarDisponibilidad(nuevaConfiguracion.fechaHoraInicio());
@@ -330,6 +337,24 @@ public class MotorSimulacion {
 
     public SnapshotSimulacion estadoActual() {
         return snapshotActual;
+    }
+
+    /** Calcula la fecha de retorno conforme a los parámetros del escenario activo. */
+    public synchronized LocalDateTime calcularRetornoAveria(TipoAveria tipo, LocalDateTime ocurrencia) {
+        if (tipo == null || ocurrencia == null) {
+            throw new IllegalArgumentException("El tipo y la fecha de ocurrencia de la avería son obligatorios");
+        }
+        return switch (tipo) {
+            case TIPO1_MENOR -> ocurrencia.plusSeconds(Math.round(parametrosAverias.horasTipo1() * 3600));
+            case TIPO2_INTERMEDIA -> JornadaOperativa.finTurno(ocurrencia)
+                    .plusMinutes(Math.round(parametrosAverias.horasDespuesFinTurnoTipo2() * 60));
+            case TIPO3_MAYOR -> {
+                LocalDateTime plazo = ocurrencia.plusDays(parametrosAverias.diasTipo3());
+                LocalDateTime retorno = plazo.toLocalDate().atTime(LocalTime.parse(parametrosAverias.horaRetornoTipo3()));
+                if (retorno.isBefore(plazo)) retorno = retorno.plusDays(1);
+                yield retorno;
+            }
+        };
     }
 
     /**
@@ -491,7 +516,8 @@ public class MotorSimulacion {
             LocalDateTime evento=repositorio.proximoEvento(reloj,hasta);
             if(evento.isBefore(hasta)) hasta=evento;
             LocalDateTime turno=JornadaOperativa.inicioTurno(reloj);
-            for(LocalDateTime limite:List.of(turno.plusHours(4),turno.plusHours(5),turno.plusHours(8),
+            for(LocalDateTime limite:List.of(JornadaOperativa.inicioRefrigerio(turno),
+                    JornadaOperativa.finRefrigerio(turno), JornadaOperativa.finTurno(turno),
                     reloj.toLocalDate().atTime(23,59,59),reloj.toLocalDate().plusDays(1).atStartOfDay())) {
                 if(limite.isAfter(reloj)&&limite.isBefore(hasta)) hasta=limite;
             }
@@ -1613,7 +1639,7 @@ public class MotorSimulacion {
                     programarPlanificacionInmediata();
                 }
             } else if (!carga.trasladadaAlCentral
-                    && !reloj.isBefore(carga.averia.fechaOcurrencia().plusHours(4))) {
+                    && !reloj.isBefore(carga.averia.fechaOcurrencia().plusMinutes(Math.round(parametrosAverias.horasAntesTrasladoCentral() * 60)))) {
                 cancelarRecogidasEnCurso(carga);
                 ContextoOperativo operativo = repositorio.cargarContexto(
                         perfil, reloj, configuracion.fechaHoraFin());
@@ -1688,14 +1714,14 @@ public class MotorSimulacion {
                         contexto.reglas().distanciaNodoKm(),bloqueados,calendarioBloqueos,
                         contexto.reglas().anchoCiudad(),contexto.reglas().altoCiudad());
                 if(recogida.isEmpty()) continue;
-                LocalDateTime salida=JornadaOperativa.avanzar(recogida.get().llegada(),0.5);
+                LocalDateTime salida=JornadaOperativa.avanzar(recogida.get().llegada(), parametrosAverias.duracionTrasvaseHoras());
                 LocalDateTime limite=carga.averia.tipoAveria()==TipoAveria.TIPO1_MENOR
                         ? carga.averia.horaRetornoEstimada() : carga.trasladadaAlCentral ? null
-                        : carga.averia.fechaOcurrencia().plusHours(4);
+                        : carga.averia.fechaOcurrencia().plusMinutes(Math.round(parametrosAverias.horasAntesTrasladoCentral() * 60));
                 if(limite!=null && salida.isAfter(limite)) continue;
                 Ruta ruta=new Ruta(v,punto,v.getPosicionActual(),true,reloj,contexto.reglas());
                 ruta.setNodosBloqueados(bloqueados); ruta.setCalendarioBloqueos(calendarioBloqueos);
-                ruta.setTiempoCargaHoras(0.5);
+                ruta.setTiempoCargaHoras(parametrosAverias.duracionTrasvaseHoras());
                 ruta.setDisponibleHasta(contexto.disponibleHasta().get(v.getIdVehiculo()));
                 ruta.setAlmacenRetorno(carga.planSuspendido.almacenRetorno);
                 for(Pedido pedido:candidatos) {
@@ -1990,10 +2016,10 @@ public class MotorSimulacion {
                 }
                 plan.pedidosPendientes.clear();
                 plan.pedidosPendientes.addAll(recogidos);
-                plan.trasvaseRestanteHoras = HORAS_TRASVASE;
+                plan.trasvaseRestanteHoras = parametrosAverias.duracionTrasvaseHoras();
                 plan.stockTomado = true;
                 plan.fase = FaseUnidad.IR_PEDIDO;
-                marcarSalida(plan, JornadaOperativa.avanzar(instanteEvento(plan), HORAS_TRASVASE));
+                marcarSalida(plan, JornadaOperativa.avanzar(instanteEvento(plan), parametrosAverias.duracionTrasvaseHoras()));
             }
             case IR_PEDIDO -> {
                 // Varias fracciones del mismo cliente se descargan en una sola parada.
@@ -2082,19 +2108,7 @@ public class MotorSimulacion {
 
     /** Reconstruye el instante virtual del evento dentro del tick de simulación. */
     private LocalDateTime instanteEvento(PlanUnidad plan) {
-        long restante = Math.max(0L, Math.round(plan.creditoHoras * NANOS_POR_HORA));
-        LocalDateTime estimado = reloj;
-        while (restante > 0) {
-            LocalDateTime turno = JornadaOperativa.inicioTurno(estimado.minusNanos(1));
-            LocalDateTime inicioComida = turno.plusHours(4), finComida = turno.plusHours(5);
-            if (estimado.isAfter(inicioComida) && !estimado.isAfter(finComida)) {
-                estimado = inicioComida; continue;
-            }
-            LocalDateTime limite = estimado.isAfter(finComida) ? finComida : turno;
-            long disponibles = Duration.between(limite, estimado).toNanos();
-            long usado = Math.min(restante, disponibles);
-            estimado = estimado.minusNanos(usado); restante -= usado;
-        }
+        LocalDateTime estimado = JornadaOperativa.retroceder(reloj, Math.max(0.0, plan.creditoHoras));
         return estimado.isBefore(configuracion.fechaHoraInicio())
                 ? configuracion.fechaHoraInicio() : estimado;
     }
@@ -2433,7 +2447,8 @@ public class MotorSimulacion {
                                 ? advertenciaRecorrido
                                 : mensajeEstado + " | " + advertenciaRecorrido),
                 indicadoresActuales,
-                revisionOperativa);
+                revisionOperativa,
+                JornadaOperativa.refrigerio(reloj));
 
         LoteMovimientosVehiculo loteMovimientos = movimientosPendientesPublicacion.isEmpty()
                 ? null
@@ -2533,7 +2548,7 @@ public class MotorSimulacion {
                         recorrido, pendiente, List.copyOf(tramoEstimado));
             }
             double horasEnBase = atendiendo ? plan.servicioRestanteHoras
-                    : plan.fase == FaseUnidad.IR_RECOGER ? HORAS_TRASVASE
+                    : plan.fase == FaseUnidad.IR_RECOGER ? parametrosAverias.duracionTrasvaseHoras()
                     : objetivo != null ? plan.servicioHoras : 0;
             var estimadas = EstimadorRuta.estimarParadas(llegada, base, objetivo, horasEnBase,
                     tramoEstimado, plan.pedidosPendientes.stream().map(MotorSimulacion::parada).toList(),

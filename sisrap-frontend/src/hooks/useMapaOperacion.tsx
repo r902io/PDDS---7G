@@ -4,7 +4,7 @@ import type { AlmacenOperativo, BloqueoRespuesta, PedidoOperativo, PuntoSimulaci
 import { dibujarForma, BORDE } from '../components/iconos/formas';
 import { distanciaSegmento, type Proyeccion } from '../components/mapa/geometria';
 import { useFlujoVisual } from '../estado/SimulacionContext';
-import { AnimadorVehiculos } from '../components/mapa/animacionVehiculos';
+import { AnimadorVehiculos } from '../components/mapa/animacionVehiculosFluida';
 import {
   colorDeVehiculo,
   estaAveriado,
@@ -55,7 +55,8 @@ interface Opciones {
 
 const MARGEN = 34;
 const GROSOR_RUTA = 2.4;
-const RADIO_MARCA = 11;
+const RADIO_MARCA = 7.2;
+const RADIO_INTERACCION = 15;
 const ZOOM_MINIMO = 1;
 export const ZOOM_MAXIMO = 8;
 const PASO_ZOOM_RUEDA = 1.15;
@@ -79,6 +80,110 @@ const DURACION_CAMBIO_RUTA_MS = 320;
 // Dibujar a 60 Hz; el trabajo por cuadro se mantiene acotado para que la
 // cantidad de vehículos no bloquee el hilo principal.
 const INTERVALO_DIBUJO_MS = 1_000 / 60;
+// El backend publica snapshots aproximadamente cada segundo. El navegador
+// conserva una ventana ligeramente mayor para interpolar entre dos muestras
+// confirmadas, en vez de mostrar cada xVisual/yVisual como un salto discreto.
+const RETRASO_INTERPOLACION_SNAPSHOT_MS = 1_000;
+const EPSILON_POSICION_VISUAL = 1e-5;
+const MAX_INTERVALO_INTERPOLACION_MS = 1_800;
+
+interface MuestraVisualVehiculo {
+  instante: number;
+  x: number;
+  y: number;
+  nodoX: number;
+  nodoY: number;
+  caminoActual: PuntoSimulacion[];
+  estado: string;
+}
+
+function rutaEntreMuestras(
+    anterior: MuestraVisualVehiculo,
+    siguiente: MuestraVisualVehiculo,
+): PuntoSimulacion[] | null {
+  const origen = { x: anterior.x, y: anterior.y };
+  const destino = { x: siguiente.x, y: siguiente.y };
+  const dx = Math.abs(destino.x - origen.x);
+  const dy = Math.abs(destino.y - origen.y);
+
+  if (dx <= EPSILON_POSICION_VISUAL && dy <= EPSILON_POSICION_VISUAL) {
+    return [origen, destino];
+  }
+  if (dx <= EPSILON_POSICION_VISUAL || dy <= EPSILON_POSICION_VISUAL) {
+    return [origen, destino];
+  }
+
+  // Si el vehículo cruzó una esquina entre dos snapshots, reconstruimos el
+  // recorrido con los nodos de la ruta que ya tenía asignada. Así evitamos
+  // descartar el movimiento o dibujar una diagonal imposible.
+  const destinoLogico = { x: siguiente.nodoX, y: siguiente.nodoY };
+  const indice = anterior.caminoActual.findIndex((p) =>
+    Math.abs(p.x - destinoLogico.x) < EPSILON_POSICION_VISUAL
+    && Math.abs(p.y - destinoLogico.y) < EPSILON_POSICION_VISUAL
+  );
+  if (indice < 0) return null;
+
+  const ruta = [origen, ...anterior.caminoActual.slice(0, indice + 1), destino]
+    .filter((p, i, todos) => i === 0
+      || Math.abs(p.x - todos[i - 1].x) + Math.abs(p.y - todos[i - 1].y) > EPSILON_POSICION_VISUAL);
+
+  for (let i = 1; i < ruta.length; i++) {
+    const sx = Math.abs(ruta[i].x - ruta[i - 1].x);
+    const sy = Math.abs(ruta[i].y - ruta[i - 1].y);
+    if (sx > EPSILON_POSICION_VISUAL && sy > EPSILON_POSICION_VISUAL) return null;
+    if (sx + sy > 1 + EPSILON_POSICION_VISUAL) return null;
+  }
+  return ruta;
+}
+
+function puntoEnRuta(ruta: PuntoSimulacion[], progreso: number): PuntoSimulacion {
+  if (ruta.length < 2) return ruta[0] ?? { x: 0, y: 0 };
+  const longitudes = [0];
+  for (let i = 1; i < ruta.length; i++) {
+    const a = ruta[i - 1], b = ruta[i];
+    longitudes.push(longitudes[i - 1] + Math.abs(b.x - a.x) + Math.abs(b.y - a.y));
+  }
+
+  const distanciaTotal = longitudes[longitudes.length - 1];
+  if (distanciaTotal <= EPSILON_POSICION_VISUAL) return ruta[ruta.length - 1];
+  const objetivo = Math.max(0, Math.min(1, progreso)) * distanciaTotal;
+
+  for (let i = 1; i < ruta.length; i++) {
+    if (objetivo > longitudes[i] + EPSILON_POSICION_VISUAL) continue;
+    const a = ruta[i - 1], b = ruta[i];
+    const tramo = longitudes[i] - longitudes[i - 1];
+    const fraccion = tramo > 0 ? (objetivo - longitudes[i - 1]) / tramo : 1;
+    return {
+      x: a.x + (b.x - a.x) * fraccion,
+      y: a.y + (b.y - a.y) * fraccion,
+    };
+  }
+  return ruta[ruta.length - 1];
+}
+
+function interpolarMuestrasVisuales(
+    muestras: MuestraVisualVehiculo[] | undefined,
+    ahora: number,
+): PuntoSimulacion | null {
+  if (!muestras || muestras.length < 2) return null;
+  const instanteObjetivo = ahora - RETRASO_INTERPOLACION_SNAPSHOT_MS;
+
+  for (let i = 1; i < muestras.length; i++) {
+    const anterior = muestras[i - 1];
+    const siguiente = muestras[i];
+    if (instanteObjetivo < anterior.instante || instanteObjetivo > siguiente.instante) continue;
+
+    const duracion = siguiente.instante - anterior.instante;
+    if (duracion <= 0 || duracion > MAX_INTERVALO_INTERPOLACION_MS) return null;
+    const ruta = rutaEntreMuestras(anterior, siguiente);
+    if (!ruta) return null;
+
+    const progreso = (instanteObjetivo - anterior.instante) / duracion;
+    return puntoEnRuta(ruta, progreso);
+  }
+  return null;
+}
+
 
 export function useMapCanvas(op: Opciones) {
   const rangos = useRangosSemaforo();
@@ -95,6 +200,7 @@ export function useMapCanvas(op: Opciones) {
   const ultimaResincronizacion = useRef(0);
   const animacionHabilitada = useRef(false);
   const gruposAnimados = useRef<Grupo[]>([]);
+  const historialVisual = useRef<Map<string, MuestraVisualVehiculo[]>>(new Map());
   const [tamano, setTamano] = useState({ w: 0, h: 0 });
   const [vista, setVista] = useState({ zoom: 1, x: 0, y: 0 });
   const [hover, setHover] = useState<EstadoHover | null>(null);
@@ -247,17 +353,62 @@ export function useMapCanvas(op: Opciones) {
       if (ultimaMuestra.current === muestra && animar && animacionHabilitada.current
           && !forzarResincronizacion) return;
       const corrida = s?.idSimulacion ?? op.corridaId;
+      const instanteVisual = performance.now();
+      const vehiculosMuestra = s?.vehiculos ?? op.vehiculos;
       if (corridaVisual.current !== corrida) {
         polilineas.current.clear();
         rutasPersistidas.current.clear();
         gruposAnimados.current = [];
+        historialVisual.current.clear();
         corridaVisual.current = corrida;
       }
-      vehiculosVisuales.current = s?.vehiculos ?? op.vehiculos;
+
+      // Se guardan las posiciones parciales que calcula el motor. La
+      // interpolación se reproduce 1,1 s detrás de la última muestra para que
+      // normalmente exista siempre un par de snapshots que unir, incluso con
+      // el intervalo de publicación actual de un segundo. Al pausar, reanudar
+      // o resincronizar se descarta el historial anterior para no interpolar
+      // sobre una pausa o sobre una posición que ya no es vigente.
+      if (!animar || !animacionHabilitada.current || forzarResincronizacion) {
+        historialVisual.current.clear();
+      }
+      const idsPresentes = new Set<string>();
+      for (const vehiculo of vehiculosMuestra) {
+        idsPresentes.add(vehiculo.idVehiculo);
+        const x = Number.isFinite(vehiculo.xVisual) ? vehiculo.xVisual! : vehiculo.x;
+        const y = Number.isFinite(vehiculo.yVisual) ? vehiculo.yVisual! : vehiculo.y;
+        const muestraVisual: MuestraVisualVehiculo = {
+          instante: instanteVisual,
+          x,
+          y,
+          nodoX: vehiculo.x,
+          nodoY: vehiculo.y,
+          caminoActual: (vehiculo.caminoActual ?? []).slice(0, 512),
+          estado: vehiculo.estado,
+        };
+        const historial = historialVisual.current.get(vehiculo.idVehiculo) ?? [];
+        const ultima = historial[historial.length - 1];
+        if (!ultima || instanteVisual > ultima.instante) historial.push(muestraVisual);
+        else historial[historial.length - 1] = muestraVisual;
+
+        // Averías y mantenimiento son estados estacionarios: no se interpolan
+        // desde una posición anterior para evitar que la unidad siga avanzando.
+        if (estaAveriado(vehiculo.estado) || estaEnMantenimiento(vehiculo.estado) || !animar) {
+          historial.splice(0, historial.length, muestraVisual);
+        } else if (historial.length > 5) {
+          historial.splice(0, historial.length - 5);
+        }
+        historialVisual.current.set(vehiculo.idVehiculo, historial);
+      }
+      for (const id of historialVisual.current.keys()) {
+        if (!idsPresentes.has(id)) historialVisual.current.delete(id);
+      }
+
+      vehiculosVisuales.current = vehiculosMuestra;
       animacionHabilitada.current = animar;
       ultimaMuestra.current = muestra;
-      animador.current.actualizar(s?.vehiculos ?? op.vehiculos, s?.idSimulacion ?? op.corridaId,
-          performance.now(), animar, s?.relojSimulado, forzarResincronizacion,
+      animador.current.actualizar(vehiculosMuestra, corrida, instanteVisual, animar,
+          s?.relojSimulado, forzarResincronizacion,
           flujo?.instanteServidorEpochMs ?? undefined);
       ultimaResincronizacion.current = versionResincronizacion;
       redibujarRutas.current?.();
@@ -523,13 +674,13 @@ export function useMapCanvas(op: Opciones) {
       // situado debajo se vea atravesando el icono del almacén.
       ctx.fillStyle = '#0a111e';
       ctx.strokeStyle = '#40516b';
-      ctx.lineWidth = 1.2;
+      ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.arc(x, y, 15, 0, Math.PI * 2);
+      ctx.arc(x, y, 10, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      dibujarForma(ctx, central ? 'almacenCentral' : 'almacenIntermedio', x, y, colorSem, 1.25);
-      etiqueta(ctx, `${almacen.nombre} (${almacen.ubicacionX},${almacen.ubicacionY})`, x, y + 18, colorSem);
+      dibujarForma(ctx, central ? 'almacenCentral' : 'almacenIntermedio', x, y, colorSem, 0.78);
+      etiqueta(ctx, `${almacen.nombre} (${almacen.ubicacionX},${almacen.ubicacionY})`, x, y + 15, colorSem);
       ctx.restore();
     }
   }, [op.almacenes, tamano, proy]);
@@ -562,8 +713,13 @@ export function useMapCanvas(op: Opciones) {
     const dibujar = (ahora: number) => {
       frame = 0;
       if (ahora - ultimoDibujo < INTERVALO_DIBUJO_MS) {
-        if (animacionHabilitada.current && animador.current.enMovimiento(ahora)
-            && !document.hidden) frame = requestAnimationFrame(dibujar);
+        // Mientras la simulación está ejecutándose, el canvas debe seguir
+        // renderizando aunque todavía no haya llegado el siguiente snapshot.
+        // De lo contrario, el navegador dibuja una muestra y se duerme; cuando
+        // llega la siguiente parece que el vehículo salta de una posición a otra.
+        if (animacionHabilitada.current && !document.hidden) {
+          frame = requestAnimationFrame(dibujar);
+        }
         return;
       }
       ultimoDibujo = ahora;
@@ -590,7 +746,17 @@ export function useMapCanvas(op: Opciones) {
       // agrupaciones, duplicando el trabajo de dibujo de toda la flota.
       for (const v of vehiculos) {
         vehiculoPorId.set(v.idVehiculo, v);
-        const interpolada = animador.current.posicion(v.idVehiculo, ahora);
+        // No mezclar dos trayectorias al mismo tiempo. Si ya llegó un tramo
+        // confirmado, el reproductor sigue sus nodos en orden (A → A' → B).
+        // El buffer de snapshots solo interpola el tramo parcial actual cuando
+        // todavía no existe un movimiento confirmado para esta unidad.
+        const transicionConfirmada = animador.current.enTransicion(v.idVehiculo, ahora);
+        const interpoladaSnapshot = transicionConfirmada
+            ? null
+            : interpolarMuestrasVisuales(historialVisual.current.get(v.idVehiculo), ahora);
+        const interpolada = transicionConfirmada
+            ? animador.current.posicion(v.idVehiculo, ahora)
+            : interpoladaSnapshot ?? animador.current.posicion(v.idVehiculo, ahora);
         const x = interpolada?.x ?? v.xVisual ?? v.x;
         const y = interpolada?.y ?? v.yVisual ?? v.y;
         const clave = `${Math.round(x * 10_000)},${Math.round(y * 10_000)}`;
@@ -616,7 +782,7 @@ export function useMapCanvas(op: Opciones) {
         ctx.save();
         ctx.globalAlpha = !hayResalte || contieneEnfocado || contieneDestacada ? 1 : 0.35;
         if (grupo.idAlmacen) {
-          insignia(ctx, x + 22, y - 2, String(grupo.ids.length), contieneEnfocado);
+          insignia(ctx, x + 13, y - 1, String(grupo.ids.length), contieneEnfocado);
           ctx.restore();
           continue;
         }
@@ -644,7 +810,7 @@ export function useMapCanvas(op: Opciones) {
           ctx.fill();
           ctx.stroke();
           ctx.fillStyle = '#e8eef7';
-          ctx.font = 'bold 11px ui-monospace, Consolas, monospace';
+          ctx.font = 'bold 9px ui-monospace, Consolas, monospace';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText(String(grupo.ids.length), x, y + 0.5);
@@ -653,19 +819,20 @@ export function useMapCanvas(op: Opciones) {
             const tipoAveria = grupo.ids
                 .map((id) => vehiculoPorId.get(id)?.tipoAveria)
                 .find(Boolean);
-            dibujarForma(ctx, obtenerFormaAveria(tipoAveria), x + 12, y - 11, undefined, 0.8);
+            dibujarForma(ctx, obtenerFormaAveria(tipoAveria), x + 8, y - 8, undefined, 0.70);
           } else if (estados.some((estado) => (estado ? estaEnMantenimiento(estado) : false))) {
-            dibujarForma(ctx, 'mantenimiento', x + 12, y - 11, undefined, 0.8);
+            dibujarForma(ctx, 'mantenimiento', x + 7, y - 7, undefined, 0.66);
           }
         }
         ctx.restore();
       }
 
-      const activo = animacionHabilitada.current && animador.current.enMovimiento(ahora);
-      // Las rutas se refrescan al recibir snapshots (2 veces por segundo).
-      // No se recalculan dentro del ciclo de 60 Hz: así el hilo principal queda
-      // disponible para interpolar y dibujar los vehículos sin pausas.
-      if (activo && !document.hidden) frame = requestAnimationFrame(dibujar);
+      // El mapa mantiene el ciclo de dibujo mientras la simulación esté
+      // ejecutándose. Las capas pesadas (rutas, bloqueos y almacenes) siguen
+      // redibujándose solo cuando cambian; aquí solo se actualiza la capa móvil.
+      if (animacionHabilitada.current && !document.hidden) {
+        frame = requestAnimationFrame(dibujar);
+      }
     };
 
     const alCambiarVisibilidad = () => {
@@ -673,6 +840,7 @@ export function useMapCanvas(op: Opciones) {
       frame = 0;
       if (!document.hidden) {
         ultimoDibujo = -Infinity;
+        historialVisual.current.clear();
         const s = flujo?.actual;
         animador.current.actualizar(s?.vehiculos ?? op.vehiculos, s?.idSimulacion ?? op.corridaId,
             performance.now(), false, s?.relojSimulado);
@@ -711,7 +879,7 @@ export function useMapCanvas(op: Opciones) {
         let mejor: { o: Objetivo; d: number } | null = null;
         for (const g of gruposAnimados.current.length > 0 ? gruposAnimados.current : grupos) {
           const d = Math.hypot(mx - proy.px(g.x), my - proy.py(g.y));
-          if (d > RADIO_MARCA + 6 || (mejor && mejor.d <= d)) continue;
+          if (d > RADIO_INTERACCION || (mejor && mejor.d <= d)) continue;
           const o: Objetivo =
               g.ids.length === 1 && !g.idAlmacen
                   ? { tipo: 'vehiculo', id: g.ids[0] }
@@ -721,7 +889,7 @@ export function useMapCanvas(op: Opciones) {
         for (const a of op.almacenes) {
           if (grupos.some((g) => g.idAlmacen === a.idAlmacen)) continue;
           const d = Math.hypot(mx - proy.px(a.ubicacionX), my - proy.py(a.ubicacionY));
-          if (d <= RADIO_MARCA + 6 && (!mejor || d < mejor.d)) mejor = { o: { tipo: 'almacen', id: a.idAlmacen }, d };
+          if (d <= RADIO_INTERACCION && (!mejor || d < mejor.d)) mejor = { o: { tipo: 'almacen', id: a.idAlmacen }, d };
         }
         if (mejor) return mejor.o;
 
@@ -984,36 +1152,36 @@ function dibujarUnidad(ctx: CanvasRenderingContext2D, v: VehiculoSnapshot, x: nu
   ctx.restore();
 
   if (estaAveriado(v.estado)) {
-    dibujarForma(ctx, obtenerFormaAveria(v.tipoAveria), x, y);
+    dibujarForma(ctx, obtenerFormaAveria(v.tipoAveria), x, y, undefined, 0.70);
     return;
   }
   if (estaEnMantenimiento(v.estado)) {
-    dibujarForma(ctx, 'mantenimiento', x, y);
+    dibujarForma(ctx, 'mantenimiento', x, y, undefined, 0.66);
     return;
   }
 
   const tipo = tipoDesdeCodigo(v.idVehiculo) ?? 'AUTO';
-
   const color = COLOR_SEMAFORO[clasificarVehiculo(v, rangos)];
-
-  if (tipo === 'AUTO') dibujarForma(ctx, 'auto', x, y, color);
-  else if (tipo === 'MOTO') dibujarForma(ctx, 'moto', x, y, color);
-  else if (tipo === 'BICICLETA') dibujarForma(ctx, 'bicicleta', x, y, color);
+  // Cada paso de la retícula representa 1 km. La escala visual mantiene los
+  // vehículos por debajo de esa distancia para evitar que oculten nodos vecinos.
+  if (tipo === 'AUTO') dibujarForma(ctx, 'auto', x, y, color, 0.68);
+  else if (tipo === 'MOTO') dibujarForma(ctx, 'moto', x, y, color, 0.68);
+  else if (tipo === 'BICICLETA') dibujarForma(ctx, 'bicicleta', x, y, color, 0.68);
   else {
     ctx.fillStyle = color;
     ctx.strokeStyle = BORDE;
     ctx.beginPath();
-    ctx.arc(x, y, 5, 0, Math.PI * 2);
+    ctx.arc(x, y, 3, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
   }
 }
 
 function etiqueta(ctx: CanvasRenderingContext2D, texto: string, x: number, y: number, color: string) {
-  ctx.font = '600 11px system-ui, "Segoe UI", sans-serif';
+  ctx.font = '600 9px system-ui, "Segoe UI", sans-serif';
   const w = ctx.measureText(texto).width;
   ctx.fillStyle = 'rgba(8,14,25,0.98)';
-  ctx.fillRect(x - w / 2 - 4, y - 8, w + 8, 16);
+  ctx.fillRect(x - w / 2 - 3, y - 6, w + 6, 12);
   ctx.fillStyle = color;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -1021,13 +1189,13 @@ function etiqueta(ctx: CanvasRenderingContext2D, texto: string, x: number, y: nu
 }
 
 function insignia(ctx: CanvasRenderingContext2D, x: number, y: number, texto: string, resaltada: boolean) {
-  ctx.font = 'bold 11px ui-monospace, Consolas, monospace';
-  const w = Math.max(18, ctx.measureText(texto).width + 10);
+  ctx.font = 'bold 9px ui-monospace, Consolas, monospace';
+  const w = Math.max(14, ctx.measureText(texto).width + 7);
   ctx.fillStyle = resaltada ? '#ffffff' : '#e8eef7';
   ctx.strokeStyle = BORDE;
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.roundRect(x - w / 2, y - 9, w, 18, 9);
+  ctx.roundRect(x - w / 2, y - 7, w, 14, 7);
   ctx.fill();
   ctx.stroke();
   ctx.fillStyle = '#0a111e';
