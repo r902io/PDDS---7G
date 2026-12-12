@@ -1,10 +1,10 @@
 import { useRangosAlmacenes, useRangosSemaforo, clasificarVehiculo, COLOR_SEMAFORO, type RangosSemaforo } from '../estado/SemaforoVehiculos';
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as EventoPuntero } from 'react';
 import type { AlmacenOperativo, BloqueoRespuesta, PedidoOperativo, PuntoSimulacion, VehiculoSnapshot } from '../types/api';
-import { dibujarForma, BORDE } from '../components/iconos/formas';
+import { dibujarForma, BORDE, type Giro } from '../components/iconos/formas';
 import { distanciaSegmento, type Proyeccion } from '../components/mapa/geometria';
 import { useFlujoVisual } from '../estado/SimulacionContext';
-import { AnimadorVehiculos } from '../components/mapa/animacionVehiculosFluida';
+import { AnimadorVehiculos, type Direccion } from '../components/mapa/animacionVehiculosFluida';
 import {
   colorDeVehiculo,
   estaAveriado,
@@ -58,9 +58,13 @@ interface Opciones {
 
 /** Lo justo para la numeración de los ejes: el mapa ocupa todo el alto. */
 const MARGEN = 14;
-const GROSOR_RUTA = 2.4;
+const GROSOR_RUTA = 1.6;
+/** Las rutas acompañan sin competir con las unidades; la que se mira va a pleno color. */
+const ALFA_RUTA = 0.55;
 const RADIO_MARCA = 8.0;
+const RADIO_ALMACEN = 10;
 const RADIO_INTERACCION = 15;
+const RADIO_INTERACCION_ALMACEN = 12;
 const ZOOM_MINIMO = 1;
 export const ZOOM_MAXIMO = 8;
 const PASO_ZOOM_RUEDA = 1.15;
@@ -71,6 +75,8 @@ interface Grupo {
   y: number;
   ids: string[];
   idAlmacen: string | null;
+  /** Hacia dónde avanza; solo se usa si el grupo tiene una sola unidad. */
+  direccion?: Direccion;
 }
 
 interface RutaPersistida {
@@ -84,152 +90,8 @@ const DURACION_CAMBIO_RUTA_MS = 320;
 // Dibujar a 60 Hz; el trabajo por cuadro se mantiene acotado para que la
 // cantidad de vehículos no bloquee el hilo principal.
 const INTERVALO_DIBUJO_MS = 1_000 / 60;
-// El flujo puede llegar en ráfagas (por carga del servidor o recuperación SSE).
-// Se reproduce con un búfer de 2,8 s para que el segundo snapshot ya esté
-// disponible antes de avanzar visualmente; el retraso es solo de presentación.
-const RETRASO_INTERPOLACION_SNAPSHOT_MS = 2_800;
-const EPSILON_POSICION_VISUAL = 1e-5;
-// Se toleran intervalos variables entre snapshots sin convertirlos en saltos.
-const MAX_INTERVALO_INTERPOLACION_MS = 10_000;
-const MAX_MUESTRAS_VISUALES = 12;
-
-interface MuestraVisualVehiculo {
-  instante: number;
-  x: number;
-  y: number;
-  nodoX: number;
-  nodoY: number;
-  caminoActual: PuntoSimulacion[];
-  estado: string;
-}
-
-function rutaEntreMuestras(
-    anterior: MuestraVisualVehiculo,
-    siguiente: MuestraVisualVehiculo,
-): PuntoSimulacion[] | null {
-  const origen = { x: anterior.x, y: anterior.y };
-  const destino = { x: siguiente.x, y: siguiente.y };
-  const dx = Math.abs(destino.x - origen.x);
-  const dy = Math.abs(destino.y - origen.y);
-
-  if (dx <= EPSILON_POSICION_VISUAL && dy <= EPSILON_POSICION_VISUAL) {
-    return [origen, destino];
-  }
-  if (dx <= EPSILON_POSICION_VISUAL || dy <= EPSILON_POSICION_VISUAL) {
-    return [origen, destino];
-  }
-
-  // Si el vehículo cruzó una esquina entre dos snapshots, reconstruimos el
-  // recorrido con los nodos de la ruta que ya tenía asignada. Así evitamos
-  // descartar el movimiento o dibujar una diagonal imposible.
-  const destinoLogico = { x: siguiente.nodoX, y: siguiente.nodoY };
-  const indice = anterior.caminoActual.findIndex((p) =>
-    Math.abs(p.x - destinoLogico.x) < EPSILON_POSICION_VISUAL
-    && Math.abs(p.y - destinoLogico.y) < EPSILON_POSICION_VISUAL
-  );
-  if (indice < 0) return null;
-
-  const ruta = [origen, ...anterior.caminoActual.slice(0, indice + 1), destino]
-    .filter((p, i, todos) => i === 0
-      || Math.abs(p.x - todos[i - 1].x) + Math.abs(p.y - todos[i - 1].y) > EPSILON_POSICION_VISUAL);
-
-  for (let i = 1; i < ruta.length; i++) {
-    const sx = Math.abs(ruta[i].x - ruta[i - 1].x);
-    const sy = Math.abs(ruta[i].y - ruta[i - 1].y);
-    if (sx > EPSILON_POSICION_VISUAL && sy > EPSILON_POSICION_VISUAL) return null;
-    if (sx + sy > 1 + EPSILON_POSICION_VISUAL) return null;
-  }
-  return ruta;
-}
-
-function puntoEnRuta(ruta: PuntoSimulacion[], progreso: number): PuntoSimulacion {
-  if (ruta.length < 2) return ruta[0] ?? { x: 0, y: 0 };
-  const longitudes = [0];
-  for (let i = 1; i < ruta.length; i++) {
-    const a = ruta[i - 1], b = ruta[i];
-    longitudes.push(longitudes[i - 1] + Math.abs(b.x - a.x) + Math.abs(b.y - a.y));
-  }
-
-  const distanciaTotal = longitudes[longitudes.length - 1];
-  if (distanciaTotal <= EPSILON_POSICION_VISUAL) return ruta[ruta.length - 1];
-  const objetivo = Math.max(0, Math.min(1, progreso)) * distanciaTotal;
-
-  for (let i = 1; i < ruta.length; i++) {
-    if (objetivo > longitudes[i] + EPSILON_POSICION_VISUAL) continue;
-    const a = ruta[i - 1], b = ruta[i];
-    const tramo = longitudes[i] - longitudes[i - 1];
-    const fraccion = tramo > 0 ? (objetivo - longitudes[i - 1]) / tramo : 1;
-    return {
-      x: a.x + (b.x - a.x) * fraccion,
-      y: a.y + (b.y - a.y) * fraccion,
-    };
-  }
-  return ruta[ruta.length - 1];
-}
-
-function interpolarMuestrasVisuales(
-    muestras: MuestraVisualVehiculo[] | undefined,
-    ahora: number,
-): PuntoSimulacion | null {
-  if (!muestras || muestras.length === 0) return null;
-  const primera = muestras[0];
-  const ultima = muestras[muestras.length - 1];
-  if (muestras.length === 1) return { x: primera.x, y: primera.y };
-
-  // El cursor visual nunca se adelanta a los datos recibidos. Al iniciar la
-  // corrida se mantiene el primer punto hasta que el búfer tenga muestras
-  // suficientes; así se evita el salto inicial al llegar la segunda muestra.
-  const instanteObjetivo = ahora - RETRASO_INTERPOLACION_SNAPSHOT_MS;
-  if (instanteObjetivo <= primera.instante) {
-    return { x: primera.x, y: primera.y };
-  }
-  if (instanteObjetivo >= ultima.instante) {
-    return { x: ultima.x, y: ultima.y };
-  }
-
-  for (let i = 1; i < muestras.length; i++) {
-    const anterior = muestras[i - 1];
-    const siguiente = muestras[i];
-    if (instanteObjetivo < anterior.instante || instanteObjetivo > siguiente.instante) continue;
-
-    const duracion = siguiente.instante - anterior.instante;
-    if (duracion <= 0) return { x: anterior.x, y: anterior.y };
-    if (duracion > MAX_INTERVALO_INTERPOLACION_MS) {
-      // Durante un silencio prolongado se conserva la última posición segura;
-      // no se teletransporta el vehículo a la nueva coordenada del snapshot.
-      return { x: anterior.x, y: anterior.y };
-    }
-    const ruta = rutaEntreMuestras(anterior, siguiente);
-    if (!ruta) return { x: anterior.x, y: anterior.y };
-
-    const progreso = (instanteObjetivo - anterior.instante) / duracion;
-    return puntoEnRuta(ruta, progreso);
-  }
-
-  return { x: primera.x, y: primera.y };
-}
-
-
-interface MuestraReloj {
-  instante: number;
-  /** Milisegundos de la hora simulada, sin zona: solo sirve de eje numérico. */
-  simulado: number;
-}
-
-/** Hora simulada en pantalla: usa el mismo búfer y el mismo retraso que las posiciones. */
-function horaEnPantalla(muestras: MuestraReloj[], ahora: number): string | null {
-  if (muestras.length === 0) return null;
-  const objetivo = ahora - RETRASO_INTERPOLACION_SNAPSHOT_MS;
-  const aTexto = (ms: number) => new Date(ms).toISOString().slice(0, 19);
-  if (objetivo <= muestras[0].instante) return aTexto(muestras[0].simulado);
-  for (let i = 1; i < muestras.length; i++) {
-    const a = muestras[i - 1], b = muestras[i];
-    if (objetivo > b.instante) continue;
-    return aTexto(a.simulado + (b.simulado - a.simulado) * (objetivo - a.instante) / (b.instante - a.instante));
-  }
-  return aTexto(muestras[muestras.length - 1].simulado);
-}
-
+/** Las rutas se recortan detrás de cada unidad a 10 Hz: basta para que no se vean separadas. */
+const INTERVALO_RUTAS_MS = 100;
 export function useMapCanvas(op: Opciones) {
   const rangos = useRangosSemaforo();
   const rangosAlmacenes = useRangosAlmacenes();
@@ -241,13 +103,11 @@ export function useMapCanvas(op: Opciones) {
   const flujo = useFlujoVisual();
   const despertar = useRef<(() => void) | null>(null);
   const redibujarRutas = useRef<(() => void) | null>(null);
-  const historialReloj = useRef<MuestraReloj[]>([]);
   const canalReloj = op.canalReloj;
   const ultimaMuestra = useRef<unknown>(null);
   const ultimaResincronizacion = useRef(0);
   const animacionHabilitada = useRef(false);
   const gruposAnimados = useRef<Grupo[]>([]);
-  const historialVisual = useRef<Map<string, MuestraVisualVehiculo[]>>(new Map());
   const [tamano, setTamano] = useState({ w: 0, h: 0 });
   const [vista, setVista] = useState({ zoom: 1, x: 0, y: 0 });
   const [hover, setHover] = useState<EstadoHover | null>(null);
@@ -262,6 +122,7 @@ export function useMapCanvas(op: Opciones) {
   rutasDestacadas.current = op.rutasDestacadas;
 
   const { anchoKm, altoKm } = op.dimensiones;
+  const flotaGrande = op.vehiculos.length >= 100;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -403,74 +264,25 @@ export function useMapCanvas(op: Opciones) {
       if (ultimaMuestra.current === muestra && animar && animacionHabilitada.current
           && !forzarResincronizacion) return;
       const corrida = s?.idSimulacion ?? op.corridaId;
-      const instanteVisual = performance.now();
       const vehiculosMuestra = s?.vehiculos ?? op.vehiculos;
       if (corridaVisual.current !== corrida) {
         polilineas.current.clear();
         rutasPersistidas.current.clear();
         gruposAnimados.current = [];
-        historialVisual.current.clear();
-        historialReloj.current = [];
+        animador.current.reiniciar();
         corridaVisual.current = corrida;
       }
-
-      // Se guardan las posiciones parciales que calcula el motor. La
-      // interpolación se reproduce 2,8 s detrás de la última muestra para
-      // absorber variaciones en la entrega SSE. Al pausar, reanudar o
-      // resincronizar se descarta el historial anterior para no interpolar
-      // sobre una pausa o sobre una posición que ya no es vigente.
+      // Al pausar, reanudar o resincronizar no se interpola desde una posición que ya no vale.
       if (!animar || !animacionHabilitada.current || forzarResincronizacion) {
-        historialVisual.current.clear();
-        historialReloj.current = [];
+        animador.current.descartarMovimiento();
       }
-      const simulado = s?.relojSimulado ? Date.parse(`${s.relojSimulado.slice(0, 19)}Z`) : NaN;
-      if (Number.isFinite(simulado)) {
-        const relojes = historialReloj.current;
-        if (instanteVisual > (relojes[relojes.length - 1]?.instante ?? -Infinity)) {
-          relojes.push({ instante: instanteVisual, simulado });
-        }
-        if (relojes.length > MAX_MUESTRAS_VISUALES) relojes.shift();
-      }
-      const idsPresentes = new Set<string>();
-      for (const vehiculo of vehiculosMuestra) {
-        idsPresentes.add(vehiculo.idVehiculo);
-        const x = Number.isFinite(vehiculo.xVisual) ? vehiculo.xVisual! : vehiculo.x;
-        const y = Number.isFinite(vehiculo.yVisual) ? vehiculo.yVisual! : vehiculo.y;
-        const muestraVisual: MuestraVisualVehiculo = {
-          instante: instanteVisual,
-          x,
-          y,
-          nodoX: vehiculo.x,
-          nodoY: vehiculo.y,
-          caminoActual: (vehiculo.caminoActual ?? []).slice(0, 512),
-          estado: vehiculo.estado,
-        };
-        const historial = historialVisual.current.get(vehiculo.idVehiculo) ?? [];
-        const ultima = historial[historial.length - 1];
-        if (!ultima || instanteVisual > ultima.instante) historial.push(muestraVisual);
-        else historial[historial.length - 1] = muestraVisual;
-
-        // Averías y mantenimiento son estados estacionarios: no se interpolan
-        // desde una posición anterior para evitar que la unidad siga avanzando.
-        if (estaAveriado(vehiculo.estado) || estaEnMantenimiento(vehiculo.estado) || !animar) {
-          historial.splice(0, historial.length, muestraVisual);
-        } else if (historial.length > MAX_MUESTRAS_VISUALES) {
-          historial.splice(0, historial.length - MAX_MUESTRAS_VISUALES);
-        }
-        historialVisual.current.set(vehiculo.idVehiculo, historial);
-      }
-      for (const id of historialVisual.current.keys()) {
-        if (!idsPresentes.has(id)) historialVisual.current.delete(id);
-      }
-
+      animador.current.actualizar(vehiculosMuestra, performance.now(), s?.relojSimulado, animar);
       vehiculosVisuales.current = vehiculosMuestra;
       animacionHabilitada.current = animar;
       ultimaMuestra.current = muestra;
-      animador.current.actualizar(vehiculosMuestra, corrida, instanteVisual, animar,
-          s?.relojSimulado, forzarResincronizacion,
-          flujo?.instanteServidorEpochMs ?? undefined);
       ultimaResincronizacion.current = versionResincronizacion;
-      redibujarRutas.current?.();
+      // Con la corrida en marcha, las rutas se redibujan al ritmo de las unidades.
+      if (!animar) redibujarRutas.current?.();
       despertar.current?.();
     };
     recibir();
@@ -478,21 +290,20 @@ export function useMapCanvas(op: Opciones) {
     return () => { flujo?.oyentes.delete(recibir); };
   }, [flujo, op.vehiculos, op.corridaId, op.animar]);
 
-  // Los tramos llegan como eventos independientes del snapshot. El animador
-  // los reproduce localmente usando el reloj simulado como línea de tiempo.
+  // Los tramos recorridos llegan aparte del snapshot: el animador los usa para
+  // unir dos posiciones por las calles por las que la unidad realmente pasó.
   useEffect(() => {
     if (!flujo) return;
     const recibirMovimientos = (lote: import('../types/api').LoteMovimientosVehiculo) => {
       if (lote.idSimulacion !== corridaVisual.current) return;
-      animador.current.agregarMovimientos(lote.movimientos, performance.now());
-      despertar.current?.();
+      animador.current.agregarMovimientos(lote.movimientos);
     };
     flujo.oyentesMovimiento.add(recibirMovimientos);
     return () => { flujo.oyentesMovimiento.delete(recibirMovimientos); };
   }, [flujo]);
 
-  // Capa intermedia: rutas y bloqueos. Solo se redibuja cuando
-  // cambia una muestra, la vista o los elementos que forman esta capa.
+  // Capa intermedia: rutas y bloqueos. Se redibuja a 10 Hz mientras hay
+  // movimiento y cuando cambia la vista o lo que forma esta capa.
   useEffect(() => {
     const canvas = rutasCanvasRef.current;
     if (!canvas || tamano.w === 0 || tamano.h === 0) return;
@@ -545,25 +356,17 @@ export function useMapCanvas(op: Opciones) {
           continue;
         }
 
-        const { pendiente } = animador.current.camino(id, ahora);
-        // Mostrar únicamente el trayecto que el vehículo aún tiene por recorrer.
-        // El tramo ya recorrido no se dibuja detrás del vehículo como una estela.
-        const candidato = limpiarPuntosRuta(pendiente ?? []);
-        const tieneRutaConfirmada = (v.caminoActual?.length ?? 0) > 0;
-        const tieneDestinoActivo = v.pedidoObjetivo != null
-            || v.estado === 'RETORNANDO_ALMACEN';
+        // Solo el trayecto que falta, desde el punto en que se ve la unidad.
+        const candidato = animador.current.pendiente(id, ahora);
         let ruta = rutasPersistidas.current.get(id);
-
-        // Al finalizar una entrega, el backend puede conservar caminoActual
-        // durante un snapshot adicional. No volver a pintar ese recorrido viejo.
-        if (!tieneDestinoActivo) {
+        if (candidato.length === 0) {
           rutasPersistidas.current.delete(id);
           continue;
         }
 
         // Nunca sustituir una ruta válida por un snapshot vacío. En cuanto
         // llega la nueva geometría, se intercambia mediante un breve fundido.
-        if (tieneRutaConfirmada && candidato.length > 1) {
+        if (candidato.length > 1 && (v.caminoActual?.length ?? 0) > 0) {
           const transicionEnCurso = ruta?.puntosAnteriores != null
               && ruta.transicionInicio != null
               && ahora - ruta.transicionInicio < DURACION_CAMBIO_RUTA_MS;
@@ -581,28 +384,24 @@ export function useMapCanvas(op: Opciones) {
             ruta.esperando = false;
           }
           rutasPersistidas.current.set(id, ruta);
-        } else if (!ruta && candidato.length > 1) {
-          ruta = { puntos: candidato, esperando: false };
-          rutasPersistidas.current.set(id, ruta);
         } else if (ruta) {
           ruta.esperando = true;
         }
 
         if (!ruta || ruta.puntos.length < 2) continue;
 
-        // Recortar cualquier pequeño tramo histórico que pueda quedar delante
-        // de la posición animada por diferencias entre snapshots y replanificaciones.
         const posicionActual = animador.current.posicion(id, ahora) ?? {
           x: v.xVisual ?? v.x,
           y: v.yVisual ?? v.y,
         };
-        const puntosRutaVisibles = recortarRutaEnPosicionActual(ruta.puntos, posicionActual);
+        const puntosRutaVisibles = ruta.esperando
+            ? recortarRutaEnPosicionActual(ruta.puntos, posicionActual) : ruta.puntos;
         if (puntosRutaVisibles.length < 2) continue;
         const ptsRuta = puntosRutaVisibles.map((p): [number, number] => [px(p.x), py(p.y)]);
         nuevasPolilineas.set(id, ptsRuta);
 
         const esEnfocado = id === enfocado;
-        const alfaRuta = !hayResalte ? 0.85 : (esEnfocado ? 1 : 0.2);
+        const alfaRuta = !hayResalte ? ALFA_RUTA : (esEnfocado ? 1 : 0.15);
         ctx.save();
         ctx.globalAlpha = alfaBase * alfaRuta;
         ctx.lineJoin = 'round';
@@ -635,16 +434,16 @@ export function useMapCanvas(op: Opciones) {
         ctx.globalAlpha *= progresoCambio;
         if (esEnfocado) {
           ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = GROSOR_RUTA + 3;
+          ctx.lineWidth = GROSOR_RUTA + 3.4;
           trazarPrevision(ctx, ptsRuta, tramosCerrados);
         }
         ctx.strokeStyle = colorDeVehiculo(id);
-        ctx.lineWidth = esEnfocado ? GROSOR_RUTA + 1 : GROSOR_RUTA;
+        ctx.lineWidth = esEnfocado ? GROSOR_RUTA + 1.4 : GROSOR_RUTA;
         trazarPrevision(ctx, ptsRuta, tramosCerrados);
 
         const ultimoPunto = ruta.puntos[ruta.puntos.length - 1];
         if (ultimoPunto && v.pedidoObjetivo != null) {
-          dibujarForma(ctx, 'destinoCliente', px(ultimoPunto.x), py(ultimoPunto.y), colorDeVehiculo(id));
+          dibujarForma(ctx, 'destinoCliente', px(ultimoPunto.x), py(ultimoPunto.y), colorDeVehiculo(id), esEnfocado ? 1 : 0.7);
         }
         ctx.restore();
       }
@@ -734,11 +533,11 @@ export function useMapCanvas(op: Opciones) {
       ctx.strokeStyle = '#40516b';
       ctx.lineWidth = 1.1;
       ctx.beginPath();
-      ctx.arc(x, y, 11, 0, Math.PI * 2);
+      ctx.arc(x, y, RADIO_ALMACEN, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      dibujarForma(ctx, central ? 'almacenCentral' : 'almacenIntermedio', x, y, colorSem, 0.86);
-      etiqueta(ctx, `${almacen.nombre} (${almacen.ubicacionX},${almacen.ubicacionY})`, x, y + 16, colorSem);
+      dibujarForma(ctx, central ? 'almacenCentral' : 'almacenIntermedio', x, y, colorSem, 0.8);
+      etiqueta(ctx, almacen.nombre, x, y + RADIO_ALMACEN + 7, colorSem);
       ctx.restore();
     }
   }, [op.almacenes, tamano, proy, rangosAlmacenes]);
@@ -752,7 +551,7 @@ export function useMapCanvas(op: Opciones) {
     if (!ctx) return;
     // Con flotas grandes, una resolución de 1.25x reduce el coste de limpiar
     // y repintar el canvas móvil sin afectar las capas del mapa ni de las rutas.
-    const limiteDpr = op.vehiculos.length >= 100 ? 1.25 : 1.5;
+    const limiteDpr = flotaGrande ? 1.25 : 1.5;
     const dpr = Math.min(limiteDpr, window.devicePixelRatio || 1);
     const ancho = Math.round(tamano.w * dpr);
     const alto = Math.round(tamano.h * dpr);
@@ -767,10 +566,12 @@ export function useMapCanvas(op: Opciones) {
     );
     let frame = 0;
     let ultimoDibujo = -Infinity;
+    let ultimasRutas = -Infinity;
 
     const dibujar = (ahora: number) => {
       frame = 0;
-      if (ahora - ultimoDibujo < INTERVALO_DIBUJO_MS) {
+      // Con margen: en una pantalla de 60 Hz los cuadros llegan a 16,6 ms y sin él se saltaría uno de cada dos.
+      if (ahora - ultimoDibujo < INTERVALO_DIBUJO_MS - 2) {
         // Mientras la simulación está ejecutándose, el canvas debe seguir
         // renderizando aunque todavía no haya llegado el siguiente snapshot.
         // De lo contrario, el navegador dibuja una muestra y se duerme; cuando
@@ -781,8 +582,12 @@ export function useMapCanvas(op: Opciones) {
         return;
       }
       ultimoDibujo = ahora;
-      const hora = horaEnPantalla(historialReloj.current, ahora);
+      const hora = animador.current.hora(ahora);
       if (hora) canalReloj.emitir(hora);
+      if (animacionHabilitada.current && ahora - ultimasRutas >= INTERVALO_RUTAS_MS) {
+        ultimasRutas = ahora;
+        redibujarRutas.current?.();
+      }
 
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -801,17 +606,9 @@ export function useMapCanvas(op: Opciones) {
       // agrupaciones, duplicando el trabajo de dibujo de toda la flota.
       for (const v of vehiculos) {
         vehiculoPorId.set(v.idVehiculo, v);
-        // La coordenada parcial xVisual/yVisual del motor es la fuente visual
-        // prioritaria: representa el avance real dentro del kilómetro actual.
-        // El búfer interpola estas muestras a 60 FPS. Los eventos confirmados
-        // quedan como respaldo cuando aún no existe historial visual suficiente;
-        // nunca pueden reemplazar una interpolación válida por un salto de nodo.
-        const interpoladaSnapshot = interpolarMuestrasVisuales(
-            historialVisual.current.get(v.idVehiculo), ahora);
-        const interpolada = interpoladaSnapshot
-            ?? animador.current.posicion(v.idVehiculo, ahora);
-        const x = interpolada?.x ?? v.xVisual ?? v.x;
-        const y = interpolada?.y ?? v.yVisual ?? v.y;
+        const posicion = animador.current.posicion(v.idVehiculo, ahora);
+        const x = posicion?.x ?? v.x;
+        const y = posicion?.y ?? v.y;
         const clave = `${Math.round(x * 10_000)},${Math.round(y * 10_000)}`;
         let grupo = agrupados.get(clave);
         if (!grupo) {
@@ -820,6 +617,7 @@ export function useMapCanvas(op: Opciones) {
             y,
             ids: [],
             idAlmacen: almacenesPorNodo.get(`${x},${y}`) ?? null,
+            direccion: posicion?.direccion,
           };
           agrupados.set(clave, grupo);
         }
@@ -835,7 +633,7 @@ export function useMapCanvas(op: Opciones) {
         ctx.save();
         ctx.globalAlpha = !hayResalte || contieneEnfocado || contieneDestacada ? 1 : 0.35;
         if (grupo.idAlmacen) {
-          insignia(ctx, x + 13, y - 1, String(grupo.ids.length), contieneEnfocado);
+          insignia(ctx, x + RADIO_ALMACEN + 1, y - 7, String(grupo.ids.length), contieneEnfocado);
           ctx.restore();
           continue;
         }
@@ -853,7 +651,7 @@ export function useMapCanvas(op: Opciones) {
 
         if (grupo.ids.length === 1) {
           const unidad = vehiculoPorId.get(grupo.ids[0]);
-          if (unidad) dibujarUnidad(ctx, unidad, x, y, rangos);
+          if (unidad) dibujarUnidad(ctx, unidad, x, y, rangos, grupo.direccion ?? 'E');
         } else {
           ctx.fillStyle = '#16233a';
           ctx.strokeStyle = '#e8eef7';
@@ -881,8 +679,7 @@ export function useMapCanvas(op: Opciones) {
       }
 
       // El mapa mantiene el ciclo de dibujo mientras la simulación esté
-      // ejecutándose. Las capas pesadas (rutas, bloqueos y almacenes) siguen
-      // redibujándose solo cuando cambian; aquí solo se actualiza la capa móvil.
+      // ejecutándose. La cuadrícula y los almacenes solo se redibujan cuando cambian.
       if (animacionHabilitada.current && !document.hidden) {
         frame = requestAnimationFrame(dibujar);
       }
@@ -893,11 +690,9 @@ export function useMapCanvas(op: Opciones) {
       frame = 0;
       if (!document.hidden) {
         ultimoDibujo = -Infinity;
-        historialVisual.current.clear();
-        historialReloj.current = [];
         const s = flujo?.actual;
-        animador.current.actualizar(s?.vehiculos ?? op.vehiculos, s?.idSimulacion ?? op.corridaId,
-            performance.now(), false, s?.relojSimulado);
+        animador.current.descartarMovimiento();
+        animador.current.actualizar(s?.vehiculos ?? vehiculosVisuales.current, performance.now(), s?.relojSimulado, false);
         animacionHabilitada.current = false;
         redibujarRutas.current?.();
         frame = requestAnimationFrame(dibujar);
@@ -915,8 +710,7 @@ export function useMapCanvas(op: Opciones) {
       despertar.current = null;
       document.removeEventListener('visibilitychange', alCambiarVisibilidad);
     };
-  }, [op.vehiculos, op.corridaId, op.animar, op.almacenes, op.seleccion,
-    tamano, proy, enfocado, rangos, canalReloj]);
+  }, [flotaGrande, flujo, op.almacenes, op.seleccion, tamano, proy, enfocado, rangos, canalReloj]);
 
   const aKm = useCallback(
       (mx: number, my: number) => {
@@ -933,7 +727,7 @@ export function useMapCanvas(op: Opciones) {
         let mejor: { o: Objetivo; d: number } | null = null;
         for (const g of gruposAnimados.current.length > 0 ? gruposAnimados.current : grupos) {
           const d = Math.hypot(mx - proy.px(g.x), my - proy.py(g.y));
-          if (d > RADIO_INTERACCION || (mejor && mejor.d <= d)) continue;
+          if (d > (g.idAlmacen ? RADIO_INTERACCION_ALMACEN : RADIO_INTERACCION) || (mejor && mejor.d <= d)) continue;
           const o: Objetivo =
               g.ids.length === 1 && !g.idAlmacen
                   ? { tipo: 'vehiculo', id: g.ids[0] }
@@ -943,7 +737,7 @@ export function useMapCanvas(op: Opciones) {
         for (const a of op.almacenes) {
           if (grupos.some((g) => g.idAlmacen === a.idAlmacen)) continue;
           const d = Math.hypot(mx - proy.px(a.ubicacionX), my - proy.py(a.ubicacionY));
-          if (d <= RADIO_INTERACCION && (!mejor || d < mejor.d)) mejor = { o: { tipo: 'almacen', id: a.idAlmacen }, d };
+          if (d <= RADIO_INTERACCION_ALMACEN && (!mejor || d < mejor.d)) mejor = { o: { tipo: 'almacen', id: a.idAlmacen }, d };
         }
         if (mejor) return mejor.o;
 
@@ -1152,15 +946,15 @@ function dibujarRutaDestacada(
   if (ruta.real.length > 1) {
     const pts = ruta.real.map(aPixeles);
     ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = GROSOR_RUTA + 3;
+    ctx.lineWidth = GROSOR_RUTA + 3.4;
     trazar(ctx, pts);
     ctx.strokeStyle = color;
-    ctx.lineWidth = GROSOR_RUTA + 1;
+    ctx.lineWidth = GROSOR_RUTA + 1.4;
     trazar(ctx, pts);
   }
   if (ruta.estimada.length > 1) {
     ctx.strokeStyle = color;
-    ctx.lineWidth = GROSOR_RUTA + 0.5;
+    ctx.lineWidth = GROSOR_RUTA + 1;
     ctx.lineCap = 'butt';
     ctx.setLineDash([7, 6]);
     trazar(ctx, ruta.estimada.map(aPixeles));
@@ -1177,14 +971,23 @@ export function segmentosSeCruzan(a: PuntoPantalla, b: PuntoPantalla, c: PuntoPa
   const cruz = (p: PuntoPantalla, q: PuntoPantalla, r: PuntoPantalla) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
   return cruz(a, b, c) * cruz(a, b, d) <= 0 && cruz(c, d, a) * cruz(c, d, b) <= 0;
 }
+/** Dibuja la ruta en tramos seguidos: continuo, o punteado donde cruza un bloqueo. */
 function trazarPrevision(ctx: CanvasRenderingContext2D, puntos: PuntoPantalla[], bloqueos: Array<[PuntoPantalla, PuntoPantalla]>) {
   ctx.save();
+  let punteado: boolean | null = null;
   for (let i = 1; i < puntos.length; i++) {
     const a = puntos[i - 1], b = puntos[i];
     const cerrado = bloqueos.some(([c, d]) => segmentosSeCruzan(a, b, c, d));
-    ctx.setLineDash(cerrado ? [3, 5] : []);
-    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+    if (cerrado !== punteado) {
+      if (punteado != null) ctx.stroke();
+      punteado = cerrado;
+      ctx.setLineDash(cerrado ? [3, 5] : []);
+      ctx.beginPath();
+      ctx.moveTo(a[0], a[1]);
+    }
+    ctx.lineTo(b[0], b[1]);
   }
+  if (punteado != null) ctx.stroke();
   ctx.restore();
 }
 
@@ -1195,7 +998,15 @@ function trazar(ctx: CanvasRenderingContext2D, pts: Array<[number, number]>) {
   ctx.stroke();
 }
 
-function dibujarUnidad(ctx: CanvasRenderingContext2D, v: VehiculoSnapshot, x: number, y: number, rangos: RangosSemaforo) {
+/** Los iconos miran al este. Hacia el oeste se reflejan, no se giran: así nunca quedan de cabeza. */
+const GIRO: Record<Direccion, Giro | undefined> = {
+  E: undefined,
+  O: { reflejo: true },
+  N: { rotacion: -Math.PI / 2 },
+  S: { rotacion: Math.PI / 2 },
+};
+
+function dibujarUnidad(ctx: CanvasRenderingContext2D, v: VehiculoSnapshot, x: number, y: number, rangos: RangosSemaforo, direccion: Direccion) {
   // La avería usa exactamente la misma forma y paleta de la leyenda. No se
   // dibuja el círculo oscuro que llevan los vehículos normales, porque altera
   // la silueta y hace que el aviso se vea distinto al símbolo de referencia.
@@ -1221,9 +1032,9 @@ function dibujarUnidad(ctx: CanvasRenderingContext2D, v: VehiculoSnapshot, x: nu
   const color = COLOR_SEMAFORO[clasificarVehiculo(v, rangos)];
   // La retícula representa kilómetros. Se aumenta ligeramente el icono sin
   // permitir que invada de forma excesiva los nodos contiguos.
-  if (tipo === 'AUTO') dibujarForma(ctx, 'auto', x, y, color, 0.75);
-  else if (tipo === 'MOTO') dibujarForma(ctx, 'moto', x, y, color, 0.75);
-  else if (tipo === 'BICICLETA') dibujarForma(ctx, 'bicicleta', x, y, color, 0.75);
+  if (tipo === 'AUTO') dibujarForma(ctx, 'auto', x, y, color, 0.75, GIRO[direccion]);
+  else if (tipo === 'MOTO') dibujarForma(ctx, 'moto', x, y, color, 0.75, GIRO[direccion]);
+  else if (tipo === 'BICICLETA') dibujarForma(ctx, 'bicicleta', x, y, color, 0.75, GIRO[direccion]);
   else {
     ctx.fillStyle = color;
     ctx.strokeStyle = BORDE;
@@ -1235,7 +1046,7 @@ function dibujarUnidad(ctx: CanvasRenderingContext2D, v: VehiculoSnapshot, x: nu
 }
 
 function etiqueta(ctx: CanvasRenderingContext2D, texto: string, x: number, y: number, color: string) {
-  ctx.font = '600 9px system-ui, "Segoe UI", sans-serif';
+  ctx.font = '600 10px system-ui, "Segoe UI", sans-serif';
   const w = ctx.measureText(texto).width;
   ctx.fillStyle = 'rgba(8,14,25,0.98)';
   ctx.fillRect(x - w / 2 - 3, y - 6, w + 6, 12);

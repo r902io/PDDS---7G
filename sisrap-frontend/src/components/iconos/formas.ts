@@ -23,8 +23,9 @@ const circ = (cx: number, cy: number, r: number) =>
   `M${cx + r} ${cy} A${r} ${r} 0 1 0 ${cx - r} ${cy} A${r} ${r} 0 1 0 ${cx + r} ${cy} Z`;
 
 export const FORMAS = {
+  // Las unidades miran al este: el parabrisas inclinado y el faro marcan el frente.
   auto: [
-    { d: 'M-4.6 -2.5 L-3 -6.4 L3.4 -6.4 L5 -2.5 Z', relleno: 'color', trazo: BORDE, grosor: 1.3 },
+    { d: 'M-6.4 -2.5 L-5.4 -6.4 L0.6 -6.4 L4.6 -2.5 Z', relleno: 'color', trazo: BORDE, grosor: 1.3 },
     {
       d: 'M-7.5 -2.5 H7.5 A2 2 0 0 1 9.5 -0.5 V1.7 A2 2 0 0 1 7.5 3.7 H-7.5 A2 2 0 0 1 -9.5 1.7 V-0.5 A2 2 0 0 1 -7.5 -2.5 Z',
       relleno: 'color',
@@ -32,6 +33,7 @@ export const FORMAS = {
       grosor: 1.3,
     },
     { d: circ(-5.2, 4.2, 2.4) + circ(5.2, 4.2, 2.4), relleno: BORDE },
+    { d: 'M7.4 -1.2 H9.2 V0.8 H7.4 Z', relleno: '#ffffff' },
   ],
   moto: [
     { d: circ(-5.6, 2.6, 2.9) + circ(5.6, 2.6, 2.9), trazo: 'color', grosor: 1.9 },
@@ -114,17 +116,27 @@ function path2d(d: string): Path2D {
   return p;
 }
 
+/** Cómo se orienta una forma en el mapa. En la leyenda y los paneles no se gira. */
+export interface Giro {
+  /** Radianes, en sentido horario. */
+  rotacion?: number;
+  /** Espejo horizontal. */
+  reflejo?: boolean;
+}
+
 export function dibujarForma(
   ctx: CanvasRenderingContext2D,
   nombre: NombreForma,
   x: number,
   y: number,
   color = '#e8eef7',
-  escala = 1
+  escala = 1,
+  giro?: Giro
 ): void {
   ctx.save();
   ctx.translate(x, y);
-  if (escala !== 1) ctx.scale(escala, escala);
+  if (giro?.rotacion) ctx.rotate(giro.rotacion);
+  if (escala !== 1 || giro?.reflejo) ctx.scale(giro?.reflejo ? -escala : escala, escala);
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
   for (const capa of FORMAS[nombre] as FormaIcono) {
