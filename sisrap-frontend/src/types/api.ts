@@ -195,6 +195,8 @@ export interface SnapshotSimulacion {
   indicadores?: IndicadoresOperacion | null;
   /** Cambia ante operaciones forzadas para refrescar averías y bloqueos sin polling. */
   revisionOperativa: number;
+  /** true durante el refrigerio del turno, cuando las unidades están en pausa. */
+  enRefrigerio?: boolean;
 }
 
 export interface IndicadoresOperacion {

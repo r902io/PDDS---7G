@@ -165,6 +165,50 @@ export const IconoVolante = (p: PropsIcono) => (
   </Base>
 );
 
+export const IconoMenu = (p: PropsIcono) => (
+  <Base {...p}>
+    <path d="M4 6.5 H20 M4 12 H20 M4 17.5 H20" />
+  </Base>
+);
+
+export const IconoFiltro = (p: PropsIcono) => (
+  <Base {...p}>
+    <path d="M3.5 5 H20.5 L14 12.5 V19 L10 20.5 V12.5 Z" />
+  </Base>
+);
+
+export const IconoAlmacen = (p: PropsIcono) => (
+  <Base {...p}>
+    <path d="M3 10 L12 4 L21 10 V20 H3 Z" />
+    <path d="M8 20 V13.5 H16 V20 M8 16.8 H16" />
+  </Base>
+);
+
+export const IconoPaquete = (p: PropsIcono) => (
+  <Base {...p}>
+    <path d="M12 3 L20.5 7.5 V16.5 L12 21 L3.5 16.5 V7.5 Z" />
+    <path d="M3.5 7.5 L12 12 L20.5 7.5 M12 12 V21 M7.7 5.3 L16.2 9.8" />
+  </Base>
+);
+
+export const IconoIndicadores = (p: PropsIcono) => (
+  <Base {...p}>
+    <path d="M4 20 H20 M6.5 20 V12 M12 20 V5 M17.5 20 V9" />
+  </Base>
+);
+
+export const IconoPantallaCompleta = (p: PropsIcono) => (
+  <Base {...p}>
+    <path d="M13.5 10.5 L20 4 M14.5 4 H20 V9.5 M10.5 13.5 L4 20 M4 14.5 V20 H9.5" />
+  </Base>
+);
+
+export const IconoSalirPantallaCompleta = (p: PropsIcono) => (
+  <Base {...p}>
+    <path d="M20.5 3.5 L14 10 M14 4.5 V10 H19.5 M3.5 20.5 L10 14 M4.5 14 H10 V19.5" />
+  </Base>
+);
+
 // ---------------------------------------------------------------------------
 // Iconos del mapa en SVG (misma forma que en el Canvas)
 // ---------------------------------------------------------------------------

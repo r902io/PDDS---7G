@@ -1,47 +1,30 @@
-import { useState, useCallback } from 'react';
-import { TipoFlota, SemaforoFiltro, FiltrosOperacion } from '../types/api';
+import { useCallback, useState } from 'react';
+import type { FiltrosOperacion } from '../types/api';
 
+export const FILTROS_INICIALES: FiltrosOperacion = {
+  tiposVehiculo: ['AUTO', 'MOTO', 'BICICLETA'],
+  semaforoVehiculos: ['VACIO', 'VERDE', 'AMARILLO', 'ROJO'],
+  semaforoAlmacenes: ['VACIO', 'VERDE', 'AMARILLO', 'ROJO'],
+};
+
+type Campo = keyof FiltrosOperacion;
+
+/** Filtros globales de Operación: valen a la vez para el mapa y para las listas del panel. */
 export function useFiltrosOperacion() {
-  const [filtros, setFiltros] = useState<FiltrosOperacion>({
-    tiposVehiculo: ['AUTO', 'MOTO', 'BICICLETA'],
-    semaforoVehiculos: ['VERDE', 'AMARILLO', 'ROJO', 'VACIO'],
-    semaforoAlmacenes: ['VERDE', 'AMARILLO', 'ROJO', 'VACIO'],
-  });
+  const [filtros, setFiltros] = useState<FiltrosOperacion>(FILTROS_INICIALES);
 
-  // D05: Toggle para Tipos de Vehículo
-  const toggleTipoVehiculo = useCallback((tipo: TipoFlota) => {
-    setFiltros((prev: FiltrosOperacion) => ({
-      ...prev,
-      tiposVehiculo: prev.tiposVehiculo.includes(tipo)
-          ? prev.tiposVehiculo.filter((t: TipoFlota) => t !== tipo)
-          : [...prev.tiposVehiculo, tipo],
-    }));
+  const alternar = useCallback(<C extends Campo>(campo: C, valor: FiltrosOperacion[C][number]) => {
+    setFiltros((previos) => {
+      const actuales = previos[campo] as Array<typeof valor>;
+      const nuevos = actuales.includes(valor) ? actuales.filter((v) => v !== valor) : [...actuales, valor];
+      return { ...previos, [campo]: nuevos };
+    });
   }, []);
+  const restablecer = useCallback(() => setFiltros(FILTROS_INICIALES), []);
 
-  // D06: Toggle para Semáforo de Vehículos
-  const toggleSemaforoVehiculo = useCallback((semaforo: SemaforoFiltro) => {
-    setFiltros((prev: FiltrosOperacion) => ({
-      ...prev,
-      semaforoVehiculos: prev.semaforoVehiculos.includes(semaforo)
-          ? prev.semaforoVehiculos.filter((s: SemaforoFiltro) => s !== semaforo)
-          : [...prev.semaforoVehiculos, semaforo],
-    }));
-  }, []);
+  // Un filtro está activo cuando oculta algo.
+  const activos = (Object.keys(FILTROS_INICIALES) as Campo[])
+    .filter((campo) => filtros[campo].length < FILTROS_INICIALES[campo].length).length;
 
-  // D07: Toggle para Semáforo de Almacenes
-  const toggleSemaforoAlmacen = useCallback((semaforo: SemaforoFiltro) => {
-    setFiltros((prev: FiltrosOperacion) => ({
-      ...prev,
-      semaforoAlmacenes: prev.semaforoAlmacenes.includes(semaforo)
-          ? prev.semaforoAlmacenes.filter((s: SemaforoFiltro) => s !== semaforo)
-          : [...prev.semaforoAlmacenes, semaforo],
-    }));
-  }, []);
-
-  return {
-    filtros,
-    toggleTipoVehiculo,
-    toggleSemaforoVehiculo,
-    toggleSemaforoAlmacen,
-  };
+  return { filtros, alternar, restablecer, activos };
 }

@@ -53,7 +53,8 @@ interface Opciones {
   rutasDestacadas: RutaDestacada[];
 }
 
-const MARGEN = 34;
+/** Lo justo para la numeración de los ejes: el mapa ocupa todo el alto. */
+const MARGEN = 14;
 const GROSOR_RUTA = 2.4;
 const RADIO_MARCA = 8.0;
 const RADIO_INTERACCION = 15;
@@ -248,16 +249,19 @@ export function useMapCanvas(op: Opciones) {
     return () => ro.disconnect();
   }, []);
 
-  const proy: Proyeccion & { ox: number; oy: number } = useMemo(() => {
+  const proy: Proyeccion & { ox: number; oy: number; desfase: number } = useMemo(() => {
     const base = Math.max(
         0.1,
         Math.min((tamano.w - 2 * MARGEN) / anchoKm, (tamano.h - 2 * MARGEN) / altoKm)
     );
     const escala = base * vista.zoom;
-    const ox = (tamano.w - escala * anchoKm) / 2 + vista.x;
+    // El ancho que sobra queda a la izquierda, detrás de los relojes: así no tapan la ciudad.
+    const desfase = Math.max(0, (tamano.w - 2 * MARGEN - base * anchoKm) / 2);
+    const ox = (tamano.w - escala * anchoKm) / 2 + desfase + vista.x;
     const oy = (tamano.h - escala * altoKm) / 2 + vista.y;
     return {
       escala,
+      desfase,
       ox,
       oy,
       px: (x: number) => ox + x * escala,
@@ -327,14 +331,14 @@ export function useMapCanvas(op: Opciones) {
     ctx.lineWidth = 1.5;
     ctx.strokeRect(px(0), py(altoKm), anchoKm * escala, altoKm * escala);
 
-    ctx.font = '11px ui-monospace, Consolas, monospace';
+    ctx.font = '9px ui-monospace, Consolas, monospace';
     ctx.fillStyle = '#a7b6c9';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    for (let x = 0; x <= anchoKm; x += 10) ctx.fillText(String(x), px(x), py(0) + 6);
+    for (let x = 0; x <= anchoKm; x += 10) ctx.fillText(String(x), px(x), py(0) + 3);
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
-    for (let y = 0; y <= altoKm; y += 10) ctx.fillText(String(y), px(0) - 6, py(y));
+    for (let y = 0; y <= altoKm; y += 10) ctx.fillText(String(y), px(0) - 3, py(y));
 
     const alfaBase = 1;
 
@@ -986,12 +990,12 @@ export function useMapCanvas(op: Opciones) {
           const zoom = Math.max(ZOOM_MINIMO, Math.min(ZOOM_MAXIMO, v.zoom * factor));
           if (zoom === ZOOM_MINIMO) return { zoom: ZOOM_MINIMO, x: 0, y: 0 };
           const k = zoom / v.zoom;
-          const cx = tamano.w / 2 + v.x;
+          const cx = tamano.w / 2 + proy.desfase + v.x;
           const cy = tamano.h / 2 + v.y;
           return { zoom, x: v.x + (mx - cx) * (1 - k), y: v.y + (my - cy) * (1 - k) };
         });
       },
-      [tamano]
+      [tamano, proy.desfase]
   );
 
   useEffect(() => {
@@ -1010,8 +1014,8 @@ export function useMapCanvas(op: Opciones) {
     setVista({ zoom: ZOOM_MINIMO, x: 0, y: 0 });
   }, []);
 
-  const acercar = () => aplicarZoom(PASO_ZOOM_BOTON, tamano.w / 2, tamano.h / 2);
-  const alejar = () => aplicarZoom(1 / PASO_ZOOM_BOTON, tamano.w / 2, tamano.h / 2);
+  const acercar = () => aplicarZoom(PASO_ZOOM_BOTON, tamano.w / 2 + proy.desfase, tamano.h / 2);
+  const alejar = () => aplicarZoom(1 / PASO_ZOOM_BOTON, tamano.w / 2 + proy.desfase, tamano.h / 2);
 
   return {
     canvasRef,

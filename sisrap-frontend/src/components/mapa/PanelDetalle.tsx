@@ -49,7 +49,7 @@ export function PanelDetalle({ seleccion, vehiculos, pedidos, catalogo, almacene
 
   return (
       <aside
-          className="absolute top-12 right-3 z-20 w-[320px] max-w-[calc(100%-24px)] max-h-[calc(100%-72px)] overflow-y-auto rounded-xl bg-panel border border-mint/60 shadow-2xl flex flex-col"
+          className="absolute top-3 right-3 z-20 w-[320px] max-w-[calc(100%-24px)] max-h-[calc(100%-64px)] overflow-y-auto rounded-xl bg-panel border border-mint/60 shadow-2xl flex flex-col"
           aria-label="Detalle de la selección"
       >
         {seleccion.tipo === 'pedido' ? (

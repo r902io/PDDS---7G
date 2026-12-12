@@ -11,9 +11,12 @@ function Aplicacion() {
   const vista = useVista();
   const { errorEstado, snapshot, conexion } = useSimulacion();
 
+  // overflow-clip, no hidden: con hidden el navegador todavía puede desplazar la
+  // página al enfocar un control, y el mapa se corría hacia arriba.
   return (
-    <div className="h-dvh flex flex-col bg-bg text-texto overflow-hidden">
-      <Cabecera vista={vista} />
+    <div className="h-dvh flex flex-col bg-bg text-texto overflow-clip">
+      {/* Operación es un visualizador: lleva su propio menú flotante para darle todo el alto al mapa. */}
+      {vista.nombre !== 'operacion' && <Cabecera vista={vista} />}
 
       {/* Backend inalcanzable: se informa en todas las vistas, sin datos de respaldo. */}
       {errorEstado && !snapshot && conexion !== 'ABIERTA' && vista.nombre !== 'operacion' && vista.nombre !== 'resultado' && (
