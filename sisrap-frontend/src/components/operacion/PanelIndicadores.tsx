@@ -16,7 +16,7 @@ import {
 } from '../../utilitarios/vehiculos';
 import { Cargando, ErrorCarga } from '../ui/Avisos';
 import { IconoColapso, IconoMapaSvg } from '../iconos';
-import { ValorOcupacion } from '../panel/IndicadorSemaforoGlobal';
+import { ValorOcupacion } from '../panel/ValorOcupacion';
 
 export interface Criticidad {
   idSimulacion: number | null;

@@ -3,8 +3,10 @@ import { FiltroFlujoVisual, useSimulacion } from '../../estado/SimulacionContext
 import type { AlmacenOperativo, BloqueoRespuesta, PedidoOperativo, VehiculoSnapshot } from '../../types/api';
 import { useMapCanvas, type Dimensiones, type Objetivo, type Seleccion } from '../../hooks/useMapaOperacion';
 import type { PantallaCompleta } from '../../hooks/usePantallaCompleta';
+import type { RegistroEnMapa } from '../../hooks/useRegistroEnMapa';
 import { ControlesMapa } from './ControlesMapa';
 import { LeyendaMapa } from './LeyendaMapa';
+import { PuntosElegidos } from './PuntosElegidos';
 import {
     formatoCoordenada,
     formatoEntero,
@@ -40,6 +42,7 @@ interface Props {
     /** Contenido de la ventana "Filtros" y cuántos hay activos. */
     filtros: ReactNode;
     filtrosActivos: number;
+    registro: RegistroEnMapa;
 }
 
 
@@ -52,7 +55,13 @@ export const MapaCiudad = memo(function MapaCiudad(props: Props) {
 });
 
 function MapaCiudadCanvas(props: Props) {
-    const { canvasRef, rutasCanvasRef, vehiculosCanvasRef, almacenesCanvasRef, hover, cursorKm, zoom, encuadrar, acercar, alejar, manejadores } = useMapCanvas({ ...props, rutasDestacadas: props.rutasDestacadas ?? SIN_RUTAS });
+    const { registro } = props;
+    const { canvasRef, rutasCanvasRef, vehiculosCanvasRef, almacenesCanvasRef, hover, cursorKm, zoom, proyectarPunto, encuadrar, acercar, alejar, manejadores } = useMapCanvas({
+        ...props,
+        rutasDestacadas: props.rutasDestacadas ?? SIN_RUTAS,
+        modoCapturaCoordenada: registro.capturando,
+        alCapturarCoordenada: registro.elegirPunto,
+    });
 
     return (
         <div className="absolute inset-0 overflow-clip bg-bg">
@@ -68,6 +77,7 @@ function MapaCiudadCanvas(props: Props) {
             <canvas ref={rutasCanvasRef} className="absolute inset-0 z-[1] pointer-events-none" aria-hidden="true" />
             <canvas ref={vehiculosCanvasRef} className="absolute inset-0 z-[2] pointer-events-none" aria-hidden="true" />
             <canvas ref={almacenesCanvasRef} className="absolute inset-0 z-[3] pointer-events-none" aria-hidden="true" />
+            <PuntosElegidos puntos={registro.puntos.map(proyectarPunto)} unidos={registro.tipo === 'BLOQUEO'} valido={registro.trazadoListo} />
 
             <ControlesMapa
                 zoom={zoom}
@@ -78,6 +88,8 @@ function MapaCiudadCanvas(props: Props) {
                 leyenda={<LeyendaMapa />}
                 filtros={props.filtros}
                 filtrosActivos={props.filtrosActivos}
+                registrar={registro.abrir}
+                motivoSinRegistro={registro.motivoBloqueo}
             />
 
             {/* Coordenadas del cursor */}

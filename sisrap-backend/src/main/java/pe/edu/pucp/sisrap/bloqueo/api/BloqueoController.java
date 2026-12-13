@@ -135,16 +135,10 @@ public class BloqueoController {
                     ? relojActual() : request.inicio();
             LocalDateTime fin = request.fin() == null
                     ? motor.estadoActual().fechaHoraFin() : request.fin();
-            // Admite clientes que todavía envían fechas del reloj real:
-            // conserva su duración pero aplica el bloqueo desde el reloj simulado.
-            if (inicio.isBefore(relojActual())
-                    || !inicio.isBefore(motor.estadoActual().fechaHoraFin())) {
-                java.time.Duration duracion = fin != null && fin.isAfter(inicio)
-                        ? java.time.Duration.between(inicio, fin) : null;
-                inicio = relojActual();
-                fin = duracion == null ? motor.estadoActual().fechaHoraFin()
-                        : inicio.plus(duracion);
-            }
+
+            // Se conservan las fechas seleccionadas por el usuario. Un inicio
+            // anterior al reloj simulado puede representar un bloqueo que ya
+            // está activo; el fin también puede superar el horizonte de la corrida.
             BloqueoOperativo bloqueo = servicio.crear(token, inicio, fin, vertices);
 
             return ResponseEntity

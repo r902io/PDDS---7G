@@ -4,8 +4,6 @@ import type {
   BloqueoRespuesta,
   EstadoBloqueo,
   EstadoPedido,
-  MantenimientoVehiculo,
-  TipoMantenimiento,
   VehiculoOperativo,
 } from '../types/api';
 import { navegar, type PestanaMantenimiento } from '../estado/navegacion';
@@ -18,6 +16,7 @@ import { Cargando, ErrorCarga, Nota } from '../components/ui/Avisos';
 import { Boton } from '../components/ui/Boton';
 import { Modal } from '../components/ui/Modal';
 import { FormularioAveria } from '../components/averias/FormularioAveria';
+import { FormularioMantenimiento } from '../components/mantenimientos/FormularioMantenimiento';
 import { IconoCerrar, IconoMapaSvg, IconoRecargar } from '../components/iconos';
 import { AVERIAS } from '../utilitarios/averias';
 import {
@@ -284,23 +283,6 @@ function FichaVehiculo({ id, cerrar, alCambiar }: { id: string; cerrar: () => vo
     }
   };
 
-  const registrarMantenimiento = async (datos: { tipo: TipoMantenimiento; fechaInicio: string; fechaFin: string }) => {
-    setAccion('mant-nuevo');
-    setErrorAccion(null);
-    try {
-      await apiFetch<MantenimientoVehiculo>(`/api/vehiculos/${encodeURIComponent(id)}/mantenimientos`, {
-        metodo: 'POST',
-        cuerpo: datos,
-      });
-      setModalMant(false);
-      refrescar();
-    } catch (e) {
-      setErrorAccion(textoError(e));
-    } finally {
-      setAccion(null);
-    }
-  };
-
   const cancelarMantenimiento = async (idMantenimiento: number) => {
     if (!window.confirm('¿Cancelar este mantenimiento programado?')) return;
     setAccion(`mant-${idMantenimiento}`);
@@ -458,15 +440,14 @@ function FichaVehiculo({ id, cerrar, alCambiar }: { id: string; cerrar: () => vo
 
       <Modal
         isOpen={modalMant}
-        onClose={() => accion !== 'mant-nuevo' && setModalMant(false)}
+        onClose={() => setModalMant(false)}
         titulo="Programar mantenimiento"
         subtitulo={`Vehículo ${id}`}
       >
         <FormularioMantenimiento
-          guardando={accion === 'mant-nuevo'}
-          relojSim={snapshot?.relojSimulado?.slice(0, 16) ?? ''}
+          idVehiculo={id}
+          alRegistrar={() => { setModalMant(false); refrescar(); }}
           cancelar={() => setModalMant(false)}
-          guardar={registrarMantenimiento}
         />
       </Modal>
 
@@ -495,69 +476,6 @@ function DatoVehiculo({ etiqueta, valor }: { etiqueta: string; valor: string }) 
       <div className="text-[10px] uppercase tracking-wide text-texto2">{etiqueta}</div>
       <div className="font-mono text-texto mt-0.5">{valor}</div>
     </div>
-  );
-}
-
-function FormularioMantenimiento({
-  guardando,
-  relojSim,
-  cancelar,
-  guardar,
-}: {
-  guardando: boolean;
-  relojSim: string;
-  cancelar: () => void;
-  guardar: (datos: { tipo: TipoMantenimiento; fechaInicio: string; fechaFin: string }) => Promise<void>;
-}) {
-  const base = relojSim || ahoraLocalInput();
-  const [tipo, setTipo] = useState<TipoMantenimiento>('PREVENTIVO');
-  const [inicio, setInicio] = useState(base);
-  const [fin, setFin] = useState('');
-  const [error, setError] = useState<string | null>(null);
-
-  const enviar = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!inicio || !fin) {
-      setError('Indica la fecha y hora de inicio y fin.');
-      return;
-    }
-    if (fin <= inicio) {
-      setError('La fecha de fin debe ser posterior al inicio.');
-      return;
-    }
-    setError(null);
-    await guardar({ tipo, fechaInicio: conSegundos(inicio), fechaFin: conSegundos(fin) });
-  };
-
-  return (
-    <form onSubmit={enviar} className="space-y-4">
-      <label className="flex flex-col gap-1 text-xs text-texto2">
-        Tipo de mantenimiento
-        <select
-          value={tipo}
-          onChange={(e) => setTipo(e.target.value as TipoMantenimiento)}
-          className="bg-bg border border-borde rounded-md px-3 py-2 text-sm text-texto focus:outline-none focus:border-mint"
-        >
-          <option value="PREVENTIVO">Preventivo</option>
-          <option value="CORRECTIVO">Correctivo</option>
-        </select>
-      </label>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <label className="flex flex-col gap-1 text-xs text-texto2">
-          Inicio
-          <input type="datetime-local" value={inicio} onChange={(e) => setInicio(e.target.value)} className="bg-bg border border-borde rounded-md px-3 py-2 font-mono text-sm text-texto" />
-        </label>
-        <label className="flex flex-col gap-1 text-xs text-texto2">
-          Fin
-          <input type="datetime-local" min={inicio || undefined} value={fin} onChange={(e) => setFin(e.target.value)} className="bg-bg border border-borde rounded-md px-3 py-2 font-mono text-sm text-texto" />
-        </label>
-      </div>
-      {error && <ErrorCarga titulo="Revisa las fechas" error={error} />}
-      <div className="flex justify-end gap-2">
-        <Boton type="button" variant="secundario" onClick={cancelar} disabled={guardando} disabledReason="Guardando mantenimiento.">Cerrar</Boton>
-        <Boton type="submit" disabled={guardando} disabledReason="Guardando mantenimiento.">{guardando ? 'Guardando…' : 'Programar mantenimiento'}</Boton>
-      </div>
-    </form>
   );
 }
 

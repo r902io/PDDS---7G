@@ -4,11 +4,9 @@ import type { VehiculoSnapshot } from '../../types/api';
 import { etiquetaAveria } from '../../utilitarios/averias';
 import { InsigniaAveria } from '../averias/InsigniaAveria';
 import { BotonesSemaforo, BotonesTipoUnidad } from './BotonesSemaforo';
-import { IndicadorSemaforoGlobal } from './IndicadorSemaforoGlobal';
 import type { SemaforoFiltro } from '../../types/api';
 import { usePreferencia } from '../../hooks/usePreferencia';
 import { formatoDecimal, formatoEntero, formatoHora, partesFechaHora } from '../../utilitarios/formato';
-import { ocupacionFlota } from '../../utilitarios/ocupacion';
 import { COLOR_SEMAFORO, describirNivel } from '../../utilitarios/semaforo';
 import {
   CAMPOS_ORDEN_UNIDADES,
@@ -31,8 +29,6 @@ import {
 
 interface Props {
   vehiculos: VehiculoSnapshot[];
-  /** Flota completa, sin aplicar los filtros visuales de la lista. */
-  vehiculosGlobales?: VehiculoSnapshot[];
   /** Fecha del reloj simulado (AAAA-MM-DD), para mostrar la fecha solo cuando es otra. */
   fechaReloj: string | null;
   
@@ -76,9 +72,8 @@ function filtrosValidos(valor: unknown): boolean {
 }
 
 
-export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, vehiculosGlobales, fechaReloj, reloj, idSeleccionado, alSeleccionar }: Props) {
+export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaReloj, reloj, idSeleccionado, alSeleccionar }: Props) {
   const rangos = useRangosSemaforo();
-  const flota = useMemo(() => ocupacionFlota(vehiculosGlobales ?? vehiculos, rangos), [vehiculosGlobales, vehiculos, rangos]);
   const [orden, setOrden] = usePreferencia<Orden>('sisrap.lista-unidades.orden', ORDEN_INICIAL, ordenValido);
   const [filtros, setFiltros] = usePreferencia<FiltrosListaUT>('sisrap.lista-unidades.filtros', FILTROS_LISTA_UT_INICIAL, filtrosValidos);
   const [busqueda, setBusqueda] = useState<Busqueda>(BUSQUEDA_INICIAL);
@@ -143,12 +138,6 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, vehiculo
 
   return (
     <div className="h-full min-h-0 flex flex-col gap-2" onChangeCapture={() => { if (idSeleccionado) alSeleccionar(idSeleccionado); }}> 
-      <IndicadorSemaforoGlobal
-        titulo="Ocupación de la flota"
-        ocupacion={flota}
-        medida="unidades"
-        detalle={`${formatoEntero(flota.paquetes)} de ${formatoEntero(flota.capacidad)} paquetes a bordo, ${flota.enRuta} de ${flota.total} UT en ruta`}
-      />
       <div className="shrink-0 bg-panel2/70 border border-borde rounded-md p-2 space-y-1.5">
         <span className="text-[10px] font-bold text-texto2 block">BUSCAR POR DISTANCIA</span>
         <div className="flex flex-wrap gap-1">

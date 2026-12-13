@@ -4,10 +4,8 @@ import { useRangosAlmacenes } from '../../estado/SemaforoVehiculos';
 import type { Seleccion } from '../../hooks/useMapaOperacion';
 import { clasificarAlmacen, esAlmacenVisible, esIlimitado } from '../../utilitarios/almacenes';
 import { formatoEntero } from '../../utilitarios/formato';
-import { ocupacionAlmacenes } from '../../utilitarios/ocupacion';
 import { COLOR_SEMAFORO, NOMBRE_NIVEL } from '../../utilitarios/semaforo';
 import { BotonesSemaforo } from './BotonesSemaforo';
-import { IndicadorSemaforoGlobal } from './IndicadorSemaforoGlobal';
 
 type Categoria = 'POR_SALIR' | 'ENTREGADOS' | 'TRANSITO';
 type Grupo = { pedidos: PedidoOperativo[]; paquetes: number };
@@ -51,9 +49,6 @@ export function ListaAlmacenes({ almacenes, pedidos, relojSimulado, seleccion, a
   const [horas, setHoras] = useState(12);
   const [detalle, setDetalle] = useState<{ idAlmacen: string; categoria: Categoria } | null>(null);
 
-  // No depende de los filtros: resume todos los almacenes intermedios.
-  const stock = useMemo(() => ocupacionAlmacenes(almacenes, rangos), [almacenes, rangos]);
-
   const visibles = useMemo(() => almacenes.filter((a) =>
     a.nombre.toLowerCase().includes(busqueda.trim().toLowerCase())
       && (tipo === 'TODOS' || a.tipo === tipo)
@@ -65,13 +60,6 @@ export function ListaAlmacenes({ almacenes, pedidos, relojSimulado, seleccion, a
 
   return (
     <div className="space-y-3">
-      <IndicadorSemaforoGlobal
-        titulo="Ocupación de almacenes"
-        ocupacion={stock}
-        medida="almacenes"
-        detalle={`${formatoEntero(stock.paquetes)} de ${formatoEntero(stock.capacidad)} paquetes en ${stock.intermedios} intermedios. El central es ilimitado.`}
-      />
-
       <div className="space-y-2">
         <div className="flex gap-2">
           <input

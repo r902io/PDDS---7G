@@ -9,6 +9,7 @@ import type {
   PaginaPedidos,
   PedidoOperativo,
   TipoAveria,
+  TipoMantenimiento,
   VehiculoOperativo,
 } from '../types/api';
 import { apiFetch } from './apiClient';
@@ -47,6 +48,16 @@ export const catalogoService = {
       `/api/vehiculos/${encodeURIComponent(idVehiculo)}/mantenimientos`,
       { autenticar: false, senal }
     );
+  },
+
+  registrarMantenimiento(
+    idVehiculo: string,
+    datos: { tipo: TipoMantenimiento; fechaInicio: string; fechaFin: string }
+  ): Promise<MantenimientoVehiculo> {
+    return apiFetch<MantenimientoVehiculo>(`/api/vehiculos/${encodeURIComponent(idVehiculo)}/mantenimientos`, {
+      metodo: 'POST',
+      cuerpo: datos,
+    });
   },
 
   pedidos(

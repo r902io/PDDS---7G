@@ -4,7 +4,7 @@ import { useRangosAlmacenes, useRangosSemaforo } from '../../estado/SemaforoVehi
 import { formatoEntero } from '../../utilitarios/formato';
 import { ocupacionAlmacenes, ocupacionFlota } from '../../utilitarios/ocupacion';
 import { describirNivel } from '../../utilitarios/semaforo';
-import { ValorOcupacion } from '../panel/IndicadorSemaforoGlobal';
+import { ValorOcupacion } from '../panel/ValorOcupacion';
 
 /** Ocupación de toda la flota y de los almacenes, siempre a la vista. Un clic abre el detalle. */
 export function IndicadoresGlobales({ vehiculos, almacenes, abrirIndicadores }: {

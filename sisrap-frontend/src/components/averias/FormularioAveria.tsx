@@ -2,26 +2,14 @@ import { useState, type FormEvent } from 'react';
 import type { TipoAveria } from '../../types/api';
 import { useParametrosAverias } from '../../estado/SemaforoVehiculos';
 import { useSimulacion } from '../../estado/SimulacionContext';
+import { useBloqueoIncidencia } from '../../hooks/useBloqueoIncidencia';
 import { textoError } from '../../services/apiClient';
 import { catalogoService } from '../../services/catalogoService';
 import { AVERIAS, ORDEN_AVERIAS, reglaAveria } from '../../utilitarios/averias';
-import { corridaActiva } from '../../utilitarios/escenarios';
 import { formatoFechaHora } from '../../utilitarios/formato';
-import { estaAveriado, estaEnMantenimiento } from '../../utilitarios/vehiculos';
 import { IconoMapaSvg } from '../iconos';
 import { Boton } from '../ui/Boton';
 import { ErrorCarga } from '../ui/Avisos';
-
-/** Por qué no se puede registrar ahora una avería en esta unidad; null si se puede. */
-export function useBloqueoAveria(estadoUnidad: string | null | undefined): string | null {
-  const { snapshot, sesion } = useSimulacion();
-  if (!corridaActiva(snapshot)) return 'Las averías se registran durante una corrida.';
-  if (sesion.fase === 'CARGANDO') return 'Preparando la sesión.';
-  if (sesion.fase === 'ERROR') return 'No hay una sesión disponible con el servidor.';
-  if (estaAveriado(estadoUnidad)) return 'La unidad ya está averiada.';
-  if (estaEnMantenimiento(estadoUnidad)) return 'La unidad está en mantenimiento.';
-  return null;
-}
 
 /**
  * Registro de una avería en el instante simulado actual. Cualquier sesión
@@ -38,7 +26,7 @@ export function FormularioAveria({ idVehiculo, estadoUnidad, alRegistrar, cancel
   const [tipo, setTipo] = useState<TipoAveria>('TIPO1_MENOR');
   const [enviando, setEnviando] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const bloqueo = useBloqueoAveria(estadoUnidad);
+  const bloqueo = useBloqueoIncidencia(estadoUnidad);
   const reloj = snapshot?.relojSimulado ?? null;
 
   const enviar = async (e: FormEvent) => {

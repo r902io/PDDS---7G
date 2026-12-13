@@ -1,14 +1,16 @@
 import { useRangosSemaforo, clasificarCarga, COLOR_SEMAFORO } from '../../estado/SemaforoVehiculos';
 import { useState, type ReactNode } from 'react';
-import type { AlmacenOperativo, PedidoOperativo, VehiculoOperativo, VehiculoSnapshot } from '../../types/api';
+import type { AlmacenOperativo, MantenimientoVehiculo, PedidoOperativo, VehiculoOperativo, VehiculoSnapshot } from '../../types/api';
+import { useBloqueoIncidencia } from '../../hooks/useBloqueoIncidencia';
 import type { Seleccion } from '../../hooks/useMapaOperacion';
 import { useSimulacion } from '../../estado/SimulacionContext';
 import { situacionAveria } from '../../utilitarios/averias';
-import { FormularioAveria, useBloqueoAveria } from '../averias/FormularioAveria';
+import { FormularioAveria } from '../averias/FormularioAveria';
 import { InsigniaAveria } from '../averias/InsigniaAveria';
 import { SeccionAveria } from '../averias/SeccionAveria';
+import { FormularioMantenimiento } from '../mantenimientos/FormularioMantenimiento';
 import { Boton } from '../ui/Boton';
-import { IconoAlerta, IconoCerrar, IconoMapaSvg } from '../iconos';
+import { IconoAlerta, IconoCalendario, IconoCerrar, IconoMapaSvg } from '../iconos';
 import {
   formatoCoordenada,
   formatoDecimal,
@@ -199,7 +201,7 @@ function DetalleVehiculo({
             cerrar={cerrar}
         />
         <div className="flex-1 overflow-y-auto px-4 py-3">
-          {v.averia ? <SeccionAveria averia={v.averia} reloj={reloj} /> : <RegistrarAveria id={id} estado={v.estado} />}
+          {v.averia ? <SeccionAveria averia={v.averia} reloj={reloj} /> : <Incidencias id={id} estado={v.estado} />}
 
           <h3 className="text-[11px] uppercase tracking-wider text-texto2 font-semibold mb-1">Estado actual</h3>
           <Dato k="Código" v={id} mono />
@@ -276,32 +278,56 @@ function DetalleVehiculo({
   );
 }
 
-/** Registro desde el propio detalle: si no se puede, el motivo queda a la vista. */
-function RegistrarAveria({ id, estado }: { id: string; estado: string }) {
-  const [abierto, setAbierto] = useState(false);
-  const bloqueo = useBloqueoAveria(estado);
-  if (abierto) {
+/** Averías y mantenimientos desde el propio detalle: si no se puede, el motivo queda a la vista. */
+function Incidencias({ id, estado }: { id: string; estado: string }) {
+  const [formulario, setFormulario] = useState<'averia' | 'mantenimiento' | null>(null);
+  const [programado, setProgramado] = useState<MantenimientoVehiculo | null>(null);
+  const bloqueo = useBloqueoIncidencia(estado);
+  const cerrar = () => setFormulario(null);
+
+  if (formulario) {
     return (
         <section className="mb-3 rounded-lg border border-borde bg-panel2 p-3">
-          <h3 className="mb-1.5 text-sm font-semibold text-texto">Registrar avería</h3>
-          <FormularioAveria idVehiculo={id} estadoUnidad={estado} alRegistrar={() => setAbierto(false)} cancelar={() => setAbierto(false)} />
+          <h3 className="mb-1.5 text-sm font-semibold text-texto">{formulario === 'averia' ? 'Registrar avería' : 'Programar mantenimiento'}</h3>
+          {formulario === 'averia' ? (
+              <FormularioAveria idVehiculo={id} estadoUnidad={estado} alRegistrar={cerrar} cancelar={cerrar} />
+          ) : (
+              <FormularioMantenimiento idVehiculo={id} alRegistrar={(m) => { setProgramado(m); cerrar(); }} cancelar={cerrar} />
+          )}
         </section>
     );
   }
   return (
-      <div className="mb-3">
+      <div className="mb-3 grid gap-1.5">
         <Boton
             type="button"
             variant="secundario"
             className="w-full py-1.5 text-xs"
             icono={<IconoAlerta tamano={15} />}
-            onClick={() => setAbierto(true)}
+            onClick={() => setFormulario('averia')}
+            disabled={bloqueo != null}
+            disabledReason={bloqueo ?? undefined}
+        >
+          Registrar avería
+        </Boton>
+        <Boton
+            type="button"
+            variant="secundario"
+            className="w-full py-1.5 text-xs"
+            icono={<IconoCalendario tamano={15} />}
+            onClick={() => setFormulario('mantenimiento')}
             disabled={bloqueo != null}
             disabledReason={bloqueo ?? undefined}
             motivoVisible
         >
-          Registrar avería
+          Programar mantenimiento
         </Boton>
+        {programado && (
+            <p role="status" className="text-xs text-mint">
+              Mantenimiento {programado.tipo === 'PREVENTIVO' ? 'preventivo' : 'correctivo'} programado del{' '}
+              {formatoFechaHora(programado.fechaInicio)} al {formatoFechaHora(programado.fechaFin)}.
+            </p>
+        )}
       </div>
   );
 }

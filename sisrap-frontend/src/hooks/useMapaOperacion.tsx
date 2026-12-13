@@ -55,6 +55,9 @@ interface Opciones {
   rutasDestacadas: RutaDestacada[];
   /** Recibe la hora simulada que corresponde a las posiciones dibujadas. */
   canalReloj: CanalReloj;
+  /** Un clic elige un nodo de la ciudad en vez de seleccionar lo que haya debajo. */
+  modoCapturaCoordenada: boolean;
+  alCapturarCoordenada: (punto: PuntoSimulacion) => void;
 }
 
 /** Lo justo para la numeración de los ejes: el mapa ocupa todo el alto. */
@@ -793,6 +796,10 @@ export function useMapCanvas(op: Opciones) {
       }
     }
     setCursorKm(aKm(mx, my));
+    if (op.modoCapturaCoordenada) {
+      setHover(null);
+      return;
+    }
     const o = buscarObjetivo(mx, my);
     setHover((prev) => {
       if (!o) return null;
@@ -806,6 +813,11 @@ export function useMapCanvas(op: Opciones) {
     arrastre.current = null;
     if (a?.movido) return;
     const { mx, my } = posicion(e);
+    if (op.modoCapturaCoordenada) {
+      const punto = aKm(mx, my);
+      if (punto) op.alCapturarCoordenada(punto);
+      return;
+    }
     const o = buscarObjetivo(mx, my);
     if (!o) op.alSeleccionar(null);
     else if (o.tipo === 'vehiculo') op.alSeleccionar({ tipo: 'vehiculo', id: o.id });
@@ -862,6 +874,8 @@ export function useMapCanvas(op: Opciones) {
     hover,
     cursorKm,
     escalaPx: proy.escala,
+    /** De kilómetros de la ciudad a píxeles del lienzo, con el zoom y el desplazamiento actuales. */
+    proyectarPunto: (p: PuntoSimulacion) => ({ x: proy.px(p.x), y: proy.py(p.y) }),
     zoom: vista.zoom,
     encuadrar,
     acercar,

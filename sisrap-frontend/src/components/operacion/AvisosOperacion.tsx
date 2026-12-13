@@ -63,6 +63,7 @@ export function AvisosOperacion({
   pedidoResaltado,
   conRuta,
   quitarResaltado,
+  children,
 }: {
   snapshot: SnapshotSimulacion;
   datosVigentes: boolean;
@@ -73,6 +74,8 @@ export function AvisosOperacion({
   /** El envío resaltado ya tiene una ruta que mostrar. */
   conRuta: boolean;
   quitarResaltado: () => void;
+  /** Aviso de lo que se está haciendo en el mapa; va primero. */
+  children?: ReactNode;
 }) {
   const { aviso, cerrarAviso } = useSimulacion();
   const [cerrados, setCerrados] = useState<ReadonlySet<string>>(new Set());
@@ -89,6 +92,7 @@ export function AvisosOperacion({
     <div
       className="pointer-events-none absolute bottom-16 left-1/2 z-20 flex w-[min(560px,calc(100%-24px))] -translate-x-1/2 flex-col gap-2 @min-[980px]:bottom-auto @min-[980px]:top-3 @min-[980px]:w-[min(560px,calc(100%-660px))]"
     >
+      {children}
       {corrida && !datosVigentes && (
         <Aviso tono="aviso" icono={<IconoAlerta tamano={18} />} titulo="Conexión en tiempo real perdida" urgente>
           Se muestra el último estado recibido a las <span className="font-mono">{horaNavegador(recibidoEn)}</span> (hora
@@ -161,12 +165,13 @@ export function AvisosOperacion({
   );
 }
 
-function Aviso({
+export function Aviso({
   tono,
   icono,
   titulo,
   children,
   accion,
+  pie,
   alCerrar,
   urgente = false,
 }: {
@@ -174,7 +179,10 @@ function Aviso({
   icono: ReactNode;
   titulo?: string;
   children: ReactNode;
+  /** Botón junto al texto. */
   accion?: ReactNode;
+  /** Fila de botones debajo del texto. */
+  pie?: ReactNode;
   alCerrar?: () => void;
   urgente?: boolean;
 }) {
@@ -188,6 +196,7 @@ function Aviso({
       <div className="min-w-0 flex-1">
         {titulo && <p className={`text-sm font-semibold ${texto}`}>{titulo}</p>}
         <p className="leading-relaxed">{children}</p>
+        {pie && <div className="mt-1.5">{pie}</div>}
       </div>
       {accion && <div className="shrink-0 self-center">{accion}</div>}
       {alCerrar && (

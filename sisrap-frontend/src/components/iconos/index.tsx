@@ -203,6 +203,20 @@ export const IconoPaquete = (p: PropsIcono) => (
   </Base>
 );
 
+export const IconoRegistrar = (p: PropsIcono) => (
+  <Base {...p}>
+    <path d="M12 21.5 C12 21.5 19.5 15 19.5 9.6 A7.5 7.5 0 0 0 4.5 9.6 C4.5 15 12 21.5 12 21.5 Z" />
+    <path d="M12 6.5 V13 M8.75 9.75 H15.25" />
+  </Base>
+);
+
+export const IconoBloqueo = (p: PropsIcono) => (
+  <Base {...p}>
+    <circle cx="12" cy="12" r="8.5" />
+    <path d="M6 18 L18 6" />
+  </Base>
+);
+
 export const IconoIndicadores = (p: PropsIcono) => (
   <Base {...p}>
     <path d="M4 20 H20 M6.5 20 V12 M12 20 V5 M17.5 20 V9" />

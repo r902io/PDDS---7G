@@ -7,10 +7,13 @@ import { catalogoService } from '../services/catalogoService';
 import { apiFetch } from '../services/apiClient';
 import { useConsulta } from '../hooks/useConsulta';
 import { usePantallaCompleta } from '../hooks/usePantallaCompleta';
+import { useRegistroEnMapa } from '../hooks/useRegistroEnMapa';
 import { useRutasEnvio } from '../hooks/useRutasEnvio';
 import type { Seleccion } from '../hooks/useMapaOperacion';
 import { MapaCiudad } from '../components/mapa/MapaCiudad';
 import { PanelDetalle } from '../components/mapa/PanelDetalle';
+import { RegistrarEnMapaModal, type TipoRegistro } from '../components/mapa/RegistrarEnMapaModal';
+import { AvisoCaptura } from '../components/operacion/AvisoCaptura';
 import { AvisosOperacion } from '../components/operacion/AvisosOperacion';
 import { IndicadoresGlobales } from '../components/operacion/IndicadoresGlobales';
 import { MenuOperacion } from '../components/operacion/MenuOperacion';
@@ -82,6 +85,8 @@ function Operacion({ contenedor }: { contenedor: RefObject<HTMLDivElement | null
     });
   }, []);
   const seleccionarVehiculo = useCallback((id: string) => alternarSeleccion({ tipo: 'vehiculo', id }), [alternarSeleccion]);
+  // Al elegir puntos el detalle taparía parte del mapa.
+  const registro = useRegistroEnMapa(() => setSeleccion(null));
 
   const [pedidoResaltado, setPedidoResaltado] = useState<number | null>(null);
   const rutasDestacadas = useRutasEnvio(pedidoResaltado, idSimulacion, activa);
@@ -182,6 +187,10 @@ function Operacion({ contenedor }: { contenedor: RefObject<HTMLDivElement | null
   }
 
   const fechaReloj = snapshot.relojSimulado?.slice(0, 10) ?? null;
+  const alRegistrarEnMapa = (tipo: TipoRegistro) => {
+    (tipo === 'PEDIDO' ? pedidos : bloqueos).recargar();
+    registro.limpiarPuntos();
+  };
 
   return (
     <>
@@ -203,6 +212,7 @@ function Operacion({ contenedor }: { contenedor: RefObject<HTMLDivElement | null
           pantalla={pantalla}
           filtros={<VentanaFiltros {...controlFiltros} />}
           filtrosActivos={controlFiltros.activos}
+          registro={registro}
         />
 
         <div className="absolute left-3 top-14 z-20 flex flex-col items-start gap-2">
@@ -225,7 +235,9 @@ function Operacion({ contenedor }: { contenedor: RefObject<HTMLDivElement | null
           pedidoResaltado={pedidoResaltado}
           conRuta={rutasDestacadas.length > 0}
           quitarResaltado={() => setPedidoResaltado(null)}
-        />
+        >
+          {registro.capturando && <AvisoCaptura registro={registro} />}
+        </AvisosOperacion>
 
         {seleccion && (
           <PanelDetalle
@@ -243,7 +255,6 @@ function Operacion({ contenedor }: { contenedor: RefObject<HTMLDivElement | null
         {pestana === 'unidades' && (
           <ListaVehiculos
             vehiculos={vehiculosVisibles}
-            vehiculosGlobales={vehiculos}
             fechaReloj={fechaReloj}
             reloj={snapshot.relojSimulado}
             idSeleccionado={seleccion?.tipo === 'vehiculo' ? seleccion.id : null}
@@ -281,6 +292,23 @@ function Operacion({ contenedor }: { contenedor: RefObject<HTMLDivElement | null
           <PanelIndicadores snapshot={snapshot} flota={flota} criticidad={criticidad} bloqueosCargados={bloqueos.datos != null} />
         )}
       </PanelOperacion>
+
+      <RegistrarEnMapaModal
+        key={registro.apertura}
+        isOpen={registro.abierto}
+        onClose={registro.cerrar}
+        relojSimulado={snapshot.relojSimulado}
+        finSimulacion={snapshot.fechaHoraFin}
+        dimensiones={dimensiones}
+        tipoInicial={registro.tipo}
+        coordenadaPedido={registro.tipo === 'PEDIDO' ? registro.puntos[0] ?? null : null}
+        verticesBloqueo={registro.puntos}
+        alSolicitarCapturaPedido={registro.capturar}
+        alSolicitarCapturaBloqueo={registro.capturar}
+        alLimpiarCoordenadaPedido={registro.limpiarPuntos}
+        alLimpiarVerticesBloqueo={registro.limpiarPuntos}
+        alRegistrado={alRegistrarEnMapa}
+      />
 
       <Modal isOpen={confirmarDetener} onClose={() => setConfirmarDetener(false)} titulo="Detener la corrida">
         <p className="text-sm text-texto">
