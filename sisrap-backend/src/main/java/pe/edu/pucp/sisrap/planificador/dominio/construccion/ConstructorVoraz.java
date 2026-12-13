@@ -338,13 +338,38 @@ public final class ConstructorVoraz {
             List<Pedido> pedidos,
             List<Pedido> noAsignados,
             boolean exigirSla) {
+        insertarPedidos(rutas, pedidos, noAsignados, exigirSla, Long.MAX_VALUE);
+    }
 
-        for (Pedido pedido : pedidos) {
+    /**
+     * Variante con presupuesto cooperativo para la pasada de cobertura posterior
+     * al algoritmo genético. Si se agota el tiempo, conserva lo ya validado y
+     * deja el resto explícitamente sin asignar.
+     */
+    public static void insertarPedidos(
+            List<Ruta> rutas,
+            List<Pedido> pedidos,
+            List<Pedido> noAsignados,
+            boolean exigirSla,
+            long finBusquedaNanos) {
+
+        for (int indicePedido = 0; indicePedido < pedidos.size(); indicePedido++) {
+            Pedido pedido = pedidos.get(indicePedido);
+            if (System.nanoTime() >= finBusquedaNanos) {
+                noAsignados.addAll(pedidos.subList(indicePedido, pedidos.size()));
+                break;
+            }
             Ruta mejorRuta = null;
             Almacen mejorAlmacen = null;
             CalidadInsercion mejorCalidad = null;
 
+            boolean presupuestoAgotado = false;
+            bucleRutas:
             for (Ruta ruta : rutas) {
+                if (System.nanoTime() >= finBusquedaNanos) {
+                    presupuestoAgotado = true;
+                    break;
+                }
                 if (!ruta.getVehiculo().isDisponible()) continue;
 
                 ruta.recalcular();
@@ -356,6 +381,10 @@ public final class ConstructorVoraz {
                         : ruta.getAlmacenesCandidatos();
 
                 for (Almacen almacen : candidatos) {
+                    if (System.nanoTime() >= finBusquedaNanos) {
+                        presupuestoAgotado = true;
+                        break bucleRutas;
+                    }
                     if (!puedeConsumirDesde(rutas, ruta, almacen, nuevaCarga)) continue;
 
                     // Se evalúa la secuencia completa: la inserción puede retrasar
@@ -386,6 +415,13 @@ public final class ConstructorVoraz {
                 mejorRuta.setAlmacenOrigen(mejorAlmacen);
                 mejorRuta.getSecuenciaPedidos().add(pedido);
                 mejorRuta.recalcular();
+            }
+
+            // Si se agotó el presupuesto durante la búsqueda de este pedido,
+            // no se empieza a evaluar más trabajo caro en el mismo ciclo.
+            if (presupuestoAgotado && indicePedido + 1 < pedidos.size()) {
+                noAsignados.addAll(pedidos.subList(indicePedido + 1, pedidos.size()));
+                break;
             }
         }
     }

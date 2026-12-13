@@ -251,12 +251,14 @@ public class Ruta {
     }
 
     /**
-     * Instante relativo que se compara con el SLA.
-     * Si servicioDentroPlazo=true, el pedido debe terminar su atención antes
-     * del plazo; en caso contrario, basta con el arribo, según la configuración.
+     * Instante relativo que debe compararse contra el SLA del pedido.
+     * La configuración define si el compromiso se mide al arribo del vehículo
+     * o al finalizar el tiempo de atención en el domicilio.
      */
     public double horaCumplimientoSlaDe(int indice) {
-        return reglas.servicioDentroPlazo() ? horaEntregaDe(indice) : horaLlegadaDe(indice);
+        return reglas.servicioDentroPlazo()
+                ? horaEntregaDe(indice)
+                : horaLlegadaDe(indice);
     }
 
     public double tiempoAtencionDe(int indice) {
@@ -267,12 +269,11 @@ public class Ruta {
     }
 
     public double retrasoDe(int indice) {
-        if (!pasarPorAlmacenOrigen) return rutaExperimental().retrasoDe(indice);
         if (indice < 0 || indice >= secuenciaPedidos.size()) return 1e12;
-        double horaSla = horaCumplimientoSlaDe(indice);
+        double cumplimiento = horaCumplimientoSlaDe(indice);
+        if (!Double.isFinite(cumplimiento)) return 1e12;
         double limite = horasEntre(inicio, secuenciaPedidos.get(indice).getFechaLimite());
-        if (!Double.isFinite(horaSla) || !Double.isFinite(limite)) return 1e12;
-        return Math.max(0.0, horaSla - limite);
+        return Math.max(0.0, cumplimiento - limite);
     }
 
     private LocalDateTime sumarHoras(LocalDateTime base,double horas) {

@@ -2,9 +2,18 @@ package pe.edu.pucp.sisrap.simulacion.aplicacion;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import pe.edu.pucp.sisrap.almacen.dominio.Almacen;
+import pe.edu.pucp.sisrap.flota.dominio.Vehiculo;
+import pe.edu.pucp.sisrap.planificador.dominio.construccion.ConstructorVoraz;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.ContextoPlanificacion;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.Ruta;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.Solucion;
@@ -18,6 +27,10 @@ import pe.edu.pucp.sisrap.pedido.dominio.Pedido;
  * rescatar el subconjunto puntual de pedidos antes de descartarla completa.
  */
 public final class ProtectorPlazos {
+    private static final Logger LOG = LoggerFactory.getLogger(ProtectorPlazos.class);
+    /** Presupuesto acotado para aprovechar vehículos que el GA no alcanzó a explorar. */
+    private static final long PRESUPUESTO_COBERTURA_NS = 180_000_000L;
+
     private ProtectorPlazos() { }
 
     public static Solucion proteger(ContextoPlanificacion contexto, Solucion solucion,
@@ -71,7 +84,152 @@ public final class ProtectorPlazos {
         }
 
         objetivo.calcular(protegida);
+
+        // El GA trabaja con un presupuesto deliberadamente corto para no frenar
+        // el reloj. Esta segunda pasada determinista intenta completar la cobertura
+        // puntual con vehículos que aún no fueron utilizados, sin relajar el SLA.
+        protegida = completarCoberturaPuntual(contexto, protegida, objetivo);
+        objetivo.calcular(protegida);
         return protegida;
+    }
+
+    private static Solucion completarCoberturaPuntual(
+            ContextoPlanificacion contexto, Solucion base, FuncionObjetivo objetivo) {
+        Set<Long> pedidosCubiertos = new HashSet<>();
+        Set<String> vehiculosUsados = new HashSet<>();
+        Map<String, Integer> consumoPorAlmacen = new HashMap<>();
+        for (Ruta ruta : base.getRutas()) {
+            vehiculosUsados.add(ruta.getVehiculo().getIdVehiculo());
+            consumoPorAlmacen.merge(ruta.getAlmacenOrigen().getIdAlmacen(),
+                    ruta.cargaTotal(), Integer::sum);
+            ruta.getSecuenciaPedidos().forEach(p -> pedidosCubiertos.add(p.getIdPedido()));
+        }
+
+        List<Pedido> pendientes = contexto.getPedidos().stream()
+                .filter(p -> !pedidosCubiertos.contains(p.getIdPedido()))
+                .sorted(Comparator.comparing(Pedido::getFechaLimite)
+                        .thenComparing(Pedido::getIdPedido))
+                .toList();
+        if (pendientes.isEmpty()) return base;
+
+        List<Vehiculo> libres = contexto.getVehiculos().stream()
+                .filter(Vehiculo::isDisponible)
+                .filter(v -> !vehiculosUsados.contains(v.getIdVehiculo()))
+                .toList();
+        if (libres.isEmpty()) {
+            LOG.warn("SLA_COBERTURA_DIAGNOSTICO hora={} pedidos_pendientes={} vehiculos_libres=0",
+                    contexto.instante(), pendientes.size());
+            return base;
+        }
+
+        // Reserva primero el stock ya comprometido en las rutas aceptadas por el GA.
+        List<Almacen> almacenesRestantes = contexto.getAlmacenes().stream().map(a -> {
+            if (a.getCapacidadMaxima() == null) return a;
+            int stock = a.getStockActual() == null ? 0 : a.getStockActual();
+            int restante = Math.max(0, stock - consumoPorAlmacen.getOrDefault(a.getIdAlmacen(), 0));
+            return new Almacen(a.getIdAlmacen(), a.getUbicacion(), a.getCapacidadMaxima(), restante);
+        }).toList();
+
+        ContextoPlanificacion contextoCobertura = new ContextoPlanificacion(
+                pendientes, libres, almacenesRestantes, contexto.instante(), contexto.reglas(),
+                contexto.nodosBloqueados(), contexto.respetarPosicionVehiculo(),
+                contexto.calendarioBloqueos(), contexto.disponibleHasta());
+
+        List<Ruta> rutasAdicionales = ConstructorVoraz.crearRutasVacias(contextoCobertura);
+        List<Pedido> noAsignados = new ArrayList<>();
+        long finBusqueda = System.nanoTime() + PRESUPUESTO_COBERTURA_NS;
+        ConstructorVoraz.insertarPedidos(
+                rutasAdicionales,
+                ConstructorVoraz.ordenarPorUrgencia(contextoCobertura),
+                noAsignados,
+                true,
+                finBusqueda);
+
+        List<Ruta> nuevas = rutasAdicionales.stream()
+                .filter(r -> !r.getSecuenciaPedidos().isEmpty())
+                .filter(ValidadorSla::cumpleRutaOperativa)
+                .toList();
+        int pedidosNuevos = nuevas.stream().mapToInt(r -> r.getSecuenciaPedidos().size()).sum();
+        Set<Long> idsNuevos = new HashSet<>();
+        nuevas.forEach(r -> r.getSecuenciaPedidos().forEach(p -> idsNuevos.add(p.getIdPedido())));
+        List<Pedido> sinCubrir = pendientes.stream()
+                .filter(p -> !idsNuevos.contains(p.getIdPedido()))
+                .toList();
+        boolean presupuestoAgotado = System.nanoTime() >= finBusqueda;
+        if (nuevas.isEmpty()) {
+            registrarDiagnosticoCobertura(contextoCobertura, pendientes, libres,
+                    almacenesRestantes, 0, presupuestoAgotado);
+            return base;
+        }
+
+        Solucion candidata = base.copiar();
+        candidata.getRutas().addAll(nuevas);
+        objetivo.actualizarContexto(contexto);
+        objetivo.calcular(candidata);
+
+        // No permitir que la pasada de cobertura introduzca duplicados, falta de
+        // stock, incumplimientos, rutas fuera de turno ni pedidos tardíos.
+        if (candidata.getValorV() != 0.0 || candidata.getPedidosTardios() != 0
+                || objetivo.comparar(candidata, base) >= 0) {
+            registrarDiagnosticoCobertura(contextoCobertura, pendientes, libres,
+                    almacenesRestantes, 0, presupuestoAgotado);
+            return base;
+        }
+
+        registrarDiagnosticoCobertura(contextoCobertura, sinCubrir, libres,
+                almacenesRestantes, pedidosNuevos, presupuestoAgotado);
+        return candidata;
+    }
+
+    /**
+     * Clasifica los pedidos que quedaron sin cubrir con una cota optimista.
+     * La cota ignora bloqueos y desvíos: si aun así es negativa para toda la
+     * flota disponible, ningún planificador puede prometer una entrega puntual.
+     */
+    private static void registrarDiagnosticoCobertura(
+            ContextoPlanificacion contexto,
+            List<Pedido> pedidos,
+            List<Vehiculo> vehiculos,
+            List<Almacen> almacenes,
+            int pedidosAsignadosExtra,
+            boolean presupuestoAgotado) {
+        int sinCapacidad = 0;
+        int sinStock = 0;
+        int sinPlazoOptimista = 0;
+        int conOportunidadOptimista = 0;
+
+        for (Pedido pedido : pedidos) {
+            boolean capacidad = false;
+            boolean stock = false;
+            double mejorHolgura = Double.NEGATIVE_INFINITY;
+            for (Vehiculo vehiculo : vehiculos) {
+                if (vehiculo.getCapacidadPaquetes() < pedido.getCantidadQq()) continue;
+                capacidad = true;
+                double holgura = ConstructorVoraz.holguraOptimista(
+                        pedido, vehiculo, almacenes, contexto.instante(), contexto.reglas());
+                if (Double.isFinite(holgura)) {
+                    stock = true;
+                    mejorHolgura = Math.max(mejorHolgura, holgura);
+                }
+            }
+            if (!capacidad) {
+                sinCapacidad++;
+            } else if (!stock) {
+                sinStock++;
+            } else if (mejorHolgura < 0.0) {
+                sinPlazoOptimista++;
+            } else {
+                conOportunidadOptimista++;
+            }
+        }
+
+        LOG.warn("SLA_COBERTURA_DIAGNOSTICO hora={} pedidos_evaluados={} vehiculos_libres={} "
+                        + "pedidos_asignados_extra={} sin_capacidad={} sin_stock={} "
+                        + "imposibles_por_plazo_aun_con_ruta_optimista={} "
+                        + "con_factibilidad_optimista_no_encontrada={} presupuesto_agotado={}",
+                contexto.instante(), pedidos.size(), vehiculos.size(), pedidosAsignadosExtra,
+                sinCapacidad, sinStock, sinPlazoOptimista,
+                conOportunidadOptimista, presupuestoAgotado);
     }
 
     private static Ruta normalizar(Ruta original, ContextoPlanificacion contexto) {

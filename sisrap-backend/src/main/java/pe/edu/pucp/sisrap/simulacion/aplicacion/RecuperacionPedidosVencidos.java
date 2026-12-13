@@ -47,9 +47,8 @@ public final class RecuperacionPedidosVencidos {
 
         for (Pedido pedido : vencidos) {
             Ruta elegida = null;
-            double menorRetraso = Double.POSITIVE_INFINITY;
-            double menorCosto = Double.POSITIVE_INFINITY;
             double menorLlegada = Double.POSITIVE_INFINITY;
+            double menorCosto = Double.POSITIVE_INFINITY;
 
             for (Vehiculo vehiculo : contexto.getVehiculos()) {
                 if (!vehiculo.isDisponible()
@@ -89,19 +88,15 @@ public final class RecuperacionPedidosVencidos {
                             || !stockDisponible(candidata, previa, reservado)
                             || !mantenimientoCompatible.test(candidata)) continue;
 
-                    int indicePedido = candidata.getSecuenciaPedidos().size() - 1;
-                    double llegada = candidata.horaCumplimientoSlaDe(indicePedido);
-                    double retraso = candidata.retrasoDe(indicePedido);
-                    if (!Double.isFinite(llegada) || !Double.isFinite(retraso)) continue;
-                    if (retraso < menorRetraso - 1e-9
-                            || (Math.abs(retraso - menorRetraso) <= 1e-9
-                                && (candidata.getCostoTotal() < menorCosto - 1e-6
-                                    || (Math.abs(candidata.getCostoTotal() - menorCosto) <= 1e-6
-                                        && llegada < menorLlegada)))) {
+                    double llegada = candidata.horaLlegadaDe(
+                            candidata.getSecuenciaPedidos().size() - 1);
+                    if (!Double.isFinite(llegada)) continue;
+                    if (llegada < menorLlegada - 1e-9
+                            || (Math.abs(llegada - menorLlegada) <= 1e-9
+                                    && candidata.getCostoTotal() < menorCosto)) {
                         elegida = candidata;
-                        menorRetraso = retraso;
-                        menorCosto = candidata.getCostoTotal();
                         menorLlegada = llegada;
+                        menorCosto = candidata.getCostoTotal();
                     }
                 }
             }

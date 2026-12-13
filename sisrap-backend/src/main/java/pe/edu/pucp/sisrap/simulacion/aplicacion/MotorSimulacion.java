@@ -891,21 +891,58 @@ public class MotorSimulacion {
     }
 
     private String firmarContexto(ContextoPlanificacion contexto) {
-        StringBuilder firma = new StringBuilder();
-        for (Pedido pedido : contexto.getPedidos()) {
-            firma.append(pedido.getIdPedido()).append(':').append(pedido.getCantidadQq()).append(';');
-        }
+        StringBuilder firma = new StringBuilder(4096);
+
+        // La factibilidad cambia aunque no se muevan vehículos: cada dos minutos
+        // simulados vence parte de la holgura de todos los pedidos. Incluir este
+        // bucket evita reutilizar una planificación calculada con otro horizonte.
+        long minutoSimulado = contexto.instante().toEpochSecond(java.time.ZoneOffset.UTC) / 60L;
+        long bucketTemporal = Math.floorDiv(minutoSimulado,
+                Math.max(1, INTERVALO_REINTENTO_PENDIENTES_MIN));
+        firma.append("T=").append(bucketTemporal).append('|');
+
+        contexto.getPedidos().stream()
+                .sorted(Comparator.comparing(Pedido::getIdPedido))
+                .forEach(pedido -> firma.append("P:")
+                        .append(pedido.getIdPedido()).append(':')
+                        .append(pedido.getCantidadQq()).append(':')
+                        .append(pedido.getPrioridad()).append(':')
+                        .append(pedido.getUbicacion().getX()).append(',')
+                        .append(pedido.getUbicacion().getY()).append(':')
+                        .append(pedido.getFechaLlegada()).append(':')
+                        .append(pedido.getFechaDisponiblePlanificacion()).append(':')
+                        .append(pedido.getFechaLimite()).append(';'));
+
         firma.append('|');
         contexto.getVehiculos().stream()
-                .filter(v -> v.isDisponible() && !planes.containsKey(v.getIdVehiculo()))
-                .map(v -> v.getIdVehiculo() + '@'
-                        + v.getPosicionActual().getX() + ',' + v.getPosicionActual().getY())
-                .sorted().forEach(id -> firma.append(id).append(';'));
-        for (var almacen : contexto.getAlmacenes()) {
-            firma.append(almacen.getIdAlmacen()).append('=')
-                    .append(almacen.getStockActual()).append(';');
-        }
-        firma.append('|').append(contexto.nodosBloqueados().hashCode());
+                .sorted(Comparator.comparing(Vehiculo::getIdVehiculo))
+                .forEach(v -> firma.append("V:")
+                        .append(v.getIdVehiculo()).append(':')
+                        .append(v.isDisponible() && !planes.containsKey(v.getIdVehiculo())).append('@')
+                        .append(v.getPosicionActual().getX()).append(',')
+                        .append(v.getPosicionActual().getY()).append(':')
+                        .append(v.getCapacidadPaquetes()).append(':')
+                        .append(Double.doubleToLongBits(v.getVelocidadKmh())).append(':')
+                        .append(Double.doubleToLongBits(v.getCostoPorKm())).append(':')
+                        .append(contexto.disponibleHasta().get(v.getIdVehiculo())).append(';'));
+
+        firma.append('|');
+        contexto.getAlmacenes().stream()
+                .sorted(Comparator.comparing(Almacen::getIdAlmacen))
+                .forEach(a -> firma.append("A:")
+                        .append(a.getIdAlmacen()).append('@')
+                        .append(a.getUbicacion().getX()).append(',')
+                        .append(a.getUbicacion().getY()).append(':')
+                        .append(a.getStockActual()).append(':')
+                        .append(a.getCapacidadMaxima()).append(';'));
+
+        firma.append("|B:");
+        contexto.nodosBloqueados().stream().sorted()
+                .forEach(nodo -> firma.append(nodo).append(';'));
+        firma.append("|C:");
+        contexto.calendarioBloqueos().stream()
+                .map(Object::toString).sorted()
+                .forEach(bloqueo -> firma.append(bloqueo).append(';'));
         return firma.toString();
     }
 
@@ -1225,6 +1262,12 @@ public class MotorSimulacion {
                 .filter(p -> p.getFechaLimite().isBefore(reloj)).toList();
         List<Pedido> conPlazo = ConstructorVoraz.ordenarPorUrgencia(disponibles).stream()
                 .filter(p -> !p.getFechaLimite().isBefore(reloj)).toList();
+        long vehiculosDisponibles = disponibles.getVehiculos().stream()
+                .filter(Vehiculo::isDisponible).count();
+        LOG.info("SLA_DEMANDA corrida={} hora={} pedidos_sin_compromiso={} "
+                        + "pedidos_dentro_plazo={} pedidos_vencidos={} vehiculos_disponibles={}",
+                idSimulacion, reloj, disponibles.getPedidos().size(), conPlazo.size(),
+                vencidos.size(), vehiculosDisponibles);
 
         // Reducir NUEVOS incumplimientos tiene precedencia sobre recuperar
         // incumplimientos ya irreversibles. El bloque finally garantiza que
@@ -1500,7 +1543,30 @@ public class MotorSimulacion {
         }
         ConsolidadorDespachos.consolidar(solucion, contexto, cargasReservadas);
         // Validar después de elegir el retorno, incluyendo su mantenimiento.
+        int pedidosPropuestosPorGa = solucion.getRutas().stream()
+                .mapToInt(r -> r.getSecuenciaPedidos().size()).sum();
+        long vehiculosLibresAntes = contexto.getVehiculos().stream()
+                .filter(Vehiculo::isDisponible)
+                .filter(v -> !planes.containsKey(v.getIdVehiculo()))
+                .count();
+        long inicioProteccionNs = System.nanoTime();
         solucion = ProtectorPlazos.proteger(contexto, solucion, objetivo, semilla);
+        long proteccionMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - inicioProteccionNs);
+        int pedidosDespuesProtector = solucion.getRutas().stream()
+                .mapToInt(r -> r.getSecuenciaPedidos().size()).sum();
+        int pedidosSinRuta = solucion.getPedidosNoAsignados().size();
+        LOG.info("SLA_COBERTURA corrida={} hora={} pedidos_elegibles={} vehiculos_libres={} "
+                        + "pedidos_GA={} pedidos_finales={} recuperados_en_cobertura={} "
+                        + "sin_asignar={} tardios={} protector_ms={}",
+                idSimulacion, reloj, contexto.getPedidos().size(), vehiculosLibresAntes,
+                pedidosPropuestosPorGa, pedidosDespuesProtector,
+                Math.max(0, pedidosDespuesProtector - pedidosPropuestosPorGa),
+                pedidosSinRuta, solucion.getPedidosTardios(), proteccionMs);
+        if (pedidosSinRuta > 0 && vehiculosLibresAntes > 0) {
+            LOG.warn("SLA_COBERTURA_INCOMPLETA corrida={} hora={} quedan_pedidos={} "
+                            + "vehiculos_libres={} revisar_factibilidad_SLA_capacidad_stock_bloqueos_o_presupuesto",
+                    idSimulacion, reloj, pedidosSinRuta, vehiculosLibresAntes);
+        }
 
         List<PlanUnidad> nuevos = new ArrayList<>();
         List<Ruta> rutasAceptadas = new ArrayList<>();
