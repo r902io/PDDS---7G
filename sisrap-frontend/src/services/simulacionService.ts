@@ -1,6 +1,6 @@
 import type {
   IniciarSimulacionRequest,
-  LoteMovimientosVehiculo,
+  LoteRutasProgramadas,
   NotificacionSimulacion,
   PaginaEventosSimulacion,
   PaginaEnvios,
@@ -84,10 +84,19 @@ export const simulacionService = {
 export type EstadoConexion = 'CONECTANDO' | 'ABIERTA' | 'RECONECTANDO';
 
 export interface ManejadoresEventos {
-  alRecibir: (snapshot: SnapshotSimulacion, instanteServidorEpochMs?: number) => void;
-  /** Se aplica antes de recuperar el backlog para reflejar averías/bloqueos. */
-  alRecibirOperativo: (snapshot: SnapshotSimulacion, instanteServidorEpochMs?: number) => void;
-  alRecibirMovimientos: (lote: LoteMovimientosVehiculo) => void;
+  alRecibir: (
+    snapshot: SnapshotSimulacion,
+    instanteServidorEpochMs?: number,
+    instanteClienteRecepcionMs?: number,
+  ) => void;
+  /** Cambios operativos se reflejan inmediatamente, sin recuperar eventos históricos. */
+  alRecibirOperativo: (
+    snapshot: SnapshotSimulacion,
+    instanteServidorEpochMs?: number,
+    instanteClienteRecepcionMs?: number,
+  ) => void;
+  /** Ruta completa con sus tramos y tiempos, enviada al crear o replanificar. */
+  alRecibirRutasProgramadas: (lote: LoteRutasProgramadas, instanteClienteRecepcionMs: number) => void;
   alCambiarConexion: (estado: EstadoConexion) => void;
   esperaActividad: () => boolean;
 }
@@ -96,12 +105,12 @@ const ESPERA_MIN_MS = 1_000;
 const ESPERA_MAX_MS = 15_000;
 const SILENCIO_ACTIVO_MS = 6_000;
 const SILENCIO_INACTIVO_MS = 20_000;
-const TAMANIO_PAGINA_EVENTOS = 500;
 
 /**
- * SSE no transporta todos los movimientos: solo anuncia el cursor disponible.
- * El navegador recupera las páginas que le faltan desde MySQL. El cursor vive
- * dentro de esta suscripción, por lo que sobrevive a las reconexiones SSE.
+ * El canal en vivo transmite snapshots ligeros y órdenes de ruta completas.
+ * No se consulta el historial de movimientos para animar: ese historial se
+ * conserva en backend para auditoría, mientras que la posición se calcula
+ * localmente a partir de los tramos programados.
  */
 export function suscribirEventos(manejadores: ManejadoresEventos): () => void {
   let fuente: EventSource | null = null;
@@ -109,66 +118,6 @@ export function suscribirEventos(manejadores: ManejadoresEventos): () => void {
   let espera = ESPERA_MIN_MS;
   let cerrado = false;
   let ultimoEvento = Date.now();
-  let idSimulacionCursor: number | null = null;
-  let cursor = 0;
-  let inicializado = false;
-  let cadenaLectura: Promise<void> = Promise.resolve();
-
-  const procesarNotificacion = async (notificacion: NotificacionSimulacion) => {
-    const snapshot = notificacion?.snapshot;
-    if (!snapshot) return;
-    const idActual = snapshot.idSimulacion;
-    const mismoSimulacion = inicializado && idActual != null && idActual === idSimulacionCursor;
-
-    // Primer ingreso o una nueva corrida: la muestra actual es el punto de
-    // partida. No hace falta reproducir el historial previo a la conexión.
-    if (!mismoSimulacion) {
-      idSimulacionCursor = idActual;
-      cursor = Math.max(0, notificacion.ultimoIdEvento ?? 0);
-      inicializado = true;
-      manejadores.alRecibir(snapshot, notificacion.instanteServidorEpochMs);
-      return;
-    }
-
-    const hasta = Math.max(cursor, notificacion.ultimoIdEvento ?? cursor);
-    while (cursor < hasta && idActual != null) {
-      const pagina = await simulacionService.eventosDesde(
-        idActual,
-        cursor,
-        hasta,
-        TAMANIO_PAGINA_EVENTOS,
-      );
-
-      for (const evento of pagina.eventos) {
-        if (evento.idEvento <= cursor) continue;
-        if (evento.tipo === 'MOVIMIENTOS') {
-          manejadores.alRecibirMovimientos(evento.contenido as LoteMovimientosVehiculo);
-        } else if (evento.tipo === 'ESTADO') {
-          manejadores.alRecibirOperativo(evento.contenido as SnapshotSimulacion);
-        }
-        cursor = evento.idEvento;
-      }
-
-      // siguienteCursor avanza hasta el límite notificado cuando ya no quedan
-      // filas de esta corrida; los huecos pueden pertenecer a otras corridas.
-      if (pagina.siguienteCursor > cursor) cursor = pagina.siguienteCursor;
-      if (!pagina.hayMas || pagina.eventos.length === 0) break;
-    }
-
-    // Solo se muestra la muestra nueva después de incorporar todos los
-    // movimientos hasta su cursor. Así un snapshot no adelanta a los tramos.
-    manejadores.alRecibir(snapshot, notificacion.instanteServidorEpochMs);
-  };
-
-  const encolarNotificacion = (notificacion: NotificacionSimulacion) => {
-    cadenaLectura = cadenaLectura
-      .then(() => procesarNotificacion(notificacion))
-      .catch(() => {
-        // No mover el cursor si la lectura falla. La próxima notificación
-        // repetirá la recuperación desde el último evento confirmado.
-        manejadores.alCambiarConexion('RECONECTANDO');
-      });
-  };
 
   const abrir = () => {
     if (cerrado) return;
@@ -185,9 +134,16 @@ export function suscribirEventos(manejadores: ManejadoresEventos): () => void {
     fuente.addEventListener('actualizacion', (ev) => {
       ultimoEvento = Date.now();
       try {
-        encolarNotificacion(JSON.parse((ev as MessageEvent<string>).data) as NotificacionSimulacion);
+        const notificacion = JSON.parse((ev as MessageEvent<string>).data) as NotificacionSimulacion;
+        if (notificacion.snapshot) {
+          manejadores.alRecibir(
+            notificacion.snapshot,
+            notificacion.instanteServidorEpochMs,
+            performance.now(),
+          );
+        }
       } catch {
-        // Una notificación inválida no modifica el cursor confirmado.
+        // Una notificación inválida no altera la última muestra válida.
       }
     });
 
@@ -195,14 +151,27 @@ export function suscribirEventos(manejadores: ManejadoresEventos): () => void {
       ultimoEvento = Date.now();
       try {
         const notificacion = JSON.parse((ev as MessageEvent<string>).data) as NotificacionSimulacion;
-        // Averías, bloqueos y cambios de estado se reflejan sin esperar a que
-        // el navegador termine de leer su cola histórica.
         if (notificacion.snapshot) {
-          manejadores.alRecibirOperativo(notificacion.snapshot, notificacion.instanteServidorEpochMs);
+          manejadores.alRecibirOperativo(
+            notificacion.snapshot,
+            notificacion.instanteServidorEpochMs,
+            performance.now(),
+          );
         }
-        encolarNotificacion(notificacion);
       } catch {
         // Se conserva el estado válido anterior.
+      }
+    });
+
+    fuente.addEventListener('rutas-programadas', (ev) => {
+      ultimoEvento = Date.now();
+      try {
+        const lote = JSON.parse((ev as MessageEvent<string>).data) as LoteRutasProgramadas;
+        if (lote && Number.isFinite(lote.idSimulacion) && Array.isArray(lote.rutas)) {
+          manejadores.alRecibirRutasProgramadas(lote, performance.now());
+        }
+      } catch {
+        // Una instrucción de ruta inválida no afecta el cursor operativo.
       }
     });
 

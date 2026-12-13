@@ -16,6 +16,7 @@ import pe.edu.pucp.sisrap.parametros.dominio.ReglasPlanificacion;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.ContextoPlanificacion;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.Ruta;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.Solucion;
+import pe.edu.pucp.sisrap.planificador.dominio.modelo.ValidadorSla;
 
 /** Construcción inicial y reparación de soluciones. */
 public final class ConstructorVoraz {
@@ -33,7 +34,8 @@ public final class ConstructorVoraz {
         insertarPedidos(
                 s.getRutas(),
                 voraz && c.respetarPosicionVehiculo() ? ordenarPorUrgencia(c) : ordenarPedidos(c.getPedidos(), random, voraz),
-                s.getPedidosNoAsignados());
+                s.getPedidosNoAsignados(),
+                c.respetarPosicionVehiculo());
 
         s.getRutas().forEach(Ruta::recalcular);
         return s;
@@ -159,6 +161,10 @@ public final class ConstructorVoraz {
             if (Double.isFinite(mejorHorasEfectivas)) {
                 LocalDateTime llegada = pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa
                         .avanzar(instante, mejorHorasEfectivas);
+                if (reglas.servicioDentroPlazo()) {
+                    llegada = pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa
+                            .avanzar(llegada, reglas.servicioHoras());
+                }
                 horasCalendario = java.time.Duration.between(instante, llegada)
                         .toNanos() / 3_600_000_000_000.0;
             }
@@ -230,6 +236,10 @@ public final class ConstructorVoraz {
         if (!Double.isFinite(mejorHorasEfectivas)) return Double.NEGATIVE_INFINITY;
         LocalDateTime llegada = pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa
                 .avanzar(instante, mejorHorasEfectivas);
+        if (reglas.servicioDentroPlazo()) {
+            llegada = pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa
+                    .avanzar(llegada, reglas.servicioHoras());
+        }
         double mejor = java.time.Duration.between(instante, llegada)
                 .toNanos() / 3_600_000_000_000.0;
         double restante = java.time.Duration.between(instante, pedido.getFechaLimite())
@@ -251,7 +261,7 @@ public final class ConstructorVoraz {
                 r.setDisponibleHasta(contexto.disponibleHasta().get(v.getIdVehiculo()));
                 r.getSecuenciaPedidos().add(pedido);
                 r.recalcular();
-                if (!r.isIntransitable()) mejor = Math.min(mejor, r.horaLlegadaDe(0));
+                if (!r.isIntransitable()) mejor = Math.min(mejor, r.horaCumplimientoSlaDe(0));
             }
         }
         double restante = java.time.Duration.between(contexto.instante(), pedido.getFechaLimite())
@@ -319,6 +329,15 @@ public final class ConstructorVoraz {
             List<Ruta> rutas,
             List<Pedido> pedidos,
             List<Pedido> noAsignados) {
+        insertarPedidos(rutas, pedidos, noAsignados, false);
+    }
+
+    /** En operación, solo inserta pedidos si la ruta completa sigue cumpliendo todos los SLA. */
+    public static void insertarPedidos(
+            List<Ruta> rutas,
+            List<Pedido> pedidos,
+            List<Pedido> noAsignados,
+            boolean exigirSla) {
 
         for (Pedido pedido : pedidos) {
             Ruta mejorRuta = null;
@@ -346,9 +365,11 @@ public final class ConstructorVoraz {
                     candidata.getSecuenciaPedidos().add(pedido);
                     candidata.recalcular();
 
-                    // Las restricciones físicas y operativas siguen siendo duras.
-                    // El plazo, en cambio, se penaliza y no elimina la alternativa.
+                    // En operación el SLA también es una restricción dura: no se
+                    // admite una inserción que haga tardío al pedido nuevo o a uno
+                    // que ya estaba dentro de la ruta.
                     if (candidata.isIntransitable() || candidata.isFueraDeTurno()) continue;
+                    if (exigirSla && !ValidadorSla.cumplePlazos(candidata)) continue;
 
                     CalidadInsercion calidad = evaluarInsercion(candidata, ruta, ruta.getCostoTotal());
                     if (mejorCalidad == null || compararInserciones(calidad, mejorCalidad) < 0) {
@@ -424,7 +445,8 @@ public final class ConstructorVoraz {
 
         Solucion s = new Solucion();
         s.setRutas(crearRutasVacias(c));
-        insertarPedidos(s.getRutas(), orden, s.getPedidosNoAsignados());
+        insertarPedidos(s.getRutas(), orden, s.getPedidosNoAsignados(),
+                c.respetarPosicionVehiculo());
         s.getRutas().forEach(Ruta::recalcular);
         return s;
     }

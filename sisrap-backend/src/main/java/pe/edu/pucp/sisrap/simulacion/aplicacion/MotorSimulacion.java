@@ -1,6 +1,7 @@
 package pe.edu.pucp.sisrap.simulacion.aplicacion;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -46,6 +47,7 @@ import pe.edu.pucp.sisrap.planificador.dominio.modelo.ContextoPlanificacion;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.Ruta;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.Solucion;
+import pe.edu.pucp.sisrap.planificador.dominio.modelo.ValidadorSla;
 import pe.edu.pucp.sisrap.planificador.dominio.objetivo.FuncionObjetivo;
 import pe.edu.pucp.sisrap.simulacion.dominio.ConfiguracionSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.ContextoOperativo;
@@ -58,6 +60,7 @@ import pe.edu.pucp.sisrap.simulacion.dominio.RecorridoVehiculo;
 import pe.edu.pucp.sisrap.simulacion.dominio.DiagnosticoPlanificacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.SnapshotSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.LoteMovimientosVehiculo;
+import pe.edu.pucp.sisrap.simulacion.dominio.LoteRutasProgramadas;
 import pe.edu.pucp.sisrap.simulacion.dominio.VehiculoPersistido;
 import pe.edu.pucp.sisrap.simulacion.dominio.VehiculoSnapshot;
 import pe.edu.pucp.sisrap.simulacion.infraestructura.SseSimulacion;
@@ -72,6 +75,10 @@ public class MotorSimulacion {
     private static final double NANOS_POR_HORA = 3_600_000_000_000.0;
     private static final String ALGORITMO_OPERATIVO = "GENETICO";
     private static final int INTERVALO_PLANIFICACION_MIN = 5;
+    /** Si quedan pedidos elegibles sin asignar, se vuelve a intentar antes del ciclo normal. */
+    private static final int INTERVALO_REINTENTO_PENDIENTES_MIN = 2;
+    /** Límite de evaluaciones extra por ruta para no monopolizar el hilo del motor. */
+    private static final int MAX_CANDIDATOS_REOPTIMIZACION_RUTA = 24;
     private static final int MAX_PEDIDOS_ANTICIPADOS = 60;
     private static final long CONSULTA_ENVIOS_RECIENTE_NS = TimeUnit.SECONDS.toNanos(30);
 
@@ -95,6 +102,10 @@ public class MotorSimulacion {
     private final List<LoteMovimientosVehiculo.Movimiento> movimientosPendientesPublicacion =
             new ArrayList<>(256);
     private final Map<String, Long> secuenciasVisuales = new HashMap<>();
+    /** Revision monotónica de las instrucciones de ruta enviadas por vehículo. */
+    private final Map<String, Long> revisionesRutasVisuales = new HashMap<>();
+    /** Última instrucción pendiente de publicar por vehículo (coalescida por clave). */
+    private final Map<String, LoteRutasProgramadas.RutaProgramada> rutasVisualesPendientes = new LinkedHashMap<>();
     private final Map<String, PuntoSimulacion> posicionesPersistidas = new HashMap<>();
     private final Map<String, CargaAveriada> cargasAveriadas = new LinkedHashMap<>();
     /**
@@ -231,6 +242,8 @@ public class MotorSimulacion {
         envios.reiniciar();
         vistaEnvios = null;
         secuenciasVisuales.clear();
+        revisionesRutasVisuales.clear();
+        rutasVisualesPendientes.clear();
         movimientosPendientesPublicacion.clear();
         posicionesPersistidas.clear();
         cargasAveriadas.clear();
@@ -390,17 +403,21 @@ public class MotorSimulacion {
                     new PuntoSimulacion(plan.posicion.getX(), plan.posicion.getY())));
         }
         AveriaVehiculo averia = guardarAveria.apply(reloj);
-        Map<String, AveriaVehiculo> averiasActualizadas = new HashMap<>(averiasActivasSnapshot);
-        averiasActualizadas.put(idVehiculo, averia);
-        averiasActivasSnapshot = Map.copyOf(averiasActualizadas);
         if (plan != null) {
+            // Conservar el evento de recorrido antes de sincronizar la flota.
+            // La sincronización interrumpirá el plan usando la avería recién
+            // persistida y su tipo real (sin depender de las cachés anteriores).
             registrarEventoRecorrido(plan, "AVERIA");
-            interrumpirPorAveria(plan, averia);
         }
         programarPlanificacionInmediata();
         mensajeEstado = "Avería " + averia.tipoAveria()
                 + " en " + idVehiculo + ": revisión de pedidos a bordo";
-        publicarSnapshot(true);
+
+        // La avería se guarda desde JdbcVehiculos, mientras el motor conserva
+        // cachés propias de eventos y snapshots. Invalidarlas y sincronizar aquí
+        // garantiza que el primer snapshot publicado ya incluya EN_AVERIA y
+        // el tipo correcto, también cuando el vehículo no tenía un plan activo.
+        sincronizarEventosOperativos();
         return averia;
     }
 
@@ -414,6 +431,7 @@ public class MotorSimulacion {
             if (nueva != null && Double.compare(plan.velocidadKmh, nueva) != 0) {
                 plan.creditoHoras *= plan.velocidadKmh/nueva;
                 plan.velocidadKmh = nueva;
+                cancelarRutaProgramada(plan);
                 plan.camino.clear(); plan.salidasCamino.clear();
                 registrarEventoRecorrido(plan, "VELOCIDAD");
             }
@@ -449,12 +467,20 @@ public class MotorSimulacion {
          * calendario sin cambiar el conjunto de nodos bloqueados en este instante.
          * La planificación pendiente debe conocer también esos cambios.
          */
+        int rutasDesviadas = 0;
         if (cambioCalendario && !cambioActivos) {
+            // También hay que recalcular las rutas frente a bloqueos futuros:
+            // el conjunto de nodos bloqueados ahora puede no haber cambiado,
+            // pero una ruta prevista puede cruzar el tramo cuando el cierre
+            // entre en vigor.
+            rutasDesviadas = recalcularRutasActivasPorBloqueos();
             programarPlanificacionInmediata();
         }
 
         mensajeEstado = cambioActivos || cambioCalendario
-                ? "Bloqueos viales actualizados; rutas verificadas contra el nuevo calendario"
+                ? (rutasDesviadas > 0
+                    ? "Bloqueo actualizado: " + rutasDesviadas + " ruta(s) desviada(s) anticipadamente"
+                    : "Bloqueos viales actualizados; rutas activas verificadas")
                 : "Calendario de bloqueos actualizado";
         publicarSnapshot(true);
     }
@@ -575,6 +601,9 @@ public class MotorSimulacion {
         pasosDiagnosticoRitmo += pasos;
         if (estado == EstadoSimulacion.EJECUTANDO) {
             long inicioSnapshotNs = System.nanoTime();
+            // Las órdenes de movimiento se publican cuando cambia una ruta,
+            // no como una sucesión de coordenadas parciales cada 250 ms.
+            publicarRutasProgramadasPendientes();
             publicarSnapshot(false);
             tiempoSnapshotDiagnosticoNs += System.nanoTime() - inicioSnapshotNs;
         }
@@ -916,14 +945,65 @@ public class MotorSimulacion {
             EvaluacionRuta base = evaluarRutaActiva(plan, grupos);
             List<GrupoEntrega> mejor = grupos;
             EvaluacionRuta mejorValor = base;
+            int evaluaciones = 0;
+            // La búsqueda local más costosa se reserva para rutas con algún
+            // incumplimiento o con menos de dos horas de holgura. Las rutas
+            // seguras solo comparan las dos semillas de bajo costo.
+            boolean requiereBusquedaIntensiva = base == null
+                    || base.tardios() > 0 || base.margenMinimo() <= 2.0;
+            int limiteEvaluaciones = MAX_CANDIDATOS_REOPTIMIZACION_RUTA;
+
+            // Semillas de bajo costo: vencimiento absoluto y proximidad.
             for (List<GrupoEntrega> propuesta : List.of(porPlazo, porProximidad)) {
                 if (propuesta.size() != grupos.size()) continue;
                 EvaluacionRuta valor = evaluarRutaActiva(plan, propuesta);
+                evaluaciones++;
                 if (valor != null && (mejorValor == null || valor.mejorQue(mejorValor))) {
                     mejorValor = valor;
                     mejor = propuesta;
                 }
             }
+
+            // Búsqueda local acotada: mover primero los vencimientos más próximos
+            // a las primeras paradas y probar intercambios entre las seis primeras.
+            // A diferencia de probar solo dos órdenes, esto puede rescatar una
+            // entrega urgente que quedó detrás de paradas cercanas pero menos críticas.
+            List<GrupoEntrega> porUrgencia = new ArrayList<>(grupos);
+            porUrgencia.sort(Comparator.comparing(GrupoEntrega::plazo)
+                    .thenComparing(g -> g.primero().getIdPedido()));
+
+            busqueda:
+            for (GrupoEntrega urgente : porUrgencia) {
+                if (!requiereBusquedaIntensiva) break;
+                for (int destino = 0; destino < Math.min(3, grupos.size()); destino++) {
+                    if (evaluaciones >= limiteEvaluaciones) break busqueda;
+                    List<GrupoEntrega> propuesta = moverGrupo(mejor, urgente, destino);
+                    if (propuesta.isEmpty() || propuesta.equals(mejor)) continue;
+                    EvaluacionRuta valor = evaluarRutaActiva(plan, propuesta);
+                    evaluaciones++;
+                    if (valor != null && (mejorValor == null || valor.mejorQue(mejorValor))) {
+                        mejorValor = valor;
+                        mejor = propuesta;
+                    }
+                }
+            }
+
+            int limiteIntercambio = Math.min(6, mejor.size());
+            for (int i = 0; requiereBusquedaIntensiva && i < limiteIntercambio
+                    && evaluaciones < limiteEvaluaciones; i++) {
+                for (int j = i + 1; j < limiteIntercambio
+                        && evaluaciones < limiteEvaluaciones; j++) {
+                    List<GrupoEntrega> propuesta = new ArrayList<>(mejor);
+                    java.util.Collections.swap(propuesta, i, j);
+                    EvaluacionRuta valor = evaluarRutaActiva(plan, propuesta);
+                    evaluaciones++;
+                    if (valor != null && (mejorValor == null || valor.mejorQue(mejorValor))) {
+                        mejorValor = valor;
+                        mejor = propuesta;
+                    }
+                }
+            }
+
             if (mejor == grupos || mejorValor == null) continue;
             List<Pedido> nuevoOrden = mejor.stream()
                     .flatMap(g -> g.pedidos().stream()).toList();
@@ -934,8 +1014,10 @@ public class MotorSimulacion {
                 plan.pedidosPendientes.addLast(nuevoOrden.get(i));
             }
             plan.destinoActual = plan.pedidoObjetivo.getUbicacion();
+            cancelarRutaProgramada(plan);
             plan.camino.clear();
             plan.salidasCamino.clear();
+            plan.reoptimizarEnSiguienteNodo = false;
 
             registrarEventoRecorrido(plan, "REPLANIFICACION");
             modificadas++;
@@ -961,6 +1043,7 @@ public class MotorSimulacion {
             long velocidadPlanBits,
             long distanciaNodoBits,
             long servicioBits,
+            boolean servicioDentroPlazo,
             int capacidadVehiculo,
             long velocidadVehiculoBits,
             long costoVehiculoBits,
@@ -983,15 +1066,35 @@ public class MotorSimulacion {
 
     private record EvaluacionRuta(int tardios, long retrasoNanos, double tiempoAtencion,
                                  double margenMinimo, double distanciaKm) {
+        /**
+         * Objetivo de replanificación de una unidad que ya lleva la carga:
+         * 1) reducir pedidos fuera de plazo; 2) reducir minutos de retraso;
+         * 3) entre rutas con el mismo nivel de servicio, reducir distancia/costo;
+         * 4) usar la holgura como desempate, no como motivo para gastar más.
+         *
+         * La tarifa/km de una unidad es fija, por lo que minimizar distancia
+         * equivale a minimizar el costo de esa ruta.
+         */
         boolean mejorQue(EvaluacionRuta otra) {
             if (tardios != otra.tardios) return tardios < otra.tardios;
             if (retrasoNanos != otra.retrasoNanos) return retrasoNanos < otra.retrasoNanos;
-            if (Math.abs(tiempoAtencion - otra.tiempoAtencion) > 1e-6)
-                return tiempoAtencion < otra.tiempoAtencion;
+            if (Math.abs(distanciaKm - otra.distanciaKm) > 1e-6)
+                return distanciaKm < otra.distanciaKm;
             if (Math.abs(margenMinimo - otra.margenMinimo) > 1e-6)
                 return margenMinimo > otra.margenMinimo;
-            return distanciaKm + 1e-6 < otra.distanciaKm;
+            return tiempoAtencion + 1e-6 < otra.tiempoAtencion;
         }
+    }
+
+    private List<GrupoEntrega> moverGrupo(
+            List<GrupoEntrega> orden, GrupoEntrega grupo, int destino) {
+        List<GrupoEntrega> propuesta = new ArrayList<>(orden);
+        int origen = propuesta.indexOf(grupo);
+        if (origen < 0) return List.of();
+        propuesta.remove(origen);
+        int indiceDestino = Math.max(0, Math.min(destino, propuesta.size()));
+        propuesta.add(indiceDestino, grupo);
+        return propuesta;
     }
 
     private List<GrupoEntrega> agruparEntregas(List<Pedido> pedidos) {
@@ -1028,7 +1131,9 @@ public class MotorSimulacion {
                         plan.distanciaNodoKm, bloqueados, calendarioBloqueos, plan.ancho, plan.alto);
                 if (tramo.isEmpty()) continue;
                 LocalDateTime llegada = tramo.get().llegada();
-                long retraso = Math.max(0, Duration.between(parada.plazo(), llegada).toNanos());
+                LocalDateTime instanteSla = plan.servicioDentroPlazo && plan.servicioHoras > 0
+                        ? JornadaOperativa.avanzar(llegada, plan.servicioHoras) : llegada;
+                long retraso = Math.max(0, Duration.between(parada.plazo(), instanteSla).toNanos());
                 double puntuacion = Duration.between(tiempo, llegada).toNanos() / NANOS_POR_HORA
                         + (retraso > 0 ? 100_000_000.0 : 0);
                 if (puntuacion < mejorPuntuacion) {
@@ -1038,7 +1143,9 @@ public class MotorSimulacion {
                 }
             }
             if (mejor == null) return List.of();
-            tiempo = JornadaOperativa.avanzar(mejorTramo.llegada(), plan.servicioHoras);
+            tiempo = plan.servicioHoras > 0
+                    ? JornadaOperativa.avanzar(mejorTramo.llegada(), plan.servicioHoras)
+                    : mejorTramo.llegada();
             List<Nodo> nodos = mejorTramo.nodos();
             if (!nodos.isEmpty()) anterior = nodos.size() == 1
                     ? actual : nodos.get(nodos.size() - 2);
@@ -1064,7 +1171,7 @@ public class MotorSimulacion {
             retraso=Math.addExact(retraso,Math.max(0,Math.round(demora*NANOS_POR_HORA)));
             margen=Math.min(margen,Duration.between(ruta.getInicio(),
                     ruta.getSecuenciaPedidos().get(i).getFechaLimite()).toNanos()/NANOS_POR_HORA
-                    - ruta.horaLlegadaDe(i));
+                    - ruta.horaCumplimientoSlaDe(i));
         }
         return new EvaluacionRuta(tardios,retraso,tiempoAtencion,margen,ruta.getDistanciaTotalKm());
     }
@@ -1072,7 +1179,8 @@ public class MotorSimulacion {
     private Ruta rutaEnCurso(PlanUnidad plan,List<Pedido> pedidos) {
         Vehiculo v=new Vehiculo(plan.idVehiculo,Math.max(plan.cargaInicial,1),plan.velocidadKmh,0,plan.posicion);
         var reglas=new pe.edu.pucp.sisrap.parametros.dominio.ReglasPlanificacion(
-                plan.servicioHoras,plan.distanciaNodoKm,false,plan.incluirRetorno,plan.ancho,plan.alto);
+                plan.servicioHoras,plan.distanciaNodoKm,plan.servicioDentroPlazo,
+                plan.incluirRetorno,plan.ancho,plan.alto);
         LocalDateTime inicio=reloj;
         if(plan.fase==FaseUnidad.ATENDIENDO)
             inicio=JornadaOperativa.avanzar(inicio,plan.servicioRestanteHoras);
@@ -1097,6 +1205,17 @@ public class MotorSimulacion {
                 configuracion.fechaHoraFin());
 
         ContextoPlanificacion base = operativo.contexto();
+        // Si una unidad aún no recogió la carga y los cambios de reloj/bloqueos
+        // vuelven tardía su ruta, se libera de forma segura y se replanifica con
+        // toda la flota disponible. No se transfiere mercancía que ya está a bordo.
+        int liberadosSinCarga = liberarPlanesSinCargaFueraDeSla(base);
+        if (liberadosSinCarga > 0) {
+            operativo = repositorio.cargarContexto(perfil, reloj, configuracion.fechaHoraFin());
+            base = operativo.contexto();
+            firmaUltimaPlanificacion = null;
+            mensajeEstado = "Se liberaron " + liberadosSinCarga
+                    + " rutas sin carga por riesgo de SLA; se redistribuirán con la flota disponible";
+        }
         int rescates = planificarRescates(base);
         if (rescates > 0) firmaUltimaPlanificacion = null;
 
@@ -1117,7 +1236,59 @@ public class MotorSimulacion {
             planificarRescates(base, true);
             ContextoPlanificacion despuesDeGa = contextoConPedidos(disponibles, vencidos);
             planificarRecuperacionVencidos(despuesDeGa, vencidos, operativo);
+
+            // Si algún vencido sigue físicamente pendiente (por ejemplo, porque
+            // toda la flota está ocupada), no esperar al ciclo normal de cinco
+            // minutos: volver a intentar apenas pueda liberarse una unidad.
+            if (quedanVencidosSinAsignacion(vencidos)) {
+                proximaPlanificacionVirtual = reloj.plusMinutes(
+                        INTERVALO_REINTENTO_PENDIENTES_MIN);
+            }
         }
+    }
+
+    /**
+     * Reencola exclusivamente planes que todavía no recogieron paquetes y cuya
+     * ruta ya no puede cumplir todos los SLA. Es seguro reasignarlos porque la
+     * mercancía sigue en almacén; los planes con carga a bordo no se duplican.
+     */
+    private int liberarPlanesSinCargaFueraDeSla(ContextoPlanificacion contexto) {
+        int liberados = 0;
+        for (PlanUnidad plan : new ArrayList<>(planes.values())) {
+            if (plan.stockTomado || plan.origenRescate != null
+                    || plan.fase != FaseUnidad.IR_ALMACEN) continue;
+            List<Pedido> pendientes = new ArrayList<>();
+            if (plan.pedidoObjetivo != null) pendientes.add(plan.pedidoObjetivo);
+            pendientes.addAll(plan.pedidosPendientes);
+            if (pendientes.isEmpty()) continue;
+
+            Ruta estimada = rutaEnCurso(plan, pendientes);
+            estimada.setNodosBloqueados(contexto.nodosBloqueados());
+            estimada.setCalendarioBloqueos(contexto.calendarioBloqueos());
+            estimada.setDisponibleHasta(contexto.disponibleHasta().get(plan.idVehiculo));
+            estimada.recalcular();
+            if (ValidadorSla.cumpleRutaOperativa(estimada)) continue;
+
+            planes.remove(plan.idVehiculo);
+            cancelarRutaProgramada(plan);
+            reencolarPedidos(plan);
+            repositorio.actualizarEstadoVehiculo(plan.idVehiculo, "DISPONIBLE");
+            liberados++;
+        }
+        if (liberados > 0) programarPlanificacionInmediata();
+        return liberados;
+    }
+
+    private boolean quedanVencidosSinAsignacion(List<Pedido> vencidos) {
+        if (vencidos == null || vencidos.isEmpty()) return false;
+        Set<Long> comprometidos = new java.util.HashSet<>();
+        for (PlanUnidad plan : planes.values()) comprometidos.addAll(plan.idsNoEntregados());
+        for (CargaAveriada carga : cargasAveriadas.values()) {
+            for (Pedido pedido : carga.pendientes) comprometidos.add(pedido.getIdPedido());
+            comprometidos.addAll(carga.reservados.keySet());
+        }
+        for (EntregaEnCliente entrega : entregasEnCliente) comprometidos.add(entrega.idPedido);
+        return vencidos.stream().anyMatch(p -> !comprometidos.contains(p.getIdPedido()));
     }
 
     private void revisarRiesgoPendientes(ContextoPlanificacion contexto, List<Pedido> pedidos) {
@@ -1262,6 +1433,7 @@ public class MotorSimulacion {
                 Double.doubleToLongBits(plan.velocidadKmh),
                 Double.doubleToLongBits(plan.distanciaNodoKm),
                 Double.doubleToLongBits(plan.servicioHoras),
+                plan.servicioDentroPlazo,
                 vehiculo.getCapacidadPaquetes(),
                 Double.doubleToLongBits(vehiculo.getVelocidadKmh()),
                 Double.doubleToLongBits(vehiculo.getCostoPorKm()),
@@ -1293,6 +1465,10 @@ public class MotorSimulacion {
                 .anyMatch(v -> v.isDisponible() && !planes.containsKey(v.getIdVehiculo()));
         if (!hayDisponibles) {
             registrarDiagnosticosSinRuta(contexto.getPedidos(), "SIN_VEHICULOS_DISPONIBLES");
+            // La flota está ocupada. Reintentar pronto para tomar un vehículo
+            // en cuanto termine su ruta o se libere de mantenimiento/avería.
+            firmaUltimaPlanificacion = null;
+            proximaPlanificacionVirtual = reloj.plusMinutes(INTERVALO_REINTENTO_PENDIENTES_MIN);
             return;
         }
 
@@ -1342,7 +1518,8 @@ public class MotorSimulacion {
                 continue;
             }
             if (ruta.isIntransitable() || ruta.isFueraDeTurno()
-                    || ruta.cargaTotal() > ruta.getVehiculo().getCapacidadPaquetes()) {
+                    || ruta.cargaTotal() > ruta.getVehiculo().getCapacidadPaquetes()
+                    || !ValidadorSla.cumplePlazos(ruta)) {
                 continue;
             }
             long nanosRuta = Math.max(0L, Math.round(ruta.getTiempoTotalHoras() * NANOS_POR_HORA));
@@ -1388,7 +1565,7 @@ public class MotorSimulacion {
             // No fijar la firma de un ciclo vacío: permite volver a intentar
             // cuando el reloj avance y cambie la disponibilidad/plazo.
             firmaUltimaPlanificacion = null;
-            proximaPlanificacionVirtual = reloj.plusMinutes(INTERVALO_PLANIFICACION_MIN);
+            proximaPlanificacionVirtual = reloj.plusMinutes(INTERVALO_REINTENTO_PENDIENTES_MIN);
             return;
         }
 
@@ -1408,24 +1585,18 @@ public class MotorSimulacion {
         // Las restricciones físicas siguen siendo obligatorias. Un SLA vencido
         // se registra y penaliza, pero no anula las otras rutas válidas ni detiene
         // el reloj de la simulación: el mejor esfuerzo se despacha y queda medido.
-        if (ejecutable.getValorV() > 0.0 || ejecutable.getValorN() > 0) {
+        if (ejecutable.getValorV() > 0.0 || ejecutable.getValorN() > 0
+                || ejecutable.getPedidosTardios() > 0) {
             registrarDiagnosticosSinRuta(pedidosDespachados,
-                    "PLAN_RECHAZADO_POR_RESTRICCIONES_OPERATIVAS");
-            mensajeEstado = "No se despachó el plan por restricciones físicas u operativas";
+                    ejecutable.getPedidosTardios() > 0
+                            ? "PLAN_RECHAZADO_POR_SLA" : "PLAN_RECHAZADO_POR_RESTRICCIONES_OPERATIVAS");
+            mensajeEstado = ejecutable.getPedidosTardios() > 0
+                    ? "No se despachó el plan: al menos un pedido incumpliría su SLA"
+                    : "No se despachó el plan por restricciones físicas u operativas";
             firmaUltimaPlanificacion = null;
             return;
         }
 
-        List<Pedido> pedidosConRiesgoPlazo = new ArrayList<>();
-        for (Ruta ruta : rutasAceptadas) {
-            for (int i = 0; i < ruta.getSecuenciaPedidos().size(); i++) {
-                if (ruta.retrasoDe(i) > 1e-9) {
-                    pedidosConRiesgoPlazo.add(ruta.getSecuenciaPedidos().get(i));
-                }
-            }
-        }
-        registrarDiagnosticosSinRuta(pedidosConRiesgoPlazo,
-                "PLAN_DESPACHADO_CON_RIESGO_DE_INCUMPLIMIENTO_PLAZO");
         registrarDiagnosticosSinRuta(contexto.getPedidos().stream()
                 .filter(p -> !pedidosAsignados.contains(p.getIdPedido())).toList(),
                 "SIN_ASIGNACION_EN_CICLO");
@@ -1458,11 +1629,14 @@ public class MotorSimulacion {
             registrarAsignaciones(plan);
         }
 
+        boolean quedanPedidosElegibles = contexto.getPedidos().stream()
+                .anyMatch(pedido -> !pedidosAsignados.contains(pedido.getIdPedido()));
+        if (quedanPedidosElegibles) {
+            proximaPlanificacionVirtual = reloj.plusMinutes(INTERVALO_REINTENTO_PENDIENTES_MIN);
+        }
+
         mensajeEstado = "Planificación generada: " + nuevos.size() + " rutas nuevas"
-                + (ejecutable.getPedidosTardios() > 0
-                    ? " | " + ejecutable.getPedidosTardios()
-                        + " pedido(s) con ETA fuera del plazo; se mantiene el despacho y se registra el incumplimiento"
-                    : " | todos los pedidos despachados cumplen su plazo");
+                + " | todos los pedidos despachados cumplen su SLA; los no factibles permanecen pendientes";
     }
 
 
@@ -1612,6 +1786,7 @@ public class MotorSimulacion {
             VehiculoPersistido persistido = estados.get(plan.idVehiculo);
             if (persistido == null) {
                 planes.remove(plan.idVehiculo);
+                cancelarRutaProgramada(plan);
                 liberarReservaDeRescate(plan);
                 if (plan.stockTomado) {
                     reencolarPedidos(plan);
@@ -1629,6 +1804,7 @@ public class MotorSimulacion {
                 liberarReservaDeRescate(plan);
                 if (!plan.stockTomado) {
                     planes.remove(plan.idVehiculo);
+                    cancelarRutaProgramada(plan);
                     if (plan.origenRescate == null) reencolarPedidos(plan);
                 } else {
                     if (plan.fase == FaseUnidad.ATENDIENDO) {
@@ -1643,6 +1819,7 @@ public class MotorSimulacion {
                             .findFirst().orElseThrow();
                     plan.retornoMantenimiento = true;
                     plan.fase = FaseUnidad.RETORNANDO; plan.destinoActual = null;
+                    cancelarRutaProgramada(plan);
                     plan.camino.clear(); plan.salidasCamino.clear(); plan.creditoHoras = 0;
                     plan.trasvaseRestanteHoras = 0;
                 }
@@ -1653,6 +1830,7 @@ public class MotorSimulacion {
 
     private void interrumpirPorAveria(PlanUnidad plan, AveriaVehiculo averia) {
         planes.remove(plan.idVehiculo);
+        cancelarRutaProgramada(plan);
         plan.creditoHoras = 0;
         plan.camino.clear();
             plan.salidasCamino.clear();
@@ -1745,6 +1923,7 @@ public class MotorSimulacion {
         for (PlanUnidad plan : new ArrayList<>(planes.values())) {
             if (plan.origenRescate != carga || plan.stockTomado) continue;
             planes.remove(plan.idVehiculo);
+            cancelarRutaProgramada(plan);
             liberarReservaDeRescate(plan);
             repositorio.actualizarEstadoVehiculo(plan.idVehiculo, "DISPONIBLE");
         }
@@ -1863,53 +2042,105 @@ public class MotorSimulacion {
             return false;
         }
         bloqueados = actuales;
-        invalidarCaminosBloqueados();
+        // No basta con comprobar el siguiente arco: un cierre puede estar
+        // varios nodos por delante. Se reconstruye desde el próximo nodo seguro.
+        recalcularRutasActivasPorBloqueos();
         proximaPlanificacionVirtual = reloj;
         nanoUltimaPlanificacion = 0L;
         firmaUltimaPlanificacion = null;
         return true;
     }
 
-    private void invalidarCaminosBloqueados() {
+    /**
+     * Recalcula la geometría completa pendiente de cada unidad cuando cambia
+     * el calendario vial. Si ya está recorriendo un arco, lo conserva hasta el
+     * siguiente nodo y calcula el desvío desde allí; nunca retrocede ni
+     * teletransporta el vehículo a una coordenada anterior.
+     *
+     * @return cantidad de rutas cuya geometría cambió
+     */
+    private int recalcularRutasActivasPorBloqueos() {
+        int recalculadas = 0;
         for (PlanUnidad plan : planes.values()) {
-            if (plan.destinoActual == null || mismaPosicion(plan.posicion, plan.destinoActual)) {
+            if (plan.destinoActual == null
+                    || plan.fase == FaseUnidad.ATENDIENDO
+                    || plan.velocidadKmh <= 0) {
                 continue;
             }
 
-            Nodo siguiente = plan.camino.peekFirst();
-            if (siguiente == null) {
+            List<Nodo> caminoAnterior = new ArrayList<>(plan.camino);
+            List<LocalDateTime> salidasAnteriores = new ArrayList<>(plan.salidasCamino);
+            boolean primerTramoEnCurso = !caminoAnterior.isEmpty()
+                    && plan.creditoHoras > 1e-12;
+
+            List<Nodo> nuevoCamino = new ArrayList<>();
+            List<LocalDateTime> nuevasSalidas = new ArrayList<>();
+            Nodo origen = plan.posicion;
+            Nodo anterior = plan.posicionAnterior;
+            LocalDateTime inicioRuta = instanteEvento(plan);
+
+            if (primerTramoEnCurso) {
+                // El movimiento actual es físicamente indivisible en la retícula:
+                // se deja terminar hasta el próximo nodo, aunque el cierre nuevo
+                // cruce ese arco. El desvío comienza inmediatamente después.
+                Nodo siguiente = caminoAnterior.get(0);
+                LocalDateTime salidaActual = salidasAnteriores.isEmpty()
+                        ? inicioRuta : salidasAnteriores.get(0);
+                nuevoCamino.add(siguiente);
+                nuevasSalidas.add(salidaActual);
+
+                origen = siguiente;
+                anterior = plan.posicion;
+                inicioRuta = JornadaOperativa.avanzar(
+                        salidaActual, plan.distanciaNodoKm / plan.velocidadKmh);
+            }
+
+            var alternativa = pe.edu.pucp.sisrap.planificador.dominio.modelo.DistanciaReticula
+                    .trayectoTemporal(
+                            origen,
+                            plan.destinoActual,
+                            anterior,
+                            inicioRuta,
+                            plan.velocidadKmh,
+                            plan.distanciaNodoKm,
+                            bloqueados,
+                            calendarioBloqueos,
+                            plan.ancho,
+                            plan.alto);
+
+            boolean hayAlternativa = alternativa.isPresent();
+            if (hayAlternativa) {
+                nuevoCamino.addAll(alternativa.get().nodos());
+                nuevasSalidas.addAll(alternativa.get().salidas());
+            }
+
+            if (mismoCamino(caminoAnterior, nuevoCamino)
+                    && salidasAnteriores.equals(nuevasSalidas)) {
+                // Geometría y calendario siguen vigentes: no se emite ruido.
                 continue;
             }
 
-            boolean pasoPermitido = plan.velocidadKmh > 0
-                    && pe.edu.pucp.sisrap.planificador.dominio.modelo.DistanciaReticula
-                            .pasoTemporalPermitido(
-                                    plan.posicion,
-                                    siguiente,
-                                    plan.posicionAnterior,
-                                    mismaPosicion(siguiente, plan.destinoActual),
-                                    instanteEvento(plan),
-                                    plan.distanciaNodoKm / plan.velocidadKmh,
-                                    bloqueados,
-                                    calendarioBloqueos);
-
-            if (pasoPermitido) {
-                // El próximo arco sigue siendo transitable. Los pasos siguientes
-                // se comprobarán individualmente antes de que la unidad los alcance.
-                continue;
-            }
-
-            /*
-             * No se permite conservar crédito parcial del arco que acaba de
-             * bloquearse: el vehículo queda en el último nodo confirmado y
-             * debe calcular un desvío antes de volver a avanzar.
-             */
             plan.camino.clear();
+            plan.camino.addAll(nuevoCamino);
             plan.salidasCamino.clear();
-            plan.creditoHoras = 0;
-            plan.sinRutaDisponible = false;
+            plan.salidasCamino.addAll(nuevasSalidas);
+            plan.sinRutaDisponible = !hayAlternativa;
+            programarRutaVisual(plan);
             registrarEventoRecorrido(plan, "DESVIO_BLOQUEO");
+            recalculadas++;
         }
+        return recalculadas;
+    }
+
+    private static boolean mismoCamino(List<Nodo> a, List<Nodo> b) {
+        if (a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++) {
+            if (a.get(i).getX() != b.get(i).getX()
+                    || a.get(i).getY() != b.get(i).getY()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void actualizarPlanes(double deltaHoras) {
@@ -1976,6 +2207,7 @@ public class MotorSimulacion {
                     plan.salidasCamino.clear();
                     if (tramo.isEmpty()) {
                         plan.creditoHoras = 0;
+                        cancelarRutaProgramada(plan);
                         if (!plan.sinRutaDisponible) {
                             plan.sinRutaDisponible = true;
                             programarPlanificacionInmediata();
@@ -1985,6 +2217,7 @@ public class MotorSimulacion {
                     plan.sinRutaDisponible = false;
                     plan.camino.addAll(tramo.get().nodos());
                     plan.salidasCamino.addAll(tramo.get().salidas());
+                    programarRutaVisual(plan);
                 }
                 LocalDateTime inicioMovimiento = plan.salidasCamino.peekFirst();
                 if(inicioMovimiento != null) {
@@ -2008,6 +2241,7 @@ public class MotorSimulacion {
                         bloqueados, calendarioBloqueos)) {
                     plan.camino.clear();
                     plan.salidasCamino.clear();
+                    cancelarRutaProgramada(plan);
                     programarPlanificacionInmediata();
                     continue;
                 }
@@ -2087,6 +2321,7 @@ public class MotorSimulacion {
             PlanUnidad plan,
             List<String> finalizados) {
 
+        cancelarRutaProgramada(plan);
         plan.camino.clear();
             plan.salidasCamino.clear();
         plan.destinoActual = null;
@@ -2210,6 +2445,7 @@ public class MotorSimulacion {
     private void finalizarPlan(
             PlanUnidad plan,
             List<String> finalizados) {
+        cancelarRutaProgramada(plan);
         if (plan.retornoMantenimiento) {
             reencolarPedidos(plan);
             if (plan.stockTomado) repositorio.devolverStock(plan.almacenRetorno.getIdAlmacen(), plan.cantidadNoEntregada());
@@ -2463,6 +2699,153 @@ public class MotorSimulacion {
                 vehiculo.distanciaPorRecorrerKm(), tipoAveria);
     }
 
+    /**
+     * Construye una orden de ruta completa a partir del calendario de salidas.
+     * Cada tramo se divide en intervalos de movimiento continuo para que el
+     * navegador mantenga el vehículo quieto durante el refrigerio reglamentario.
+     */
+    private void programarRutaVisual(PlanUnidad plan) {
+        if (idSimulacion == null || plan == null) return;
+        List<Nodo> nodos = new ArrayList<>(plan.camino.size() + 1);
+        nodos.add(plan.posicion);
+        nodos.addAll(plan.camino);
+        List<LocalDateTime> salidas = new ArrayList<>(plan.salidasCamino);
+        List<LoteRutasProgramadas.TramoProgramado> tramos = new ArrayList<>();
+        int cantidad = Math.min(nodos.size() - 1, salidas.size());
+        long secuencia = 1L;
+        for (int i = 0; i < cantidad; i++) {
+            LocalDateTime inicio = salidas.get(i);
+            if (inicio == null) continue;
+            Nodo origen = nodos.get(i);
+            Nodo destino = nodos.get(i + 1);
+            secuencia = agregarTramosVisuales(
+                    tramos, secuencia, origen, destino, inicio,
+                    plan.velocidadKmh, plan.distanciaNodoKm);
+        }
+        publicarRutaVisual(plan.idVehiculo, posicionVisualActual(plan), !tramos.isEmpty(), tramos);
+    }
+
+    /**
+     * Divide un desplazamiento si atraviesa el refrigerio. Cada fragmento se
+     * mueve a velocidad constante; entre fragmentos el navegador conserva el
+     * último punto, reproduciendo la pausa sin interpolar a través de ella.
+     */
+    private long agregarTramosVisuales(
+            List<LoteRutasProgramadas.TramoProgramado> destino,
+            long secuenciaInicial,
+            Nodo origen,
+            Nodo fin,
+            LocalDateTime salida,
+            double velocidadKmh,
+            double distanciaKm) {
+        if (velocidadKmh <= 0 || distanciaKm <= 0) return secuenciaInicial;
+
+        final double nanosPorHora = 3_600_000_000_000.0;
+        double horasTotales = distanciaKm / velocidadKmh;
+        double horasRestantes = horasTotales;
+        double fraccionInicial = 0.0;
+        LocalDateTime cursor = JornadaOperativa.avanzar(salida, 0.0);
+        long secuencia = secuenciaInicial;
+        int guardia = 0;
+
+        while (horasRestantes > 1e-12 && guardia++ < 8) {
+            cursor = JornadaOperativa.avanzar(cursor, 0.0);
+            LocalDateTime turno = JornadaOperativa.inicioTurno(cursor);
+            LocalDateTime inicioComida = JornadaOperativa.inicioRefrigerio(turno);
+            LocalDateTime limite = cursor.isBefore(inicioComida)
+                    ? inicioComida : JornadaOperativa.finTurno(turno);
+            long disponiblesNanos = java.time.Duration.between(cursor, limite).toNanos();
+            if (disponiblesNanos <= 0) {
+                LocalDateTime siguiente = JornadaOperativa.avanzar(cursor, 0.0);
+                if (siguiente.equals(cursor)) break;
+                cursor = siguiente;
+                continue;
+            }
+
+            long necesariosNanos = Math.max(1L, Math.round(horasRestantes * nanosPorHora));
+            long consumidosNanos = Math.min(disponiblesNanos, necesariosNanos);
+            LocalDateTime termina = cursor.plusNanos(consumidosNanos);
+            double horasMovimiento = consumidosNanos / nanosPorHora;
+            double fraccionFinal = Math.min(1.0,
+                    fraccionInicial + horasMovimiento / horasTotales);
+
+            LoteRutasProgramadas.PuntoRutaVisual puntoInicio = interpolarPuntoRuta(
+                    origen, fin, fraccionInicial);
+            LoteRutasProgramadas.PuntoRutaVisual puntoFin = interpolarPuntoRuta(
+                    origen, fin, fraccionFinal);
+            double distanciaFragmento = distanciaKm * (fraccionFinal - fraccionInicial);
+            if (distanciaFragmento > 1e-12 && termina.isAfter(cursor)) {
+                destino.add(new LoteRutasProgramadas.TramoProgramado(
+                        secuencia++, puntoInicio, puntoFin, cursor, termina,
+                        velocidadKmh, distanciaFragmento));
+            }
+
+            fraccionInicial = fraccionFinal;
+            horasRestantes = Math.max(0.0, horasTotales * (1.0 - fraccionInicial));
+            cursor = termina;
+        }
+
+        if (horasRestantes > 1e-9) {
+            throw new IllegalStateException("No se pudo construir el calendario visual del tramo "
+                    + origen.getX() + "," + origen.getY() + " -> " + fin.getX() + "," + fin.getY());
+        }
+        return secuencia;
+    }
+
+    private static LoteRutasProgramadas.PuntoRutaVisual interpolarPuntoRuta(
+            Nodo origen, Nodo destino, double fraccion) {
+        double p = Math.max(0.0, Math.min(1.0, fraccion));
+        return new LoteRutasProgramadas.PuntoRutaVisual(
+                origen.getX() + (destino.getX() - origen.getX()) * p,
+                origen.getY() + (destino.getY() - origen.getY()) * p);
+    }
+
+    /** Posición fraccionaria actual, incluso si la orden debe cancelarse a mitad de arco. */
+    private static LoteRutasProgramadas.PuntoRutaVisual posicionVisualActual(PlanUnidad plan) {
+        double x = plan.posicion.getX();
+        double y = plan.posicion.getY();
+        Nodo siguiente = plan.camino.peekFirst();
+        double horasPorTramo = plan.velocidadKmh > 0
+                ? plan.distanciaNodoKm / plan.velocidadKmh : 0.0;
+        if (siguiente != null && horasPorTramo > 0 && plan.creditoHoras > 0) {
+            double fraccion = Math.max(0.0, Math.min(1.0, plan.creditoHoras / horasPorTramo));
+            x += (siguiente.getX() - x) * fraccion;
+            y += (siguiente.getY() - y) * fraccion;
+        }
+        return new LoteRutasProgramadas.PuntoRutaVisual(x, y);
+    }
+
+    /** Invalida cualquier ruta visual antigua tras una parada o cambio de plan. */
+    private void cancelarRutaProgramada(PlanUnidad plan) {
+        if (plan == null) return;
+        publicarRutaVisual(plan.idVehiculo, posicionVisualActual(plan), false, List.of());
+    }
+
+    private void publicarRutaVisual(String idVehiculo,
+                                    LoteRutasProgramadas.PuntoRutaVisual posicionActual,
+                                    boolean activa,
+                                    List<LoteRutasProgramadas.TramoProgramado> tramos) {
+        if (idSimulacion == null || idVehiculo == null || posicionActual == null) return;
+        long revision = revisionesRutasVisuales.merge(idVehiculo, 1L, Long::sum);
+        LoteRutasProgramadas.RutaProgramada ruta = new LoteRutasProgramadas.RutaProgramada(
+                idVehiculo,
+                revision,
+                posicionActual,
+                activa,
+                tramos);
+        rutasVisualesPendientes.put(idVehiculo, ruta);
+    }
+
+    /** Envía solo la última revisión pendiente por vehículo; no crea backlog. */
+    private void publicarRutasProgramadasPendientes() {
+        if (idSimulacion == null || rutasVisualesPendientes.isEmpty()) return;
+        List<LoteRutasProgramadas.RutaProgramada> rutas =
+                List.copyOf(rutasVisualesPendientes.values());
+        rutasVisualesPendientes.clear();
+        sse.publicarRutasProgramadas(new LoteRutasProgramadas(
+                idSimulacion, reloj, Instant.now().toEpochMilli(), factorTemporalInterno, rutas));
+    }
+
     private void publicarSnapshot(boolean forzar) {
         long ahora = System.nanoTime();
         // Los snapshots completos son costosos (consultas, indicadores y lista
@@ -2497,18 +2880,18 @@ public class MotorSimulacion {
             int cargaActual = plan.stockTomado ? paquetesPendientes : 0;
             int porRecoger = plan.stockTomado ? 0 : paquetesPendientes;
             int capacidad = persistido == null ? 0 : persistido.capacidadPaquetes();
-            // El crédito solo expresa avance sobre el próximo tramo ya calculado.
-            double xVisual = plan.posicion.getX(), yVisual = plan.posicion.getY();
-            double fraccion = 0;
+            // El snapshot es estado operativo, no telemetría de movimiento.
+            // Se conserva una fracción aproximada solo para los indicadores de
+            // distancia; la posición continua la calcula el navegador a partir
+            // de los tramos programados y sus tiempos.
+            double horasPorTramo = plan.distanciaNodoKm / plan.velocidadKmh;
+            double fraccion = horasPorTramo > 0
+                    ? Math.max(0.0, Math.min(1.0, plan.creditoHoras / horasPorTramo))
+                    : 0.0;
             Nodo siguiente = plan.camino.peekFirst();
-            if (siguiente != null && plan.fase != FaseUnidad.ATENDIENDO
-                    && plan.trasvaseRestanteHoras <= 0 && plan.creditoHoras > 0
-                    && pe.edu.pucp.sisrap.planificador.dominio.modelo.DistanciaReticula.pasoTemporalPermitido(
-                            plan.posicion, siguiente, plan.posicionAnterior,
-                            plan.destinoActual != null && mismaPosicion(siguiente, plan.destinoActual),
-                            instanteEvento(plan), plan.distanciaNodoKm / plan.velocidadKmh,
-                            bloqueados, calendarioBloqueos)) {
-                fraccion = Math.min(1, plan.creditoHoras * plan.velocidadKmh / plan.distanciaNodoKm);
+            double xVisual = plan.posicion.getX();
+            double yVisual = plan.posicion.getY();
+            if (siguiente != null && fraccion > 0) {
                 xVisual += (siguiente.getX() - plan.posicion.getX()) * fraccion;
                 yVisual += (siguiente.getY() - plan.posicion.getY()) * fraccion;
             }
@@ -2591,7 +2974,10 @@ public class MotorSimulacion {
                 ? null
                 : new LoteMovimientosVehiculo(idSimulacion,
                         List.copyOf(movimientosPendientesPublicacion));
-        // SseSimulacion registra la secuencia central en memoria antes de notificar.
+        // Primero se difunden las órdenes de movimiento vigentes. El snapshot
+        // es solo estado operativo; no determina la interpolación del vehículo.
+        publicarRutasProgramadasPendientes();
+        // SseSimulacion registra el historial en memoria antes de notificar.
         // La persistencia MySQL se realiza en segundo plano por lotes.
         sse.publicar(snapshotActual, loteMovimientos, forzar);
         if (loteMovimientos != null) movimientosPendientesPublicacion.clear();
@@ -2829,6 +3215,7 @@ public class MotorSimulacion {
         private double velocidadKmh;
         private final double distanciaNodoKm;
         private final double servicioHoras;
+        private final boolean servicioDentroPlazo;
         private final boolean incluirRetorno;
         private final int ancho;
         private final int alto;
@@ -2864,6 +3251,7 @@ public class MotorSimulacion {
                 double velocidadKmh,
                 double distanciaNodoKm,
                 double servicioHoras,
+                boolean servicioDentroPlazo,
                 boolean incluirRetorno,
                 int ancho,
                 int alto,
@@ -2876,6 +3264,7 @@ public class MotorSimulacion {
             this.velocidadKmh = velocidadKmh;
             this.distanciaNodoKm = distanciaNodoKm;
             this.servicioHoras = servicioHoras;
+            this.servicioDentroPlazo = servicioDentroPlazo;
             this.incluirRetorno = incluirRetorno;
             this.ancho = ancho;
             this.alto = alto;
@@ -2900,6 +3289,7 @@ public class MotorSimulacion {
                     ruta.getVehiculo().getVelocidadKmh(),
                     contexto.reglas().distanciaNodoKm(),
                     contexto.reglas().servicioHoras(),
+                    contexto.reglas().servicioDentroPlazo(),
                     contexto.reglas().incluirRetorno(),
                     contexto.reglas().anchoCiudad(),
                     contexto.reglas().altoCiudad(),
@@ -2914,7 +3304,8 @@ public class MotorSimulacion {
                     carga.planSuspendido.almacenOrigen,
                     carga.planSuspendido.almacenRetorno, new ArrayDeque<>(pedidos),
                     vehiculo.getVelocidadKmh(), contexto.reglas().distanciaNodoKm(),
-                    contexto.reglas().servicioHoras(), contexto.reglas().incluirRetorno(),
+                    contexto.reglas().servicioHoras(), contexto.reglas().servicioDentroPlazo(),
+                    contexto.reglas().incluirRetorno(),
                     contexto.reglas().anchoCiudad(), contexto.reglas().altoCiudad(),
                     cantidad, vehiculo.getPosicionActual());
             plan.origenRescate = carga;

@@ -250,6 +250,15 @@ public class Ruta {
         return e.entregas().size()>indice ? horasEntre(inicio,e.entregas().get(indice)) : Double.POSITIVE_INFINITY;
     }
 
+    /**
+     * Instante relativo que se compara con el SLA.
+     * Si servicioDentroPlazo=true, el pedido debe terminar su atención antes
+     * del plazo; en caso contrario, basta con el arribo, según la configuración.
+     */
+    public double horaCumplimientoSlaDe(int indice) {
+        return reglas.servicioDentroPlazo() ? horaEntregaDe(indice) : horaLlegadaDe(indice);
+    }
+
     public double tiempoAtencionDe(int indice) {
         if (!pasarPorAlmacenOrigen) return rutaExperimental().tiempoAtencionDe(indice);
         var e=evaluar();
@@ -259,9 +268,11 @@ public class Ruta {
 
     public double retrasoDe(int indice) {
         if (!pasarPorAlmacenOrigen) return rutaExperimental().retrasoDe(indice);
-        var e=evaluar();
-        if(e.arribos().size()<=indice) return 1e12;
-        return Math.max(0,horasEntre(secuenciaPedidos.get(indice).getFechaLimite(), e.arribos().get(indice)));
+        if (indice < 0 || indice >= secuenciaPedidos.size()) return 1e12;
+        double horaSla = horaCumplimientoSlaDe(indice);
+        double limite = horasEntre(inicio, secuenciaPedidos.get(indice).getFechaLimite());
+        if (!Double.isFinite(horaSla) || !Double.isFinite(limite)) return 1e12;
+        return Math.max(0.0, horaSla - limite);
     }
 
     private LocalDateTime sumarHoras(LocalDateTime base,double horas) {

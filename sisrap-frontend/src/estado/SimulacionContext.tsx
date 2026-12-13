@@ -8,7 +8,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import type { EscenarioSimulacion, LoteMovimientosVehiculo, SnapshotSimulacion, VehiculoSnapshot } from '../types/api';
+import type { EscenarioSimulacion, LoteRutasProgramadas, RutaProgramadaVehiculo, SnapshotSimulacion, VehiculoSnapshot } from '../types/api';
 import { ApiError, textoError } from '../services/apiClient';
 import { asegurarSesion } from '../services/sessionService';
 import { simulacionService, suscribirEventos, type EstadoConexion } from '../services/simulacionService';
@@ -170,8 +170,10 @@ interface FlujoVisual {
   actual: SnapshotSimulacion | null;
   resincronizacion: number;
   oyentes: Set<(s: SnapshotSimulacion) => void>;
-  oyentesMovimiento: Set<(lote: LoteMovimientosVehiculo) => void>;
+  oyentesRutasProgramadas: Set<(lote: LoteRutasProgramadas, recibido: number) => void>;
+  rutasProgramadas: LoteRutasProgramadas | null;
   instanteServidorEpochMs: number | null;
+  instanteClienteRecepcionMs: number | null;
 }
 const ContextoVisual = createContext<FlujoVisual | null>(null);
 export function useFlujoVisual() { return useContext(ContextoVisual); }
@@ -195,8 +197,10 @@ export function FiltroFlujoVisual({ visible, children }: {
       },
       get resincronizacion() { return origen.resincronizacion; },
       get instanteServidorEpochMs() { return origen.instanteServidorEpochMs; },
+      get instanteClienteRecepcionMs() { return origen.instanteClienteRecepcionMs; },
+      get rutasProgramadas() { return origen.rutasProgramadas; },
       oyentes: new Set(),
-      oyentesMovimiento: new Set(),
+      oyentesRutasProgramadas: new Set(),
     };
   }, [origen, visible]);
   useEffect(() => {
@@ -205,20 +209,16 @@ export function FiltroFlujoVisual({ visible, children }: {
       const s = filtrado.actual;
       if (s) for (const oyente of filtrado.oyentes) oyente(s);
     };
-    const recibirMovimientos = (lote: LoteMovimientosVehiculo) => {
-      if (!visible) return;
-      const permitidos = new Set((origen.actual?.vehiculos ?? [])
-        .filter(visible).map((v) => v.idVehiculo));
-      const movimientos = lote.movimientos.filter((m) => permitidos.has(m.idVehiculo));
-      if (movimientos.length === 0) return;
-      const filtradoLote = { ...lote, movimientos };
-      for (const oyente of filtrado.oyentesMovimiento) oyente(filtradoLote);
+    const recibirRutasProgramadas = (lote: LoteRutasProgramadas, recibido: number) => {
+      // Se conservan también las órdenes de vehículos ocultos por el filtro:
+      // si el usuario vuelve a mostrarlos, el mapa ya tiene su plan vigente.
+      for (const oyente of filtrado.oyentesRutasProgramadas) oyente(lote, recibido);
     };
     origen.oyentes.add(recibir);
-    origen.oyentesMovimiento.add(recibirMovimientos);
+    origen.oyentesRutasProgramadas.add(recibirRutasProgramadas);
     return () => {
       origen.oyentes.delete(recibir);
-      origen.oyentesMovimiento.delete(recibirMovimientos);
+      origen.oyentesRutasProgramadas.delete(recibirRutasProgramadas);
     };
   }, [origen, filtrado]);
   return <ContextoVisual.Provider value={filtrado}>{children}</ContextoVisual.Provider>;
@@ -233,20 +233,46 @@ export function SimulacionProvider({ children }: { children: React.ReactNode }) 
     actual: null,
     resincronizacion: 0,
     oyentes: new Set(),
-    oyentesMovimiento: new Set(),
+    oyentesRutasProgramadas: new Set(),
+    rutasProgramadas: null,
     instanteServidorEpochMs: null,
+    instanteClienteRecepcionMs: null,
   });
   const pendiente = useRef<SnapshotSimulacion | null>(null);
   const ultimoPanel = useRef(0);
   const temporizador = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const recibir = useCallback((s: SnapshotSimulacion, origen: 'SSE' | 'HTTP' | 'RESYNC' | 'EVENTO', instanteServidorEpochMs?: number) => {
+  const recibir = useCallback((
+    s: SnapshotSimulacion,
+    origen: 'SSE' | 'HTTP' | 'RESYNC' | 'EVENTO',
+    instanteServidorEpochMs?: number,
+    instanteClienteRecepcionMs?: number,
+  ) => {
     if (origen !== 'RESYNC' && !esMasReciente(s, snapshotActual.current)) return;
     const anterior = snapshotActual.current;
+    if (anterior?.idSimulacion !== s.idSimulacion) {
+      flujoVisual.current.rutasProgramadas = null;
+    }
     snapshotActual.current = s;
     registrarFinReal(s);
     flujoVisual.current.actual = s;
     if (Number.isFinite(instanteServidorEpochMs)) {
       flujoVisual.current.instanteServidorEpochMs = instanteServidorEpochMs!;
+      flujoVisual.current.instanteClienteRecepcionMs = Number.isFinite(instanteClienteRecepcionMs)
+        ? instanteClienteRecepcionMs!
+        : performance.now();
+      const rutasCacheadas = flujoVisual.current.rutasProgramadas;
+      if (rutasCacheadas?.idSimulacion === s.idSimulacion && s.relojSimulado) {
+        flujoVisual.current.rutasProgramadas = {
+          ...rutasCacheadas,
+          relojSimulado: s.relojSimulado,
+          instanteServidorEpochMs: instanteServidorEpochMs!,
+        };
+      }
+    } else {
+      // Snapshots recuperados desde el registro de eventos y respuestas HTTP
+      // no tienen una pareja fiable de tiempos servidor/cliente.
+      flujoVisual.current.instanteServidorEpochMs = null;
+      flujoVisual.current.instanteClienteRecepcionMs = null;
     }
     if (origen === 'RESYNC') flujoVisual.current.resincronizacion += 1;
     for (const oyente of flujoVisual.current.oyentes) oyente(s);
@@ -297,10 +323,31 @@ export function SimulacionProvider({ children }: { children: React.ReactNode }) 
       .catch((e) => vigente && despachar({ tipo: 'ERROR_ESTADO', error: textoError(e) }));
 
     const cerrar = suscribirEventos({
-      alRecibir: (s, marcaServidor) => recibir(s, 'SSE', marcaServidor),
-      alRecibirOperativo: (s, marcaServidor) => recibir(s, 'EVENTO', marcaServidor),
-      alRecibirMovimientos: (lote) => {
-        for (const oyente of flujoVisual.current.oyentesMovimiento) oyente(lote);
+      alRecibir: (s, marcaServidor, marcaCliente) =>
+        recibir(s, 'SSE', marcaServidor, marcaCliente),
+      alRecibirOperativo: (s, marcaServidor, marcaCliente) =>
+        recibir(s, 'EVENTO', marcaServidor, marcaCliente),
+      alRecibirRutasProgramadas: (lote, recibido) => {
+        const actual = flujoVisual.current.rutasProgramadas;
+        const rutas = new Map<string, RutaProgramadaVehiculo>();
+        if (actual?.idSimulacion === lote.idSimulacion) {
+          for (const ruta of actual.rutas) rutas.set(ruta.idVehiculo, ruta);
+        }
+        for (const ruta of lote.rutas) {
+          const anterior = rutas.get(ruta.idVehiculo);
+          if (!anterior || ruta.revisionRuta > anterior.revisionRuta) {
+            rutas.set(ruta.idVehiculo, ruta);
+          }
+        }
+        const consolidado: LoteRutasProgramadas = {
+          idSimulacion: lote.idSimulacion,
+          relojSimulado: lote.relojSimulado,
+          instanteServidorEpochMs: lote.instanteServidorEpochMs,
+          factorTemporal: lote.factorTemporal,
+          rutas: [...rutas.values()],
+        };
+        flujoVisual.current.rutasProgramadas = consolidado;
+        for (const oyente of flujoVisual.current.oyentesRutasProgramadas) oyente(lote, recibido);
       },
       alCambiarConexion: (c) => despachar({ tipo: 'CONEXION', conexion: c }),
       esperaActividad: () => corridaActiva(snapshotActual.current),
