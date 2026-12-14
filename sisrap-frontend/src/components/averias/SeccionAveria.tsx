@@ -1,9 +1,8 @@
-import type { ReactNode } from 'react';
 import type { AveriaUnidad } from '../../types/api';
 import { useParametrosAverias } from '../../estado/SemaforoVehiculos';
 import { AVERIAS, duracionEnHoras, reglaAveria, situacionAveria } from '../../utilitarios/averias';
 import { formatoCoordenada, horaEnContexto, horasEntre } from '../../utilitarios/formato';
-import { IconoMapaSvg } from '../iconos';
+import { FilaEstado, TarjetaEstado } from '../ui/TarjetaEstado';
 
 /** Estado de la avería de una unidad: qué tipo es, en qué etapa está y cuánto le falta. */
 export function SeccionAveria({ averia, reloj }: { averia: AveriaUnidad; reloj: string | null }) {
@@ -15,19 +14,17 @@ export function SeccionAveria({ averia, reloj }: { averia: AveriaUnidad; reloj: 
   const restante = horasEntre(reloj, siguiente);
 
   return (
-    <section className="mb-3 rounded-lg border bg-bg p-3" style={{ borderColor: aspecto.color }} aria-label="Avería">
-      <div className="mb-1.5 flex items-center gap-2">
-        <IconoMapaSvg forma={aspecto.forma} tamano={35} />
-        <div className="min-w-0">
-          <h3 className="text-sm font-semibold text-texto">{aspecto.nombre}, {aspecto.gravedad}</h3>
-          <p className="text-xs text-texto first-letter:uppercase">{situacionAveria(averia, reloj)}</p>
-        </div>
-      </div>
-      <p className="mb-1.5 text-xs leading-snug text-texto2">{reglaAveria(averia.tipo, parametros)}</p>
-      <Fila k="Ocurrió" v={`${hora(averia.fechaOcurrencia)} en ${formatoCoordenada(averia.x, averia.y)}`} />
-      <Fila k="Inmovilizada hasta" v={hora(averia.finInmovilizacion)} />
-      {conTaller && <Fila k="En taller hasta" v={`${hora(averia.horaRetornoEstimada)}, almacén central`} />}
-      <Fila
+    <TarjetaEstado
+      forma={aspecto.forma}
+      color={aspecto.color}
+      titulo={`${aspecto.nombre}, ${aspecto.gravedad}`}
+      situacion={situacionAveria(averia, reloj)}
+      explicacion={reglaAveria(averia.tipo, parametros)}
+    >
+      <FilaEstado k="Ocurrió" v={`${hora(averia.fechaOcurrencia)} en ${formatoCoordenada(averia.x, averia.y)}`} />
+      <FilaEstado k="Inmovilizada hasta" v={hora(averia.finInmovilizacion)} />
+      {conTaller && <FilaEstado k="En taller hasta" v={`${hora(averia.horaRetornoEstimada)}, almacén central`} />}
+      <FilaEstado
         k="Tiempo restante"
         v={restante == null ? 'Sin dato' : (
           <>
@@ -36,15 +33,6 @@ export function SeccionAveria({ averia, reloj }: { averia: AveriaUnidad; reloj: 
           </>
         )}
       />
-    </section>
-  );
-}
-
-function Fila({ k, v }: { k: string; v: ReactNode }) {
-  return (
-    <p className="flex gap-3 py-0.5 text-xs">
-      <span className="w-36 shrink-0 text-texto2">{k}</span>
-      <span className="min-w-0 font-mono text-texto">{v}</span>
-    </p>
+    </TarjetaEstado>
   );
 }

@@ -1,6 +1,6 @@
 import type { UsoTipo } from '../../types/api';
 import { formatoEntero, formatoPorcentaje, formatoSoles } from '../../utilitarios/formato';
-import { COLOR_TIPO, ETIQUETA_TIPO_PLURAL, ORDEN_TIPOS } from '../../utilitarios/vehiculos';
+import { COLOR_TIPO, ETIQUETA_TIPO_PLURAL, FORMA_TIPO, ORDEN_TIPOS } from '../../utilitarios/vehiculos';
 import { IconoMapaSvg } from '../iconos';
 
 /** Cuánto trabajó cada tipo de unidad en la corrida: salidas, recorrido y costo. */
@@ -22,7 +22,7 @@ export function RepartoPorTipo({ uso }: { uso: UsoTipo[] }) {
           <tr key={u.tipo} className="text-right font-mono text-texto">
             <td className="py-0.5 text-left font-sans">
               <span className="inline-flex items-center gap-1">
-                <IconoMapaSvg forma={FORMA[u.tipo]} color={COLOR_TIPO[u.tipo]} tamano={21} />
+                <IconoMapaSvg forma={FORMA_TIPO[u.tipo]} color={COLOR_TIPO[u.tipo]} tamano={21} />
                 {ETIQUETA_TIPO_PLURAL[u.tipo]}
               </span>
             </td>
@@ -41,5 +41,3 @@ export function RepartoPorTipo({ uso }: { uso: UsoTipo[] }) {
     </table>
   );
 }
-
-const FORMA = { AUTO: 'auto', MOTO: 'moto', BICICLETA: 'bicicleta' } as const;

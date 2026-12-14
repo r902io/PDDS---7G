@@ -28,7 +28,7 @@ import {
   formatoSoles,
   NO_DISPONIBLE,
 } from '../utilitarios/formato';
-import { COLOR_TIPO, ETIQUETA_TIPO, etiquetaEstadoVehiculo, obtenerFormaAveria, tipoDesdeCodigo } from '../utilitarios/vehiculos';
+import { COLOR_TIPO, ETIQUETA_TIPO, FORMA_TIPO, etiquetaEstadoVehiculo, obtenerFormaAveria, tipoDesdeCodigo } from '../utilitarios/vehiculos';
 
 const PESTANAS: Array<{ id: PestanaMantenimiento; titulo: string }> = [
   { id: 'vehiculos', titulo: 'Vehículos' },
@@ -220,7 +220,7 @@ function VistaVehiculos() {
                     >
                       <Td mono>
                         <span className="inline-flex items-center gap-1.5">
-                          {t && <IconoMapaSvg forma={t === 'AUTO' ? 'auto' : t === 'MOTO' ? 'moto' : 'bicicleta'} color={COLOR_TIPO[t]} tamano={21} />}
+                          {t && <IconoMapaSvg forma={FORMA_TIPO[t]} color={COLOR_TIPO[t]} tamano={21} />}
                           {v.idVehiculo}
                         </span>
                       </Td>

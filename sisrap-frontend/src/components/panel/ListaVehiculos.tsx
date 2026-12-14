@@ -14,9 +14,9 @@ import {
   CAMPOS_ORDEN_UNIDADES,
   colorDeVehiculo,
   estaEnMantenimiento,
-  etiquetaEstadoVehiculo,
   ordenarUnidades,
   ocupacionVehiculo,
+  situacionUnidad,
   valorBusqueda,
   RANGOS_DISTANCIA_KM,
   tipoDesdeCodigo,
@@ -336,7 +336,7 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
                     ref={seleccionada ? filaSeleccionada : undefined}
                     aria-selected={seleccionada}
                     onClick={() => alSeleccionar(v.idVehiculo)}
-                    title={`${v.idVehiculo}, ${etiquetaEstadoVehiculo(v.estado)}. Clic para ubicarla en el mapa.`}
+                    title={`${v.idVehiculo}, ${situacionUnidad(v)}. Clic para ubicarla en el mapa.`}
                     className={`cursor-pointer border-b border-borde/50 last:border-b-0 hover:bg-panel ${
                       seleccionada ? 'bg-mint/15 outline outline-1 -outline-offset-1 outline-mint' : ''
                     }`}

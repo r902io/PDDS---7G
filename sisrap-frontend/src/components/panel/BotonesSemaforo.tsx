@@ -1,11 +1,8 @@
 import type { ReactNode } from 'react';
 import type { SemaforoFiltro, TipoFlota } from '../../types/api';
 import { COLOR_SEMAFORO, describirNivel, NOMBRE_NIVEL, ORDEN_NIVELES, rangoNivel, type Medida, type RangosSemaforo } from '../../utilitarios/semaforo';
-import { COLOR_TIPO, ETIQUETA_TIPO_PLURAL, ORDEN_TIPOS } from '../../utilitarios/vehiculos';
-import type { NombreForma } from '../iconos/formas';
+import { COLOR_TIPO, ETIQUETA_TIPO_PLURAL, FORMA_TIPO, ORDEN_TIPOS } from '../../utilitarios/vehiculos';
 import { IconoMapaSvg } from '../iconos';
-
-const FORMA_TIPO: Record<TipoFlota, NombreForma> = { AUTO: 'auto', MOTO: 'moto', BICICLETA: 'bicicleta' };
 
 /**
  * Niveles del semáforo como texto de su color. Es el mismo control en el mapa,

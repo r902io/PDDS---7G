@@ -7,10 +7,10 @@ import { useSimulacion } from '../../estado/SimulacionContext';
 import { situacionAveria } from '../../utilitarios/averias';
 import { FormularioAveria } from '../averias/FormularioAveria';
 import { InsigniaAveria } from '../averias/InsigniaAveria';
-import { SeccionAveria } from '../averias/SeccionAveria';
 import { FormularioMantenimiento } from '../mantenimientos/FormularioMantenimiento';
 import { Boton } from '../ui/Boton';
 import { IconoAlerta, IconoCalendario, IconoCerrar, IconoMapaSvg } from '../iconos';
+import { EstadoUnidad } from './EstadoUnidad';
 import {
   formatoCoordenada,
   formatoDecimal,
@@ -28,8 +28,10 @@ import {
   estaAveriado,
   estaEnMantenimiento,
   etiquetaEstadoVehiculo,
-  tipoDesdeCodigo,
+  FORMA_TIPO,
   obtenerFormaAveria,
+  situacionUnidad,
+  tipoDesdeCodigo,
 } from '../../utilitarios/vehiculos';
 import { pasosUnitarios } from './geometria';
 
@@ -164,15 +166,6 @@ function DetalleVehiculo({
   const { snapshot } = useSimulacion();
   const reloj = snapshot?.relojSimulado ?? null;
   const tipo = tipoDesdeCodigo(id);
-  const forma = v && estaAveriado(v.estado)
-      ? obtenerFormaAveria(v.averia?.tipo)
-      : v && estaEnMantenimiento(v.estado)
-          ? 'mantenimiento'
-          : tipo === 'MOTO'
-              ? 'moto'
-              : tipo === 'BICICLETA'
-                  ? 'bicicleta'
-                  : 'auto';
 
   if (!v) {
     return (
@@ -198,11 +191,12 @@ function DetalleVehiculo({
         <Cabecera
             titulo={id}
             sub={tipo ? ETIQUETA_TIPO[tipo] : 'Tipo no deducible del código'}
-            icono={<IconoMapaSvg forma={forma} color={colorDeVehiculo(id)} tamano={33} />}
+            icono={<IconoMapaSvg forma={FORMA_TIPO[tipo ?? 'AUTO']} color={colorDeVehiculo(id)} tamano={36} />}
             cerrar={cerrar}
         />
         <div className="flex-1 overflow-y-auto px-4 py-3">
-          {v.averia ? <SeccionAveria averia={v.averia} reloj={reloj} /> : <Incidencias id={id} estado={v.estado} />}
+          <EstadoUnidad unidad={v} reloj={reloj} />
+          {!v.averia && <Incidencias id={id} estado={v.estado} />}
 
           <h3 className="text-2xs uppercase tracking-wider text-texto2 font-semibold mb-1">Estado actual</h3>
           <Dato k="Código" v={id} mono />
@@ -213,7 +207,7 @@ function DetalleVehiculo({
                 v.averia ? (
                     <span><InsigniaAveria averia={v.averia} /> {situacionAveria(v.averia, reloj)}</span>
                 ) : (
-                    etiquetaEstadoVehiculo(v.estado)
+                    situacionUnidad(v)
                 )
               }
           />
@@ -387,16 +381,16 @@ function DetalleNodo({
                   ? obtenerFormaAveria(v.averia?.tipo)
                   : estaEnMantenimiento(v.estado)
                       ? 'mantenimiento'
-                      : tipo === 'MOTO'
-                          ? 'moto'
-                          : tipo === 'BICICLETA'
-                              ? 'bicicleta'
-                              : 'auto';
+                      : FORMA_TIPO[tipo ?? 'AUTO'];
+              const carga = v.cargaActualPaquetes ?? 0;
+              const capacidad = v.capacidadPaquetes || (tipo === 'AUTO' ? 24 : tipo === 'MOTO' ? 8 : tipo === 'BICICLETA' ? 4 : 1);
+              const situacion = v.averia?.enTaller ? 'En taller' : v.enRefrigerio ? 'En refrigerio' : etiquetaEstadoVehiculo(v.estado);
 
               return (
                   <li key={v.idVehiculo}>
                     <button
                         onClick={() => alSeleccionar({ tipo: 'vehiculo', id: v.idVehiculo })}
+                        title={`${v.idVehiculo}, ${situacionUnidad(v)}`}
                         className="w-full flex items-center gap-2 bg-bg border border-borde rounded-md px-2 py-1.5 hover:border-azul text-left"
                     >
                       <IconoMapaSvg
@@ -404,22 +398,15 @@ function DetalleNodo({
                           color={colorDeVehiculo(v.idVehiculo)}
                           tamano={24}
                       />
-                      <div className="flex flex-col flex-1 min-w-0 text-left">
-                        <span className="font-mono text-xs text-texto">{v.idVehiculo}</span>
-                        <span className="text-2xs text-texto2 truncate">{v.averia?.enTaller ? 'En taller' : etiquetaEstadoVehiculo(v.estado)}</span>
-                      </div>
-                      {(() => {
-                        const stock = v.cargaActualPaquetes ?? 0;
-                        const max = v.capacidadPaquetes || (tipo === 'AUTO' ? 24 : tipo === 'MOTO' ? 8 : tipo === 'BICICLETA' ? 4 : 1);
-          
-                        const colorTexto = COLOR_SEMAFORO[clasificarCarga(stock, max, rangos)];
-
-                        return (
-                            <span className="text-2xs font-bold whitespace-nowrap" style={{ color: colorTexto }}>
-                        {`${stock} / ${max}`}
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-baseline justify-between gap-1">
+                          <span className="font-mono text-xs text-texto">{v.idVehiculo}</span>
+                          <span className="whitespace-nowrap text-2xs font-bold" style={{ color: COLOR_SEMAFORO[clasificarCarga(carga, capacidad, rangos)] }}>
+                            {carga} / {capacidad}
+                          </span>
+                        </span>
+                        <span className="block truncate text-2xs text-texto2">{situacion}</span>
                       </span>
-                        );
-                      })()}
                     </button>
                   </li>
               );

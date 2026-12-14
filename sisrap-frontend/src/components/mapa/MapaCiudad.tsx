@@ -16,7 +16,7 @@ import {
 } from '../../utilitarios/formato';
 import {
     ETIQUETA_TIPO,
-    etiquetaEstadoVehiculo,
+    situacionUnidad,
     tipoDesdeCodigo,
 } from '../../utilitarios/vehiculos';
 import { esIlimitado } from '../../utilitarios/almacenes';
@@ -143,7 +143,7 @@ function Tooltip({
                 <Tabla
                     filas={[
                         ['Tipo', tipo ? ETIQUETA_TIPO[tipo] : NO_DISPONIBLE],
-                        ['Estado', v.averia ? etiquetaAveria(v.averia, reloj) : etiquetaEstadoVehiculo(v.estado)],
+                        ['Estado', v.averia ? etiquetaAveria(v.averia, reloj) : situacionUnidad(v)],
                         ['Carga a bordo', `${formatoEntero(v.cargaActualPaquetes ?? 0)} / ${formatoEntero(v.capacidadPaquetes ?? 0)} paquetes`],
                         ['Pedido objetivo', v.pedidoObjetivo != null ? String(v.pedidoObjetivo) : 'Sin pedido asignado'],
                         ['Coordenadas', formatoCoordenada(v.x, v.y)],

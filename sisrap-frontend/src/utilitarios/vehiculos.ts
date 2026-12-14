@@ -44,6 +44,12 @@ export const COLOR_TIPO: Record<TipoVehiculo, string> = {
   BICICLETA: '#e8eef7',
 };
 
+export const FORMA_TIPO: Record<TipoVehiculo, NombreForma> = {
+  AUTO: 'auto',
+  MOTO: 'moto',
+  BICICLETA: 'bicicleta',
+};
+
 /** Color neutro para un código que no sigue el formato TTNN. */
 export const COLOR_TIPO_DESCONOCIDO = '#a7b6c9';
 
@@ -64,6 +70,12 @@ const ETIQUETA_ESTADO: Record<string, string> = {
 export function etiquetaEstadoVehiculo(estado: string | null | undefined): string {
   if (!estado) return 'No disponible';
   return ETIQUETA_ESTADO[estado] ?? estado;
+}
+
+/** Estado para leer. El refrigerio detiene a la unidad sin cambiarle el estado: "En ruta, en refrigerio". */
+export function situacionUnidad(v: VehiculoSnapshot): string {
+  const estado = etiquetaEstadoVehiculo(v.estado);
+  return v.enRefrigerio ? `${estado}, en refrigerio` : estado;
 }
 
 export const CAMPOS_ORDEN_UNIDADES = [

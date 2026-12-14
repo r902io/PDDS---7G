@@ -8,6 +8,7 @@ import { formatoDecimal, formatoEntero, formatoFechaHora, formatoPorcentaje, NO_
 import { ocupacionFlota } from '../../utilitarios/ocupacion';
 import {
   COLOR_TIPO,
+  FORMA_TIPO,
   ETIQUETA_TIPO_PLURAL,
   ORDEN_TIPOS,
   estaAveriado,
@@ -216,7 +217,7 @@ function ComposicionFlota({ flota }: { flota: Consulta<VehiculoOperativo[]> }) {
               <tr key={tipo} className="text-right font-mono text-texto">
                 <td className="py-0.5 text-left font-sans">
                   <span className="inline-flex items-center gap-1">
-                    <IconoMapaSvg forma={tipo === 'AUTO' ? 'auto' : tipo === 'MOTO' ? 'moto' : 'bicicleta'} color={COLOR_TIPO[tipo]} tamano={21} />
+                    <IconoMapaSvg forma={FORMA_TIPO[tipo]} color={COLOR_TIPO[tipo]} tamano={21} />
                     {ETIQUETA_TIPO_PLURAL[tipo]}
                   </span>
                 </td>

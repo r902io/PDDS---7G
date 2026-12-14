@@ -204,10 +204,12 @@ interface PropsIconoMapa {
   forma: NombreForma;
   color?: string;
   tamano?: number;
+  /** Mitad del cuadro que se muestra, en unidades del dibujo: menos es más cerca. */
+  radio?: number;
   titulo?: string;
 }
 
-export function IconoMapaSvg({ forma, color = '#e8eef7', tamano = 24, titulo }: PropsIconoMapa) {
+export function IconoMapaSvg({ forma, color = '#e8eef7', tamano = 24, radio = 12, titulo }: PropsIconoMapa) {
   const capas = Object.prototype.hasOwnProperty.call(FORMAS, forma) && Array.isArray(FORMAS[forma])
     ? FORMAS[forma] as FormaIcono
     : FORMAS.auto as FormaIcono;
@@ -216,7 +218,8 @@ export function IconoMapaSvg({ forma, color = '#e8eef7', tamano = 24, titulo }: 
     <svg
       width={tamano}
       height={tamano}
-      viewBox="-12 -12 24 24"
+      viewBox={`${-radio} ${-radio} ${2 * radio} ${2 * radio}`}
+      className="shrink-0"
       aria-hidden={titulo ? undefined : true}
       role={titulo ? 'img' : undefined}
       strokeLinecap="round"
