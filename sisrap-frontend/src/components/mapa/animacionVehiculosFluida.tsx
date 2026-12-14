@@ -38,6 +38,8 @@ interface RutaLocal {
 
 const EPS = 1e-7;
 const MAX_MUESTRAS_RELOJ = 24;
+/** Una corrección mayor (en tiempo simulado) no es ajuste fino: se acepta el salto. */
+const MAX_ESPERA_RELOJ_MS = 10 * 60_000;
 /** Latencia visual intencional: un solo margen para todas las rutas. */
 export const RETRASO_VISUAL_MS = 0;
 
@@ -124,6 +126,8 @@ export class AnimadorVehiculos {
   private desfaseServidorMs: number | null = null;
   private factorTemporalEstimado = 1.0;
   private animando = false;
+  /** Último instante simulado que se mostró. */
+  private ultimoVisual: number | null = null;
 
   actualizar(
     vehiculos: VehiculoSnapshot[],
@@ -141,6 +145,7 @@ export class AnimadorVehiculos {
       this.rutas.clear();
       this.direcciones.clear();
       this.relojes = [];
+      this.ultimoVisual = null;
       this.desfaseServidorMs = null;
       this.factorTemporalEstimado = 1.0;
       this.recibido = null;
@@ -242,8 +247,21 @@ export class AnimadorVehiculos {
     while (this.relojes.length > MAX_MUESTRAS_RELOJ) this.relojes.shift();
   }
 
-  /** Tiempo simulado estimado en este frame, calibrado con las marcas SSE. */
+  /**
+   * Instante simulado de este frame. La estimación se adelanta un poco entre dos
+   * muestras; al corregirla, el reloj y las unidades esperan en vez de retroceder.
+   */
   private tiempoSimuladoActual(ahora: number): number | null {
+    const estimado = this.estimarTiempoSimulado(ahora);
+    const previo = this.ultimoVisual;
+    if (this.animando && estimado != null && previo != null
+        && estimado < previo && previo - estimado < MAX_ESPERA_RELOJ_MS) return previo;
+    this.ultimoVisual = estimado;
+    return estimado;
+  }
+
+  /** Tiempo simulado estimado en este frame, calibrado con las marcas SSE. */
+  private estimarTiempoSimulado(ahora: number): number | null {
     if (this.relojes.length === 0) return null;
     const ultimo = this.relojes[this.relojes.length - 1];
     if (!this.animando) return ultimo.simulado;
