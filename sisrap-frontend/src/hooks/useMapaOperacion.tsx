@@ -1,10 +1,10 @@
 import { useRangosSemaforo, clasificarVehiculo, COLOR_SEMAFORO, type RangosSemaforo } from '../estado/SemaforoVehiculos';
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as EventoPuntero } from 'react';
-import type { AlmacenOperativo, BloqueoRespuesta, PedidoOperativo, PuntoSimulacion, VehiculoSnapshot } from '../types/api';
+import type { AlmacenOperativo, BloqueoRespuesta, LoteRutasProgramadas, PedidoOperativo, PuntoSimulacion, VehiculoSnapshot } from '../types/api';
 import { dibujarForma, BORDE } from '../components/iconos/formas';
 import { distanciaSegmento, type Proyeccion } from '../components/mapa/geometria';
 import { useFlujoVisual } from '../estado/SimulacionContext';
-import { AnimadorVehiculos } from '../components/mapa/animacionVehiculosFluida';
+import { AnimadorVehiculos, RETRASO_VISUAL_MS } from '../components/mapa/animacionVehiculosFluida';
 import {
   colorDeVehiculo,
   estaAveriado,
@@ -83,9 +83,8 @@ const DURACION_CAMBIO_RUTA_MS = 320;
 // cantidad de vehículos no bloquee el hilo principal.
 const INTERVALO_DIBUJO_MS = 1_000 / 60;
 // El flujo puede llegar en ráfagas (por carga del servidor o recuperación SSE).
-// Se reproduce con un búfer de 2,8 s para que el segundo snapshot ya esté
-// disponible antes de avanzar visualmente; el retraso es solo de presentación.
-const RETRASO_INTERPOLACION_SNAPSHOT_MS = 2_800;
+// Usa exactamente el mismo búfer que el reproductor de movimientos confirmados.
+const RETRASO_INTERPOLACION_SNAPSHOT_MS = RETRASO_VISUAL_MS;
 const EPSILON_POSICION_VISUAL = 1e-5;
 // Se toleran intervalos variables entre snapshots sin convertirlos en saltos.
 const MAX_INTERVALO_INTERPOLACION_MS = 10_000;
@@ -376,8 +375,16 @@ export function useMapCanvas(op: Opciones) {
       if (ultimaMuestra.current === muestra && animar && animacionHabilitada.current
           && !forzarResincronizacion) return;
       const corrida = s?.idSimulacion ?? op.corridaId;
-      const instanteVisual = performance.now();
+      const instanteRecepcion = performance.now();
       const vehiculosMuestra = s?.vehiculos ?? op.vehiculos;
+      // El reproductor calibra la marca del servidor contra performance.now()
+      // y devuelve el instante de publicación expresado en el reloj monotónico
+      // del navegador. Ese instante se comparte con el historial de snapshots.
+      const instanteVisual = animador.current.actualizar(
+          vehiculosMuestra, corrida, instanteRecepcion, animar,
+          s?.relojSimulado, forzarResincronizacion,
+          flujo?.instanteServidorEpochMs ?? undefined,
+          flujo?.instanteClienteRecepcionMs ?? undefined);
       if (corridaVisual.current !== corrida) {
         polilineas.current.clear();
         rutasPersistidas.current.clear();
@@ -386,11 +393,9 @@ export function useMapCanvas(op: Opciones) {
         corridaVisual.current = corrida;
       }
 
-      // Se guardan las posiciones parciales que calcula el motor. La
-      // interpolación se reproduce 2,8 s detrás de la última muestra para
-      // absorber variaciones en la entrega SSE. Al pausar, reanudar o
-      // resincronizar se descarta el historial anterior para no interpolar
-      // sobre una pausa o sobre una posición que ya no es vigente.
+      // Se conserva un historial corto de snapshots solo como respaldo para
+      // unidades que todavía no tienen una ruta programada. La flota en ruta
+      // utiliza los segmentos temporizados que envía Java.
       if (!animar || !animacionHabilitada.current || forzarResincronizacion) {
         historialVisual.current.clear();
       }
@@ -429,9 +434,6 @@ export function useMapCanvas(op: Opciones) {
       vehiculosVisuales.current = vehiculosMuestra;
       animacionHabilitada.current = animar;
       ultimaMuestra.current = muestra;
-      animador.current.actualizar(vehiculosMuestra, corrida, instanteVisual, animar,
-          s?.relojSimulado, forzarResincronizacion,
-          flujo?.instanteServidorEpochMs ?? undefined);
       ultimaResincronizacion.current = versionResincronizacion;
       redibujarRutas.current?.();
       despertar.current?.();
@@ -441,17 +443,25 @@ export function useMapCanvas(op: Opciones) {
     return () => { flujo?.oyentes.delete(recibir); };
   }, [flujo, op.vehiculos, op.corridaId, op.animar]);
 
-  // Los tramos llegan como eventos independientes del snapshot. El animador
-  // los reproduce localmente usando el reloj simulado como línea de tiempo.
+  // Las instrucciones completas llegan solo cuando nace o cambia una ruta.
+  // El navegador calcula la posición de cada frame con el reloj simulado.
   useEffect(() => {
     if (!flujo) return;
-    const recibirMovimientos = (lote: import('../types/api').LoteMovimientosVehiculo) => {
+    const recibirRutasProgramadas = (lote: LoteRutasProgramadas, recibido: number) => {
       if (lote.idSimulacion !== corridaVisual.current) return;
-      animador.current.agregarMovimientos(lote.movimientos, performance.now());
+      animador.current.actualizarRutasProgramadas(lote, recibido);
+      redibujarRutas.current?.();
       despertar.current?.();
     };
-    flujo.oyentesMovimiento.add(recibirMovimientos);
-    return () => { flujo.oyentesMovimiento.delete(recibirMovimientos); };
+    flujo.oyentesRutasProgramadas.add(recibirRutasProgramadas);
+    if (flujo.rutasProgramadas?.idSimulacion === corridaVisual.current) {
+      animador.current.actualizarRutasProgramadas(
+        flujo.rutasProgramadas,
+        flujo.instanteClienteRecepcionMs ?? performance.now(),
+      );
+      redibujarRutas.current?.();
+    }
+    return () => { flujo.oyentesRutasProgramadas.delete(recibirRutasProgramadas); };
   }, [flujo]);
 
   // Capa intermedia: rutas y bloqueos. Solo se redibuja cuando
@@ -512,6 +522,7 @@ export function useMapCanvas(op: Opciones) {
         // Mostrar únicamente el trayecto que el vehículo aún tiene por recorrer.
         // El tramo ya recorrido no se dibuja detrás del vehículo como una estela.
         const candidato = limpiarPuntosRuta(pendiente ?? []);
+        const snapshotTieneRuta = Array.isArray(v.caminoActual);
         const tieneRutaConfirmada = (v.caminoActual?.length ?? 0) > 0;
         const tieneDestinoActivo = v.pedidoObjetivo != null
             || v.estado === 'RETORNANDO_ALMACEN';
@@ -524,8 +535,16 @@ export function useMapCanvas(op: Opciones) {
           continue;
         }
 
-        // Nunca sustituir una ruta válida por un snapshot vacío. En cuanto
-        // llega la nueva geometría, se intercambia mediante un breve fundido.
+        // Si el último snapshot confirma que todavía no hay un camino válido,
+        // retirar la geometría anterior: conservarla ocultaría un bloqueo o
+        // un desvío que el servidor ya comunicó.
+        if (snapshotTieneRuta && (!tieneRutaConfirmada || candidato.length < 2)) {
+          rutasPersistidas.current.delete(id);
+          continue;
+        }
+
+        // La geometría del último snapshot prevalece sobre cualquier tramo
+        // visual pendiente que pertenecía a la ruta anterior.
         if (tieneRutaConfirmada && candidato.length > 1) {
           const transicionEnCurso = ruta?.puntosAnteriores != null
               && ruta.transicionInicio != null
@@ -768,15 +787,14 @@ export function useMapCanvas(op: Opciones) {
       // agrupaciones, duplicando el trabajo de dibujo de toda la flota.
       for (const v of vehiculos) {
         vehiculoPorId.set(v.idVehiculo, v);
-        // La coordenada parcial xVisual/yVisual del motor es la fuente visual
-        // prioritaria: representa el avance real dentro del kilómetro actual.
-        // El búfer interpola estas muestras a 60 FPS. Los eventos confirmados
-        // quedan como respaldo cuando aún no existe historial visual suficiente;
-        // nunca pueden reemplazar una interpolación válida por un salto de nodo.
-        const interpoladaSnapshot = interpolarMuestrasVisuales(
-            historialVisual.current.get(v.idVehiculo), ahora);
-        const interpolada = interpoladaSnapshot
-            ?? animador.current.posicion(v.idVehiculo, ahora);
+        // Una ruta programada completa es la única autoridad visual mientras
+        // exista. Los snapshots solo sirven de respaldo para vehículos sin plan.
+        // Así las coordenadas de estado no sobrescriben la interpolación local.
+        const posicionProgramada = animador.current.posicion(v.idVehiculo, ahora);
+        const interpoladaSnapshot = posicionProgramada == null
+          ? interpolarMuestrasVisuales(historialVisual.current.get(v.idVehiculo), ahora)
+          : null;
+        const interpolada = posicionProgramada ?? interpoladaSnapshot;
         const x = interpolada?.x ?? v.xVisual ?? v.x;
         const y = interpolada?.y ?? v.yVisual ?? v.y;
         const clave = `${Math.round(x * 10_000)},${Math.round(y * 10_000)}`;

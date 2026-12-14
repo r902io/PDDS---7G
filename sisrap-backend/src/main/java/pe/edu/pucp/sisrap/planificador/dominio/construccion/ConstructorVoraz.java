@@ -16,6 +16,7 @@ import pe.edu.pucp.sisrap.parametros.dominio.ReglasPlanificacion;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.ContextoPlanificacion;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.Ruta;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.Solucion;
+import pe.edu.pucp.sisrap.planificador.dominio.modelo.ValidadorSla;
 
 /** Construcción inicial y reparación de soluciones. */
 public final class ConstructorVoraz {
@@ -33,7 +34,8 @@ public final class ConstructorVoraz {
         insertarPedidos(
                 s.getRutas(),
                 voraz && c.respetarPosicionVehiculo() ? ordenarPorUrgencia(c) : ordenarPedidos(c.getPedidos(), random, voraz),
-                s.getPedidosNoAsignados());
+                s.getPedidosNoAsignados(),
+                c.respetarPosicionVehiculo());
 
         s.getRutas().forEach(Ruta::recalcular);
         return s;
@@ -90,11 +92,13 @@ public final class ConstructorVoraz {
         return copia;
     }
 
-    /** Resultado reutilizable: evita calcular dos veces la misma holgura en un ciclo. */
-    public record OrdenUrgencia(List<Pedido> pedidos, Map<Long, Double> margenes) {
+    /** Resultado reutilizable para ordenar por escasez, holgura y vencimiento. */
+    public record OrdenUrgencia(List<Pedido> pedidos, Map<Long, Double> margenes,
+                                Map<Long, Integer> alternativasOptimistas) {
         public OrdenUrgencia {
             pedidos = List.copyOf(pedidos);
             margenes = Map.copyOf(margenes);
+            alternativasOptimistas = Map.copyOf(alternativasOptimistas);
         }
     }
 
@@ -102,8 +106,10 @@ public final class ConstructorVoraz {
     private record CandidatoHolgura(Vehiculo vehiculo, Almacen almacen,
                                     double distanciaVehiculoAlmacen) { }
 
-    /** Clave compacta para reutilizar cotas cuando varios pedidos comparten zona y cantidad. */
-    private record ClaveDemanda(int x, int y, int cantidad) { }
+    /** Clave compacta; incluye el SLA porque cambia el número de alternativas válidas. */
+    private record ClaveDemanda(int x, int y, int cantidad, LocalDateTime fechaLimite) { }
+
+    private record EvaluacionOptimista(double horasCalendario, int alternativas) { }
 
     /**
      * Evalúa cotas optimistas usando distancias vehículo-almacén precalculadas.
@@ -113,7 +119,7 @@ public final class ConstructorVoraz {
         private final List<CandidatoHolgura> candidatos;
         private final LocalDateTime instante;
         private final ReglasPlanificacion reglas;
-        private final Map<ClaveDemanda, Double> cacheHolgura = new HashMap<>();
+        private final Map<ClaveDemanda, EvaluacionOptimista> cacheHolgura = new HashMap<>();
 
         private EvaluadorHolgura(List<Vehiculo> vehiculos, List<Almacen> almacenes,
                                  LocalDateTime instante, ReglasPlanificacion reglas) {
@@ -133,15 +139,31 @@ public final class ConstructorVoraz {
         }
 
         public double evaluar(Pedido pedido) {
-            if (pedido == null) return Double.NEGATIVE_INFINITY;
-            ClaveDemanda clave = new ClaveDemanda(pedido.getUbicacion().getX(),
-                    pedido.getUbicacion().getY(), pedido.getCantidadQq());
-            Double almacenado = cacheHolgura.get(clave);
-            if (almacenado != null) return margenDesdeHoras(pedido, almacenado);
+            return evaluarDetalle(pedido).margenHoras();
+        }
 
-            // JornadaOperativa.avanzar es monótona: basta encontrar el menor
-            // tiempo efectivo de viaje y aplicar una sola vez el calendario laboral.
+        /** Número de pares vehículo/almacén que podrían cumplir el SLA en una cota optimista. */
+        public int alternativasOptimistas(Pedido pedido) {
+            return evaluarDetalle(pedido).alternativas();
+        }
+
+        private record ResultadoHolgura(double margenHoras, int alternativas) { }
+
+        private ResultadoHolgura evaluarDetalle(Pedido pedido) {
+            if (pedido == null) return new ResultadoHolgura(Double.NEGATIVE_INFINITY, 0);
+            ClaveDemanda clave = new ClaveDemanda(pedido.getUbicacion().getX(),
+                    pedido.getUbicacion().getY(), pedido.getCantidadQq(), pedido.getFechaLimite());
+            EvaluacionOptimista almacenado = cacheHolgura.get(clave);
+            if (almacenado != null) {
+                return new ResultadoHolgura(
+                        margenDesdeHoras(pedido, almacenado.horasCalendario()),
+                        almacenado.alternativas());
+            }
+
+            // Es una cota optimista para ordenar: ignora desvíos y bloqueos, pero
+            // cuenta únicamente pares con capacidad, stock y llegada anterior al SLA.
             double mejorHorasEfectivas = Double.POSITIVE_INFINITY;
+            int alternativas = 0;
             for (CandidatoHolgura candidato : candidatos) {
                 Vehiculo vehiculo = candidato.vehiculo();
                 Almacen almacen = candidato.almacen();
@@ -153,17 +175,30 @@ public final class ConstructorVoraz {
                 double distancia = candidato.distanciaVehiculoAlmacen()
                         + almacen.getUbicacion().distanciaManhattan(pedido.getUbicacion());
                 double horas = distancia * reglas.distanciaNodoKm() / vehiculo.getVelocidadKmh();
+                LocalDateTime llegada = pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa
+                        .avanzar(instante, horas);
+                if (reglas.servicioDentroPlazo()) {
+                    llegada = pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa
+                            .avanzar(llegada, reglas.servicioHoras());
+                }
+                if (!llegada.isAfter(pedido.getFechaLimite())) alternativas++;
                 mejorHorasEfectivas = Math.min(mejorHorasEfectivas, horas);
             }
+
             double horasCalendario = Double.POSITIVE_INFINITY;
             if (Double.isFinite(mejorHorasEfectivas)) {
                 LocalDateTime llegada = pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa
                         .avanzar(instante, mejorHorasEfectivas);
+                if (reglas.servicioDentroPlazo()) {
+                    llegada = pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa
+                            .avanzar(llegada, reglas.servicioHoras());
+                }
                 horasCalendario = java.time.Duration.between(instante, llegada)
                         .toNanos() / 3_600_000_000_000.0;
             }
-            cacheHolgura.put(clave, horasCalendario);
-            return margenDesdeHoras(pedido, horasCalendario);
+            EvaluacionOptimista evaluacion = new EvaluacionOptimista(horasCalendario, alternativas);
+            cacheHolgura.put(clave, evaluacion);
+            return new ResultadoHolgura(margenDesdeHoras(pedido, horasCalendario), alternativas);
         }
 
         private double margenDesdeHoras(Pedido pedido, double horasCalendario) {
@@ -183,15 +218,24 @@ public final class ConstructorVoraz {
     public static OrdenUrgencia evaluarOrdenUrgencia(ContextoPlanificacion contexto) {
         EvaluadorHolgura evaluador = prepararEvaluadorHolgura(contexto);
         Map<Long, Double> margenes = new HashMap<>(contexto.getPedidos().size());
+        Map<Long, Integer> alternativas = new HashMap<>(contexto.getPedidos().size());
         for (Pedido pedido : contexto.getPedidos()) {
             margenes.put(pedido.getIdPedido(), evaluador.evaluar(pedido));
+            alternativas.put(pedido.getIdPedido(), evaluador.alternativasOptimistas(pedido));
         }
         List<Pedido> ordenados = new ArrayList<>(contexto.getPedidos());
         ordenados.sort(Comparator
-                .comparingDouble((Pedido p) -> margenes.getOrDefault(p.getIdPedido(), Double.NEGATIVE_INFINITY))
+                // Primero los pedidos con menos opciones reales estimadas. Los de
+                // cero opciones quedan al final: la cota no demuestra factibilidad.
+                .comparingInt((Pedido p) -> {
+                    int n = alternativas.getOrDefault(p.getIdPedido(), 0);
+                    return n == 0 ? Integer.MAX_VALUE : n;
+                })
+                .thenComparingDouble((Pedido p) -> margenes.getOrDefault(
+                        p.getIdPedido(), Double.NEGATIVE_INFINITY))
                 .thenComparing(Pedido::getFechaLimite)
                 .thenComparing(Pedido::getIdPedido));
-        return new OrdenUrgencia(ordenados, margenes);
+        return new OrdenUrgencia(ordenados, margenes, alternativas);
     }
 
     public static List<Pedido> ordenarPorUrgencia(ContextoPlanificacion contexto) {
@@ -230,6 +274,10 @@ public final class ConstructorVoraz {
         if (!Double.isFinite(mejorHorasEfectivas)) return Double.NEGATIVE_INFINITY;
         LocalDateTime llegada = pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa
                 .avanzar(instante, mejorHorasEfectivas);
+        if (reglas.servicioDentroPlazo()) {
+            llegada = pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa
+                    .avanzar(llegada, reglas.servicioHoras());
+        }
         double mejor = java.time.Duration.between(instante, llegada)
                 .toNanos() / 3_600_000_000_000.0;
         double restante = java.time.Duration.between(instante, pedido.getFechaLimite())
@@ -251,7 +299,7 @@ public final class ConstructorVoraz {
                 r.setDisponibleHasta(contexto.disponibleHasta().get(v.getIdVehiculo()));
                 r.getSecuenciaPedidos().add(pedido);
                 r.recalcular();
-                if (!r.isIntransitable()) mejor = Math.min(mejor, r.horaLlegadaDe(0));
+                if (!r.isIntransitable()) mejor = Math.min(mejor, r.horaCumplimientoSlaDe(0));
             }
         }
         double restante = java.time.Duration.between(contexto.instante(), pedido.getFechaLimite())
@@ -319,13 +367,47 @@ public final class ConstructorVoraz {
             List<Ruta> rutas,
             List<Pedido> pedidos,
             List<Pedido> noAsignados) {
+        insertarPedidos(rutas, pedidos, noAsignados, false);
+    }
 
-        for (Pedido pedido : pedidos) {
+    /** En operación, solo inserta pedidos si la ruta completa sigue cumpliendo todos los SLA. */
+    public static void insertarPedidos(
+            List<Ruta> rutas,
+            List<Pedido> pedidos,
+            List<Pedido> noAsignados,
+            boolean exigirSla) {
+        insertarPedidos(rutas, pedidos, noAsignados, exigirSla, Long.MAX_VALUE);
+    }
+
+    /**
+     * Variante con presupuesto cooperativo para la pasada de cobertura posterior
+     * al algoritmo genético. Si se agota el tiempo, conserva lo ya validado y
+     * deja el resto explícitamente sin asignar.
+     */
+    public static void insertarPedidos(
+            List<Ruta> rutas,
+            List<Pedido> pedidos,
+            List<Pedido> noAsignados,
+            boolean exigirSla,
+            long finBusquedaNanos) {
+
+        for (int indicePedido = 0; indicePedido < pedidos.size(); indicePedido++) {
+            Pedido pedido = pedidos.get(indicePedido);
+            if (System.nanoTime() >= finBusquedaNanos) {
+                noAsignados.addAll(pedidos.subList(indicePedido, pedidos.size()));
+                break;
+            }
             Ruta mejorRuta = null;
             Almacen mejorAlmacen = null;
             CalidadInsercion mejorCalidad = null;
 
+            boolean presupuestoAgotado = false;
+            bucleRutas:
             for (Ruta ruta : rutas) {
+                if (System.nanoTime() >= finBusquedaNanos) {
+                    presupuestoAgotado = true;
+                    break;
+                }
                 if (!ruta.getVehiculo().isDisponible()) continue;
 
                 ruta.recalcular();
@@ -337,6 +419,10 @@ public final class ConstructorVoraz {
                         : ruta.getAlmacenesCandidatos();
 
                 for (Almacen almacen : candidatos) {
+                    if (System.nanoTime() >= finBusquedaNanos) {
+                        presupuestoAgotado = true;
+                        break bucleRutas;
+                    }
                     if (!puedeConsumirDesde(rutas, ruta, almacen, nuevaCarga)) continue;
 
                     // Se evalúa la secuencia completa: la inserción puede retrasar
@@ -346,9 +432,11 @@ public final class ConstructorVoraz {
                     candidata.getSecuenciaPedidos().add(pedido);
                     candidata.recalcular();
 
-                    // Las restricciones físicas y operativas siguen siendo duras.
-                    // El plazo, en cambio, se penaliza y no elimina la alternativa.
+                    // En operación el SLA también es una restricción dura: no se
+                    // admite una inserción que haga tardío al pedido nuevo o a uno
+                    // que ya estaba dentro de la ruta.
                     if (candidata.isIntransitable() || candidata.isFueraDeTurno()) continue;
+                    if (exigirSla && !ValidadorSla.cumplePlazos(candidata)) continue;
 
                     CalidadInsercion calidad = evaluarInsercion(candidata, ruta, ruta.getCostoTotal());
                     if (mejorCalidad == null || compararInserciones(calidad, mejorCalidad) < 0) {
@@ -365,6 +453,13 @@ public final class ConstructorVoraz {
                 mejorRuta.setAlmacenOrigen(mejorAlmacen);
                 mejorRuta.getSecuenciaPedidos().add(pedido);
                 mejorRuta.recalcular();
+            }
+
+            // Si se agotó el presupuesto durante la búsqueda de este pedido,
+            // no se empieza a evaluar más trabajo caro en el mismo ciclo.
+            if (presupuestoAgotado && indicePedido + 1 < pedidos.size()) {
+                noAsignados.addAll(pedidos.subList(indicePedido + 1, pedidos.size()));
+                break;
             }
         }
     }
@@ -424,7 +519,8 @@ public final class ConstructorVoraz {
 
         Solucion s = new Solucion();
         s.setRutas(crearRutasVacias(c));
-        insertarPedidos(s.getRutas(), orden, s.getPedidosNoAsignados());
+        insertarPedidos(s.getRutas(), orden, s.getPedidosNoAsignados(),
+                c.respetarPosicionVehiculo());
         s.getRutas().forEach(Ruta::recalcular);
         return s;
     }

@@ -20,6 +20,7 @@ import pe.edu.pucp.sisrap.planificador.dominio.modelo.Individuo;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.PuntoConvergencia;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.Ruta;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.Solucion;
+import pe.edu.pucp.sisrap.planificador.dominio.modelo.ValidadorSla;
 import pe.edu.pucp.sisrap.planificador.dominio.objetivo.FuncionObjetivo;
 
 /*
@@ -132,8 +133,11 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
                 double horasViaje = nodosHastaPedido * kmPorNodo / vehiculo.getVelocidadKmh();
                 LocalDateTime llegada = JornadaOperativa.avanzar(instante, horasViaje);
                 if (llegada.isBefore(pedido.getFechaLlegada())) llegada = pedido.getFechaLlegada();
+                LocalDateTime instanteSla = contextoOperativo.reglas().servicioDentroPlazo()
+                        ? JornadaOperativa.avanzar(llegada, contextoOperativo.reglas().servicioHoras())
+                        : llegada;
 
-                double retraso = Math.max(0.0, Duration.between(pedido.getFechaLimite(), llegada)
+                double retraso = Math.max(0.0, Duration.between(pedido.getFechaLimite(), instanteSla)
                         .toNanos() / 3_600_000_000_000.0);
                 double distanciaTotalNodos = nodosHastaPedido;
                 if (contextoOperativo.reglas().incluirRetorno()) {
@@ -144,7 +148,7 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
                     distanciaTotalNodos += retorno;
                 }
                 double costo = distanciaTotalNodos * kmPorNodo * vehiculo.getCostoPorKm();
-                double llegadaHoras = Duration.between(instante, llegada)
+                double llegadaHoras = Duration.between(instante, instanteSla)
                         .toNanos() / 3_600_000_000_000.0;
                 if (compararPrioridad(retraso, costo, llegadaHoras,
                         mejorRetraso, mejorCosto, mejorLlegada) < 0) {
@@ -185,10 +189,13 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
                 LocalDateTime llegada = JornadaOperativa.avanzar(momento,
                         tramoNuevo * kmPorNodo / vehiculo.getVelocidadKmh());
                 if (llegada.isBefore(pedido.getFechaLlegada())) llegada = pedido.getFechaLlegada();
+                LocalDateTime instanteSla = contextoOperativo.reglas().servicioDentroPlazo()
+                        ? JornadaOperativa.avanzar(llegada, contextoOperativo.reglas().servicioHoras())
+                        : llegada;
                 // Para ordenar candidatos solo se mide el retraso marginal
                 // del pedido nuevo; no se castiga otra vez a rutas que ya
                 // tenían entregas tardías antes de esta inserción.
-                double retraso = Math.max(0.0, Duration.between(pedido.getFechaLimite(), llegada)
+                double retraso = Math.max(0.0, Duration.between(pedido.getFechaLimite(), instanteSla)
                         .toNanos() / 3_600_000_000_000.0);
 
                 pe.edu.pucp.sisrap.geografia.dominio.Nodo siguiente = posicion < secuencia.size()
@@ -201,7 +208,7 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
                             - anterior.distanciaManhattan(siguiente);
                 }
                 double costo = deltaNodos * kmPorNodo * vehiculo.getCostoPorKm();
-                double llegadaHoras = Duration.between(instante, llegada)
+                double llegadaHoras = Duration.between(instante, instanteSla)
                         .toNanos() / 3_600_000_000_000.0;
                 if (compararPrioridad(retraso, costo, llegadaHoras,
                         mejorRetraso, mejorCosto, mejorLlegada) < 0) {
@@ -329,6 +336,10 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
                     if (retornoMejor == null) continue;
                     candidata = retornoMejor;
                     if (candidata.isIntransitable() || candidata.isFueraDeTurno()) continue;
+                    // No se conserva una solución que sepa de antemano que llegará tarde.
+                    // La alternativa correcta es dejar el pedido pendiente y probar otro vehículo.
+                    if (contextoOperativo.respetarPosicionVehiculo()
+                            && !ValidadorSla.cumplePlazos(candidata)) continue;
                     ResumenPlazos plazosCandidata = resumirPlazos(candidata);
                     // Se compara el efecto marginal de insertar el pedido. Las
                     // tardanzas anteriores de la ruta no deben volver a penalizarse.

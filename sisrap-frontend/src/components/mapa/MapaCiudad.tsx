@@ -56,7 +56,7 @@ export const MapaCiudad = memo(function MapaCiudad(props: Props) {
 });
 
 function MapaCiudadCanvas(props: Props) {
-    const { canvasRef, rutasCanvasRef, vehiculosCanvasRef, almacenesCanvasRef, hover, limpiarHover, cursorKm, zoom, anchoPx, altoPx, encuadrar, acercar, alejar, manejadores, proyectarPunto } = useMapCanvas({ ...props, modoCapturaCoordenada: props.modoCaptura != null, alCapturarCoordenada: props.alCapturarCoordenada, rutasDestacadas: props.rutasDestacadas ?? SIN_RUTAS });
+    const { canvasRef, rutasCanvasRef, vehiculosCanvasRef, almacenesCanvasRef, hover, cursorKm, zoom, anchoPx, altoPx, encuadrar, acercar, alejar, manejadores, proyectarPunto } = useMapCanvas({ ...props, modoCapturaCoordenada: props.modoCaptura != null, alCapturarCoordenada: props.alCapturarCoordenada, rutasDestacadas: props.rutasDestacadas ?? SIN_RUTAS });
     const contenedorMapaRef = useRef<HTMLDivElement>(null);
     const puntosCapturados = props.puntosCapturados ?? [];
     const puntosPantalla = puntosCapturados.map(p => proyectarPunto(p.x, p.y));
@@ -94,7 +94,7 @@ function MapaCiudadCanvas(props: Props) {
 
 
     return (
-        <div onPointerLeave={limpiarHover} className={`relative w-full h-full overflow-hidden bg-bg ${props.refrigerio ? 'ring-2 ring-inset ring-amber-300/50' : ''}`}>
+        <div onPointerLeave={manejadores.onPointerLeave} className={`relative w-full h-full overflow-hidden bg-bg ${props.refrigerio ? 'ring-2 ring-inset ring-amber-300/50' : ''}`}>
 
             <canvas
                 ref={canvasRef}

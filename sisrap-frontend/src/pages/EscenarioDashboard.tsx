@@ -100,9 +100,9 @@ function OperacionConSemaforo() {
   const activa = corridaActiva(snapshot);
   const corrida = hayCorrida(snapshot);
 
-  const angosta = typeof window !== 'undefined' && window.innerWidth < 1024;
-  const [izqColapsado, setIzqColapsado] = useState(angosta);
-  const [derColapsado, setDerColapsado] = useState(angosta);
+  // Ambos paneles comienzan retraídos; el usuario puede desplegarlos con sus controles.
+  const [izqColapsado, setIzqColapsado] = useState(true);
+  const [derColapsado, setDerColapsado] = useState(true);
   const [seleccion, setSeleccion] = useState<Seleccion>(null);
   const alternarSeleccion = useCallback((siguiente: Seleccion) => {
     setSeleccion(actual => {
@@ -348,6 +348,7 @@ function OperacionConSemaforo() {
             alSeleccionar={alternarSeleccion}
             atenuado={corrida && !datosVigentes}
             animar={snapshot.estado === 'EJECUTANDO'}
+            refrigerio={(snapshot as SnapshotSimulacion & { enRefrigerio?: boolean }).enRefrigerio === true}
             rutasDestacadas={rutasDestacadas}
             modoCaptura={modoCapturaMapa}
             puntosCapturados={modoCapturaMapa === 'BLOQUEO' ? verticesBloqueoRegistro : coordenadaPedidoRegistro ? [coordenadaPedidoRegistro] : []}

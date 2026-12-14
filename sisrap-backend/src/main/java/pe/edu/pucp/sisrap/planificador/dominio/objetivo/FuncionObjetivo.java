@@ -14,21 +14,20 @@ import pe.edu.pucp.sisrap.planificador.dominio.modelo.ContextoPlanificacion;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.Solucion;
 
 /**
- * Objetivo lexicográfico de PaqRap:
+ * Objetivo lexicográfico operativo de PaqRap:
  * 1) respetar las restricciones físicas y operativas;
- * 2) minimizar el número total de pedidos no asignados o tardíos;
- * 3) cuando haya el mismo número de fallos, preferir asignar el pedido
- *    (aunque la ETA sea tardía) antes que dejarlo sin vehículo;
- * 4) minimizar el retraso acumulado;
- * 5) entre las soluciones que cumplen todos los plazos, minimizar el costo.
+ * 2) no despachar pedidos cuya ETA incumpla su SLA;
+ * 3) maximizar la cantidad de pedidos que sí pueden entregarse puntualmente;
+ * 4) minimizar el retraso residual (solo para comparar diagnósticos heredados);
+ * 5) minimizar el costo de transporte.
  *
- * Por tanto, una solución completa y puntual siempre gana a una más barata
- * que incumpla un plazo. Si no existe todavía una solución puntual, las
- * penalizaciones permiten conservar la mejor asignación de esfuerzo posible
- * y seguir evolucionando sin descartar todos los pedidos.
+ * Un pedido que no puede llegar dentro del SLA permanece pendiente para otro
+ * ciclo o pasa al flujo separado de recuperación tardía. Nunca se prefiere
+ * una entrega tardía frente a dejar el pedido pendiente.
  */
 public final class FuncionObjetivo {
     private static final double EPSILON = 1e-9;
+    private static final double MARGEN_PREVENTIVO_HORAS = 15.0 / 60.0;
     // solucion.valor_funcion_objetivo se almacena como DECIMAL(14,4):
     // el máximo positivo es 9,999,999,999.9999. Mantener el indicador
     // penalizado por debajo de ese límite evita que un plan no factible
@@ -120,7 +119,7 @@ public final class FuncionObjetivo {
                 if (demora > EPSILON) tardios++;
 
                 double margen = Duration.between(ruta.getInicio(), pedido.getFechaLimite()).toNanos()
-                        / 3_600_000_000_000.0 - ruta.horaLlegadaDe(i);
+                        / 3_600_000_000_000.0 - ruta.horaCumplimientoSlaDe(i);
                 holguraMinima = Math.min(holguraMinima, margen);
             }
         }
@@ -207,7 +206,7 @@ public final class FuncionObjetivo {
                 if (demora > EPSILON) tardios++;
 
                 double margen = Duration.between(ruta.getInicio(), pedido.getFechaLimite()).toNanos()
-                        / 3_600_000_000_000.0 - ruta.horaLlegadaDe(i);
+                        / 3_600_000_000_000.0 - ruta.horaCumplimientoSlaDe(i);
                 holguraMinima = Math.min(holguraMinima, margen);
             }
         }
@@ -260,19 +259,17 @@ public final class FuncionObjetivo {
         double cotaCosto = cotaCostoTransporte();
         double cotaRetraso = cotaRetrasoTotal();
         double pedidos = Math.max(1.0, contexto.getPedidos().size());
-        double maxFallosServicio = Math.max(1.0, 2.0 * pedidos);
         double pesoRetraso = cotaCosto + 1.0;
         double pesoNoAsignado = (cotaRetraso + 1.0) * pesoRetraso + cotaCosto + 1.0;
-        double pesoFalloServicio = (pedidos + 1.0) * pesoNoAsignado
+        double pesoTardio = (pedidos + 1.0) * pesoNoAsignado
                 + (cotaRetraso + 1.0) * pesoRetraso + cotaCosto + 1.0;
-        double pesoViolacion = (maxFallosServicio + 1.0) * pesoFalloServicio
+        double pesoViolacion = (pedidos + 1.0) * pesoTardio
                 + (pedidos + 1.0) * pesoNoAsignado
                 + (cotaRetraso + 1.0) * pesoRetraso + cotaCosto + 1.0;
 
         double retrasoLimitado = Math.min(Math.max(0.0, retrasoTotal), cotaRetraso);
-        double fallosServicio = Math.max(0, noAsignados) + Math.max(0, tardios);
         double valor = Math.max(0.0, violaciones) * pesoViolacion
-                + fallosServicio * pesoFalloServicio
+                + Math.max(0, tardios) * pesoTardio
                 + Math.max(0, noAsignados) * pesoNoAsignado
                 + retrasoLimitado * pesoRetraso
                 + Math.max(0.0, costo);
@@ -328,41 +325,40 @@ public final class FuncionObjetivo {
     }
 
     /**
-     * Orden lexicográfico compartido por los metaheurísticos:
-     * restricciones duras -> fallos de servicio -> pedidos no asignados
-     * -> retraso acumulado -> costo de transporte.
-     * Así, para cero pedidos no asignados y cero tardíos, el costo es el
-     * criterio decisivo; ningún ahorro compensa un incumplimiento de plazo.
+     * Comparación lexicográfica común:
+     * restricciones duras -> pedidos tardíos -> pedidos no asignados
+     * -> retraso residual -> costo.
+     * Así, una ruta tardía pierde incluso frente a dejar ese pedido pendiente.
+     * Entre soluciones con la misma cobertura puntual, gana el menor costo.
      */
     public int comparar(Solucion a, Solucion b) {
         int c = Double.compare(a.getValorV(), b.getValorV());
         if (c != 0) return c;
 
-        boolean aCompletaPuntual = a.getValorV() == 0.0
-                && a.getValorN() == 0 && a.getPedidosTardios() == 0;
-        boolean bCompletaPuntual = b.getValorV() == 0.0
-                && b.getValorN() == 0 && b.getPedidosTardios() == 0;
-        if (aCompletaPuntual && bCompletaPuntual) {
-            // Una vez garantizada la entrega de todos los pedidos en plazo,
-            // el único objetivo entre planes factibles es gastar menos.
-            return Double.compare(a.getCostoTransporte(), b.getCostoTransporte());
-        }
-
-        int fallosA = a.getValorN() + a.getPedidosTardios();
-        int fallosB = b.getValorN() + b.getPedidosTardios();
-        c = Integer.compare(fallosA, fallosB);
+        c = Integer.compare(a.getPedidosTardios(), b.getPedidosTardios());
         if (c != 0) return c;
 
-        // Ante el mismo número de fallos, un pedido asignado tarde es preferible
-        // a dejarlo sin vehículo; el retraso sigue penalizándose a continuación.
         c = Integer.compare(a.getValorN(), b.getValorN());
         if (c != 0) return c;
 
         c = Double.compare(a.getValorR(), b.getValorR());
         if (c != 0) return c;
 
-        // Cuando todos están asignados y puntuales, gana el menor costo en soles.
+        // Entre planes con la misma cobertura puntual, primero evita que la
+        // holgura mínima quede en zona de riesgo. Superado el margen preventivo,
+        // la decisión vuelve al costo de transporte.
+        c = Double.compare(deficitMargenPreventivo(a), deficitMargenPreventivo(b));
+        if (c != 0) return c;
+
         return Double.compare(a.getCostoTransporte(), b.getCostoTransporte());
+    }
+
+
+    private static double deficitMargenPreventivo(Solucion solucion) {
+        double margen = solucion.getHolguraMinimaHoras();
+        if (margen == Double.POSITIVE_INFINITY) return 0.0;
+        if (!Double.isFinite(margen)) return MAX_DELAY_SCORE;
+        return Math.max(0.0, MARGEN_PREVENTIVO_HORAS - margen);
     }
 
     /** Energía local para recocido simulado respetando el orden lexicográfico. */
@@ -380,10 +376,8 @@ public final class FuncionObjetivo {
         double deltaViolaciones = candidata.getValorV() - actual.getValorV();
         if (Math.abs(deltaViolaciones) > EPSILON) return Math.max(1.0, deltaViolaciones * 1000.0);
 
-        int fallosCandidata = candidata.getValorN() + candidata.getPedidosTardios();
-        int fallosActual = actual.getValorN() + actual.getPedidosTardios();
-        if (fallosCandidata != fallosActual)
-            return Math.max(1.0, (fallosCandidata - fallosActual) * 100.0);
+        int tardios = candidata.getPedidosTardios() - actual.getPedidosTardios();
+        if (tardios != 0) return Math.max(1.0, tardios * 100.0);
 
         int noAsignados = candidata.getValorN() - actual.getValorN();
         if (noAsignados != 0) return Math.max(1.0, noAsignados * 25.0);
