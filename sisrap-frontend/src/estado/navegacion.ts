@@ -1,5 +1,3 @@
-import { useEffect, useState } from 'react';
-
 /**
  * Navegación por fragmento (#/operacion, #/mantenimiento/vehiculos, ...).
  *
@@ -50,14 +48,4 @@ export function hashDe(v: Vista): string {
 export function navegar(v: Vista): void {
   const h = hashDe(v);
   if (window.location.hash !== h) window.location.hash = h;
-}
-
-export function useVista(): Vista {
-  const [vista, setVista] = useState<Vista>(() => leerVista(window.location.hash));
-  useEffect(() => {
-    const alCambiar = () => setVista(leerVista(window.location.hash));
-    window.addEventListener('hashchange', alCambiar);
-    return () => window.removeEventListener('hashchange', alCambiar);
-  }, []);
-  return vista;
 }

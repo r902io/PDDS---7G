@@ -49,7 +49,7 @@ export function EscenarioDashboard() {
   const { snapshot } = useSimulacion();
   const contenedor = useRef<HTMLDivElement | null>(null);
   return (
-    <div ref={contenedor} className="relative flex min-h-0 flex-1 overflow-clip bg-bg text-texto">
+    <div ref={contenedor} className="relative flex min-h-0 flex-1 overflow-clip bg-bg text-texto motion-safe:animate-aparecer">
       <SemaforoProvider key={`${snapshot?.idSimulacion}-${snapshot?.escenario}`} escenario={snapshot?.escenario ?? null}>
         <Operacion contenedor={contenedor} />
       </SemaforoProvider>

@@ -16,19 +16,24 @@ function Aplicacion() {
   return (
     <div className="h-dvh flex flex-col bg-bg text-texto overflow-clip">
       {/* Operación es un visualizador: lleva su propio menú flotante para darle todo el alto al mapa. */}
-      {vista.nombre !== 'operacion' && <Cabecera vista={vista} />}
+      {vista.nombre === 'operacion' ? <EscenarioDashboard /> : (
+        <>
+          <Cabecera vista={vista} />
+          {/* Se conserva al cambiar entre estas vistas: el fundido solo se ve al salir de Operación. */}
+          <div className="flex min-h-0 flex-1 flex-col motion-safe:animate-aparecer">
+            {/* Backend inalcanzable: se informa en todas las vistas, sin datos de respaldo. */}
+            {errorEstado && !snapshot && conexion !== 'ABIERTA' && vista.nombre !== 'resultado' && (
+              <div className="px-4 pt-3">
+                <ErrorCarga titulo="Sin conexión con el backend de SisRap" error={errorEstado} reintentar={() => window.location.reload()} />
+              </div>
+            )}
 
-      {/* Backend inalcanzable: se informa en todas las vistas, sin datos de respaldo. */}
-      {errorEstado && !snapshot && conexion !== 'ABIERTA' && vista.nombre !== 'operacion' && vista.nombre !== 'resultado' && (
-        <div className="px-4 pt-3">
-          <ErrorCarga titulo="Sin conexión con el backend de SisRap" error={errorEstado} reintentar={() => window.location.reload()} />
-        </div>
+            {(vista.nombre === 'selector' || vista.nombre === 'datos') && <SelectorEscenario datosDelCaso={vista.nombre === 'datos'} />}
+            {vista.nombre === 'resultado' && <ResultadoCorrida />}
+            {vista.nombre === 'mantenimiento' && <Mantenimiento pestana={vista.pestana} />}
+          </div>
+        </>
       )}
-
-      {(vista.nombre === 'selector' || vista.nombre === 'datos') && <SelectorEscenario datosDelCaso={vista.nombre === 'datos'} />}
-      {vista.nombre === 'operacion' && <EscenarioDashboard />}
-      {vista.nombre === 'resultado' && <ResultadoCorrida />}
-      {vista.nombre === 'mantenimiento' && <Mantenimiento pestana={vista.pestana} />}
     </div>
   );
 }
