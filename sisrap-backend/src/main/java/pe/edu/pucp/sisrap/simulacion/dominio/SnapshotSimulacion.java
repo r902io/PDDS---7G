@@ -19,7 +19,8 @@ public record SnapshotSimulacion(
         String mensaje,
         IndicadoresOperacion indicadores,
         long revisionOperativa,
-        boolean enRefrigerio,
+        /** Cuántas unidades descansan ahora; el refrigerio es escalonado, nunca toda la flota. */
+        int unidadesEnRefrigerio,
         /** Hora real en que empezó la corrida; no depende del reloj de cada navegador. */
         Instant inicioReal,
         /** Hora real en que terminó; null mientras sigue activa. */
@@ -65,7 +66,7 @@ public record SnapshotSimulacion(
                 null,
                 IndicadoresOperacion.vacios(),
                 0L,
-                false,
+                0,
                 null,
                 null,
                 null

@@ -50,10 +50,12 @@ final class EstimadorRuta {
      * de su último nodo, que ya incluye el refrigerio y las esperas por bloqueo.
      * Si no, se avanza desde el reloj con la velocidad de la unidad.
      *
+     * @param jornada turno y refrigerio de la unidad
      * @param ultimaSalida salida del último nodo del tramo, o null si no hay tramo
      * @param horasEspera tiempo detenido antes de continuar, como un trasvase
      */
     static LocalDateTime llegadaAlDestino(
+            JornadaOperativa.Unidad jornada,
             LocalDateTime reloj,
             LocalDateTime ultimaSalida,
             double horasPorNodo,
@@ -61,10 +63,10 @@ final class EstimadorRuta {
             double kmPendientes,
             double velocidadKmh) {
         if (ultimaSalida != null) {
-            LocalDateTime llegada = JornadaOperativa.avanzar(ultimaSalida, horasPorNodo);
+            LocalDateTime llegada = jornada.avanzar(ultimaSalida, horasPorNodo);
             if (!llegada.isBefore(reloj)) return llegada;
         }
-        return JornadaOperativa.avanzar(reloj, horasEspera + kmPendientes / velocidadKmh);
+        return jornada.avanzar(reloj, horasEspera + kmPendientes / velocidadKmh);
     }
 
     /**
@@ -99,12 +101,14 @@ final class EstimadorRuta {
     /**
      * Estima la llegada a cada parada siguiente, en el orden del plan.
      *
+     * @param jornada turno y refrigerio de la unidad
      * @param instanteBase llegada al punto base, o el reloj si la unidad ya está allí
      * @param paradaBase parada que se atiende en el punto base; null si no es un cliente
      * @param horasEnBase tiempo detenido en el punto base: descarga o trasvase
      * @param rutaBase tramo estimado hasta el punto base; vacío si el tramo es conocido
      */
     static List<ParadaEstimada> estimarParadas(
+            JornadaOperativa.Unidad jornada,
             LocalDateTime instanteBase,
             Nodo puntoBase,
             Parada paradaBase,
@@ -124,7 +128,7 @@ final class EstimadorRuta {
         for (Parada parada : siguientes) {
             if (!parada.mismaParadaQue(previa)) {
                 double km = kmManhattan(anterior, parada.ubicacion(), kmPorNodo);
-                llegada = JornadaOperativa.avanzar(llegada, espera + km / velocidadKmh);
+                llegada = jornada.avanzar(llegada, espera + km / velocidadKmh);
                 if (km > 0) {
                     if (ruta.isEmpty()) ruta.add(punto(anterior));
                     agregarOrtogonal(ruta, punto(parada.ubicacion()));

@@ -24,7 +24,11 @@ public record VehiculoSnapshot(
         Double distanciaRecorridaKm,
         Double distanciaPorRecorrerKm,
         /* Solo mientras la unidad está averiada. */
-        AveriaSnapshot averia) {
+        AveriaSnapshot averia,
+        boolean enRefrigerio,
+        /* Franja de refrigerio de la unidad en el turno actual. */
+        LocalDateTime refrigerioInicio,
+        LocalDateTime refrigerioFin) {
 
     /** Nodos realmente recorridos, numerados dentro de una corrida. */
     public record PasoVisual(long secuencia, int x, int y) { }
@@ -41,7 +45,7 @@ public record VehiculoSnapshot(
                 cargaActualPaquetes, cargaPorRecogerPaquetes, entregasPendientes,
                 xVisual, yVisual, secuenciaMovimiento, movimientosRecientes,
                 horaSalida, horaLlegadaEstimada, distanciaRecorridaKm,
-                distanciaPorRecorrerKm, null);
+                distanciaPorRecorrerKm, null, false, null, null);
     }
 
     public VehiculoSnapshot(String idVehiculo, String estado, int x, int y,
@@ -53,7 +57,7 @@ public record VehiculoSnapshot(
         this(idVehiculo, estado, x, y, pedidoObjetivo, caminoActual, capacidadPaquetes,
                 cargaActualPaquetes, cargaPorRecogerPaquetes, entregasPendientes,
                 xVisual, yVisual, secuenciaMovimiento, movimientosRecientes,
-                null, null, null, null, null);
+                null, null, null, null, null, false, null, null);
     }
 
     public VehiculoSnapshot(String idVehiculo, String estado, int x, int y,
@@ -62,14 +66,23 @@ public record VehiculoSnapshot(
                            int cargaPorRecogerPaquetes, int entregasPendientes) {
         this(idVehiculo, estado, x, y, pedidoObjetivo, caminoActual, capacidadPaquetes,
                 cargaActualPaquetes, cargaPorRecogerPaquetes, entregasPendientes,
-                x, y, 0, List.of(), null, null, null, null, null);
+                x, y, 0, List.of(), null, null, null, null, null, false, null, null);
     }
 
     public VehiculoSnapshot conAveria(AveriaSnapshot averia) {
         return new VehiculoSnapshot(idVehiculo, estado, x, y, pedidoObjetivo, caminoActual, capacidadPaquetes,
                 cargaActualPaquetes, cargaPorRecogerPaquetes, entregasPendientes,
                 xVisual, yVisual, secuenciaMovimiento, movimientosRecientes,
-                horaSalida, horaLlegadaEstimada, distanciaRecorridaKm, distanciaPorRecorrerKm, averia);
+                horaSalida, horaLlegadaEstimada, distanciaRecorridaKm, distanciaPorRecorrerKm, averia,
+                enRefrigerio, refrigerioInicio, refrigerioFin);
+    }
+
+    public VehiculoSnapshot conRefrigerio(boolean enCurso, LocalDateTime inicio, LocalDateTime fin) {
+        return new VehiculoSnapshot(idVehiculo, estado, x, y, pedidoObjetivo, caminoActual, capacidadPaquetes,
+                cargaActualPaquetes, cargaPorRecogerPaquetes, entregasPendientes,
+                xVisual, yVisual, secuenciaMovimiento, movimientosRecientes,
+                horaSalida, horaLlegadaEstimada, distanciaRecorridaKm, distanciaPorRecorrerKm, averia,
+                enCurso, inicio, fin);
     }
 
     public VehiculoSnapshot {

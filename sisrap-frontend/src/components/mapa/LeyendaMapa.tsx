@@ -20,6 +20,7 @@ export function LeyendaMapa() {
         <Simbolo forma="almacenCentral" texto="Almacén central" />
         <Simbolo forma="almacenIntermedio" texto="Almacén intermedio" />
         <Elemento icono={<span className="flex h-[18px] w-[18px] items-center justify-center rounded-full border border-texto bg-panel2 font-mono text-[10px] text-texto">3</span>} texto="Varias unidades juntas" />
+        <Simbolo forma="refrigerio" texto="Unidad en refrigerio" />
       </Seccion>
       <section>
         <h3 className="mb-1 font-semibold text-texto">Color según la ocupación</h3>

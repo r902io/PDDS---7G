@@ -64,6 +64,11 @@ export interface VehiculoSnapshot {
   distanciaRecorridaKm?: number | null;
   /** Kilómetros hasta el destino inmediato. */
   distanciaPorRecorrerKm?: number | null;
+  /** La unidad está detenida en su hora de alimentación. */
+  enRefrigerio?: boolean;
+  /** Franja de refrigerio de la unidad en el turno actual. */
+  refrigerioInicio?: FechaHoraLocal | null;
+  refrigerioFin?: FechaHoraLocal | null;
 }
 
 /** AveriaSnapshot: momentos según las reglas del escenario. */
@@ -241,8 +246,8 @@ export interface SnapshotSimulacion {
   indicadores?: IndicadoresOperacion | null;
   /** Cambia ante operaciones forzadas para refrescar averías y bloqueos sin polling. */
   revisionOperativa: number;
-  /** true durante el refrigerio del turno, cuando las unidades están en pausa. */
-  enRefrigerio?: boolean;
+  /** Unidades en su hora de alimentación. Es escalonado: nunca descansa toda la flota. */
+  unidadesEnRefrigerio?: number;
   /** Hora real de inicio y de fin de la corrida, según el servidor. */
   inicioReal?: Instante | null;
   finReal?: Instante | null;
@@ -254,6 +259,7 @@ export interface JornadaActual {
   turno: number;
   inicio: FechaHoraLocal;
   fin: FechaHoraLocal;
+  /** Ventana en que las unidades se turnan para su refrigerio. */
   refrigerioInicio: FechaHoraLocal;
   refrigerioFin: FechaHoraLocal;
 }

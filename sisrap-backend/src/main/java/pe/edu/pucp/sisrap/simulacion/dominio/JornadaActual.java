@@ -4,7 +4,10 @@ import java.time.LocalDateTime;
 
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa;
 
-/** Turno vigente y su refrigerio, según los horarios configurados para la corrida. */
+/**
+ * Turno vigente y la ventana en que las unidades se turnan para su refrigerio,
+ * según los horarios configurados para la corrida.
+ */
 public record JornadaActual(
         int turno,
         LocalDateTime inicio,
@@ -18,7 +21,7 @@ public record JornadaActual(
                 JornadaOperativa.numeroTurno(momento),
                 inicio,
                 JornadaOperativa.finTurno(momento),
-                JornadaOperativa.inicioRefrigerio(inicio),
-                JornadaOperativa.finRefrigerio(inicio));
+                JornadaOperativa.inicioVentanaRefrigerio(momento),
+                JornadaOperativa.finVentanaRefrigerio(momento));
     }
 }

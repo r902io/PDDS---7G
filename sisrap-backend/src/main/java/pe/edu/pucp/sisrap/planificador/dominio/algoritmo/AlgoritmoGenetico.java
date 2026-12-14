@@ -108,6 +108,7 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
     /** Estimación barata usada únicamente para decidir qué candidatos evaluar primero. */
     private PrioridadVehiculo estimarPrioridadVehiculo(int indice, Ruta ruta, Pedido pedido) {
         Vehiculo vehiculo = ruta.getVehiculo();
+        JornadaOperativa.Unidad jornada = JornadaOperativa.de(vehiculo.getIdVehiculo());
         if (!vehiculo.isDisponible()
                 || ruta.cargaTotal() + pedido.getCantidadQq() > vehiculo.getCapacidadPaquetes()) {
             return new PrioridadVehiculo(indice, Double.POSITIVE_INFINITY,
@@ -131,10 +132,10 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
                         .distanciaManhattan(almacen.getUbicacion())
                         + almacen.getUbicacion().distanciaManhattan(pedido.getUbicacion());
                 double horasViaje = nodosHastaPedido * kmPorNodo / vehiculo.getVelocidadKmh();
-                LocalDateTime llegada = JornadaOperativa.avanzar(instante, horasViaje);
+                LocalDateTime llegada = jornada.avanzar(instante, horasViaje);
                 if (llegada.isBefore(pedido.getFechaLlegada())) llegada = pedido.getFechaLlegada();
                 LocalDateTime instanteSla = contextoOperativo.reglas().servicioDentroPlazo()
-                        ? JornadaOperativa.avanzar(llegada, contextoOperativo.reglas().servicioHoras())
+                        ? jornada.avanzar(llegada, contextoOperativo.reglas().servicioHoras())
                         : llegada;
 
                 double retraso = Math.max(0.0, Duration.between(pedido.getFechaLimite(), instanteSla)
@@ -172,25 +173,25 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
                 if (ruta.isPasarPorAlmacenOrigen()) {
                     double tramoInicial = ruta.getPosicionInicio().distanciaManhattan(origen.getUbicacion());
                     distanciaPrefijoNodos += tramoInicial;
-                    momento = JornadaOperativa.avanzar(momento,
+                    momento = jornada.avanzar(momento,
                             tramoInicial * kmPorNodo / vehiculo.getVelocidadKmh());
                 }
                 for (int j = 0; j < posicion; j++) {
                     Pedido previo = secuencia.get(j);
                     double tramo = anterior.distanciaManhattan(previo.getUbicacion());
                     distanciaPrefijoNodos += tramo;
-                    momento = JornadaOperativa.avanzar(momento,
+                    momento = jornada.avanzar(momento,
                             tramo * kmPorNodo / vehiculo.getVelocidadKmh());
                     if (momento.isBefore(previo.getFechaLlegada())) momento = previo.getFechaLlegada();
-                    momento = JornadaOperativa.avanzar(momento, contextoOperativo.reglas().servicioHoras());
+                    momento = jornada.avanzar(momento, contextoOperativo.reglas().servicioHoras());
                     anterior = previo.getUbicacion();
                 }
                 double tramoNuevo = anterior.distanciaManhattan(pedido.getUbicacion());
-                LocalDateTime llegada = JornadaOperativa.avanzar(momento,
+                LocalDateTime llegada = jornada.avanzar(momento,
                         tramoNuevo * kmPorNodo / vehiculo.getVelocidadKmh());
                 if (llegada.isBefore(pedido.getFechaLlegada())) llegada = pedido.getFechaLlegada();
                 LocalDateTime instanteSla = contextoOperativo.reglas().servicioDentroPlazo()
-                        ? JornadaOperativa.avanzar(llegada, contextoOperativo.reglas().servicioHoras())
+                        ? jornada.avanzar(llegada, contextoOperativo.reglas().servicioHoras())
                         : llegada;
                 // Para ordenar candidatos solo se mide el retraso marginal
                 // del pedido nuevo; no se castiga otra vez a rutas que ya
@@ -261,6 +262,36 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
         return new ResumenPlazos(tardios, retraso);
     }
 
+    private record VaciaEquivalente(int capacidad, double velocidad, double costoPorKm, boolean disponible,
+                                    int x, int y, LocalDateTime disponibleHasta) { }
+
+    /**
+     * Unidades vacías que no hace falta probar: hay otra igual, en el mismo lugar, a la
+     * que le falta más para su refrigerio. Cualquier ruta le toma el mismo tiempo o menos.
+     */
+    private Set<Integer> vaciasRepetidas(List<Ruta> rutas) {
+        java.util.Map<VaciaEquivalente, Integer> elegidas = new java.util.HashMap<>();
+        Set<Integer> repetidas = new HashSet<>();
+        for (int i = 0; i < rutas.size(); i++) {
+            if (!rutas.get(i).getSecuenciaPedidos().isEmpty()) continue;
+            Vehiculo v = rutas.get(i).getVehiculo();
+            var clave = new VaciaEquivalente(v.getCapacidadPaquetes(), v.getVelocidadKmh(), v.getCostoPorKm(),
+                    v.isDisponible(), v.getPosicionActual().getX(), v.getPosicionActual().getY(),
+                    contextoOperativo.disponibleHasta().get(v.getIdVehiculo()));
+            Integer elegida = elegidas.putIfAbsent(clave, i);
+            if (elegida == null) continue;
+            boolean descansaDespues = horasHastaRefrigerio(v)
+                    > horasHastaRefrigerio(rutas.get(elegida).getVehiculo());
+            if (descansaDespues) elegidas.put(clave, i);
+            repetidas.add(descansaDespues ? elegida : i);
+        }
+        return repetidas;
+    }
+
+    private double horasHastaRefrigerio(Vehiculo vehiculo) {
+        return JornadaOperativa.de(vehiculo.getIdVehiculo()).horasHastaRefrigerio(contextoOperativo.instante());
+    }
+
     /** Inserción en cualquier posición, validando todos los plazos del recorrido. */
     private boolean insertarSeguro(Solucion solucion, Pedido pedido) {
         Ruta mejorRuta = null;
@@ -273,18 +304,11 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
         int menorTardanzaIncremental = Integer.MAX_VALUE;
         List<Ruta> rutas = solucion.getRutas();
         List<Integer> indices = ordenarRutasPorPlazoYCosto(rutas, pedido);
-        Set<String> vaciasEquivalentes = new HashSet<>();
+        Set<Integer> vaciasRepetidas = vaciasRepetidas(rutas);
         for (int ri : indices) {
             if (!quedaTiempo()) break;
+            if (vaciasRepetidas.contains(ri)) continue;
             Ruta actual = rutas.get(ri);
-            if (actual.getSecuenciaPedidos().isEmpty()) {
-                var v=actual.getVehiculo();
-                String clave=v.getCapacidadPaquetes()+":"+v.getVelocidadKmh()+":"+v.isDisponible()+":"
-                        +v.getPosicionActual().getX()+","+v.getPosicionActual().getY()+":"
-                        +contextoOperativo.disponibleHasta().get(v.getIdVehiculo())+":"
-                        +v.getCostoPorKm();
-                if (!vaciasEquivalentes.add(clave)) continue;
-            }
             if (!actual.getVehiculo().isDisponible()
                     || actual.cargaTotal() + pedido.getCantidadQq() > actual.getVehiculo().getCapacidadPaquetes()) continue;
             actual.setNodosBloqueados(contextoOperativo.nodosBloqueados());

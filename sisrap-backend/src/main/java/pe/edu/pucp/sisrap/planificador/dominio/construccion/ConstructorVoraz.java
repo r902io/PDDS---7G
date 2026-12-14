@@ -14,6 +14,7 @@ import pe.edu.pucp.sisrap.pedido.dominio.Pedido;
 import pe.edu.pucp.sisrap.flota.dominio.Vehiculo;
 import pe.edu.pucp.sisrap.parametros.dominio.ReglasPlanificacion;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.ContextoPlanificacion;
+import pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.Ruta;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.Solucion;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.ValidadorSla;
@@ -102,7 +103,15 @@ public final class ConstructorVoraz {
 
     /** Par vehículo/almacén con la distancia fija precalculada para un contexto. */
     private record CandidatoHolgura(Vehiculo vehiculo, Almacen almacen,
-                                    double distanciaVehiculoAlmacen) { }
+                                    double distanciaVehiculoAlmacen, JornadaOperativa.Unidad jornada) { }
+
+    /** Horas de calendario hasta cumplir el compromiso, con el refrigerio de la unidad incluido. */
+    private static double horasHastaCumplir(JornadaOperativa.Unidad jornada, LocalDateTime instante,
+                                            double horasDeViaje, ReglasPlanificacion reglas) {
+        LocalDateTime cumple = jornada.avanzar(instante, horasDeViaje);
+        if (reglas.servicioDentroPlazo()) cumple = jornada.avanzar(cumple, reglas.servicioHoras());
+        return java.time.Duration.between(instante, cumple).toNanos() / 3_600_000_000_000.0;
+    }
 
     /** Clave compacta para reutilizar cotas cuando varios pedidos comparten zona y cantidad. */
     private record ClaveDemanda(int x, int y, int cantidad) { }
@@ -128,7 +137,8 @@ public final class ConstructorVoraz {
                     if (!almacen.tieneStockDisponible()) continue;
                     double distancia = vehiculo.getPosicionActual()
                             .distanciaManhattan(almacen.getUbicacion());
-                    pares.add(new CandidatoHolgura(vehiculo, almacen, distancia));
+                    pares.add(new CandidatoHolgura(vehiculo, almacen, distancia,
+                            JornadaOperativa.de(vehiculo.getIdVehiculo())));
                 }
             }
             this.candidatos = List.copyOf(pares);
@@ -141,9 +151,9 @@ public final class ConstructorVoraz {
             Double almacenado = cacheHolgura.get(clave);
             if (almacenado != null) return margenDesdeHoras(pedido, almacenado);
 
-            // JornadaOperativa.avanzar es monótona: basta encontrar el menor
-            // tiempo efectivo de viaje y aplicar una sola vez el calendario laboral.
-            double mejorHorasEfectivas = Double.POSITIVE_INFINITY;
+            // Avanzar en la jornada es monótono: basta el menor tiempo efectivo de
+            // viaje por franja de refrigerio y aplicar una vez el calendario de cada una.
+            Map<JornadaOperativa.Unidad, Double> horasPorJornada = new HashMap<>();
             for (CandidatoHolgura candidato : candidatos) {
                 Vehiculo vehiculo = candidato.vehiculo();
                 Almacen almacen = candidato.almacen();
@@ -155,18 +165,12 @@ public final class ConstructorVoraz {
                 double distancia = candidato.distanciaVehiculoAlmacen()
                         + almacen.getUbicacion().distanciaManhattan(pedido.getUbicacion());
                 double horas = distancia * reglas.distanciaNodoKm() / vehiculo.getVelocidadKmh();
-                mejorHorasEfectivas = Math.min(mejorHorasEfectivas, horas);
+                horasPorJornada.merge(candidato.jornada(), horas, Math::min);
             }
             double horasCalendario = Double.POSITIVE_INFINITY;
-            if (Double.isFinite(mejorHorasEfectivas)) {
-                LocalDateTime llegada = pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa
-                        .avanzar(instante, mejorHorasEfectivas);
-                if (reglas.servicioDentroPlazo()) {
-                    llegada = pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa
-                            .avanzar(llegada, reglas.servicioHoras());
-                }
-                horasCalendario = java.time.Duration.between(instante, llegada)
-                        .toNanos() / 3_600_000_000_000.0;
+            for (var opcion : horasPorJornada.entrySet()) {
+                horasCalendario = Math.min(horasCalendario,
+                        horasHastaCumplir(opcion.getKey(), instante, opcion.getValue(), reglas));
             }
             cacheHolgura.put(clave, horasCalendario);
             return margenDesdeHoras(pedido, horasCalendario);
@@ -234,14 +238,8 @@ public final class ConstructorVoraz {
             mejorHorasEfectivas = Math.min(mejorHorasEfectivas, horas);
         }
         if (!Double.isFinite(mejorHorasEfectivas)) return Double.NEGATIVE_INFINITY;
-        LocalDateTime llegada = pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa
-                .avanzar(instante, mejorHorasEfectivas);
-        if (reglas.servicioDentroPlazo()) {
-            llegada = pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa
-                    .avanzar(llegada, reglas.servicioHoras());
-        }
-        double mejor = java.time.Duration.between(instante, llegada)
-                .toNanos() / 3_600_000_000_000.0;
+        double mejor = horasHastaCumplir(JornadaOperativa.de(vehiculo.getIdVehiculo()),
+                instante, mejorHorasEfectivas, reglas);
         double restante = java.time.Duration.between(instante, pedido.getFechaLimite())
                 .toNanos() / 3_600_000_000_000.0;
         return restante - mejor;

@@ -5,7 +5,7 @@ import { navegar } from '../../estado/NavegacionApp';
 import { hayCorrida, tipoResultado, type TipoResultado } from '../../utilitarios/escenarios';
 import { formatoFechaHora, horaNavegador } from '../../utilitarios/formato';
 import { Boton } from '../ui/Boton';
-import { IconoAlerta, IconoCerrar, IconoColapso, IconoCorrecto, IconoDetener, IconoInfo, IconoPaquete, IconoReloj } from '../iconos';
+import { IconoAlerta, IconoCerrar, IconoColapso, IconoCorrecto, IconoDetener, IconoInfo, IconoPaquete } from '../iconos';
 
 type Tono = 'info' | 'exito' | 'aviso' | 'error' | 'neutro';
 
@@ -85,8 +85,6 @@ export function AvisosOperacion({
   const tipo = tipoResultado(snapshot);
   const resultado = tipo ? RESULTADOS[tipo] : null;
   const claveResultado = `resultado-${snapshot.idSimulacion}-${tipo}`;
-  const claveRefrigerio = `refrigerio-${snapshot.idSimulacion}-${snapshot.relojSimulado?.slice(0, 13)}`;
-  const enRefrigerio = corrida && datosVigentes && snapshot.estado === 'EJECUTANDO' && snapshot.enRefrigerio === true;
 
   return (
     <div
@@ -127,12 +125,6 @@ export function AvisosOperacion({
         >
           {resultado.texto ?? snapshot.mensaje ?? 'No se informó la causa.'} Reloj al terminar:{' '}
           <span className="font-mono">{formatoFechaHora(snapshot.relojSimulado)}</span>.
-        </Aviso>
-      )}
-
-      {enRefrigerio && !cerrados.has(claveRefrigerio) && (
-        <Aviso tono="aviso" icono={<IconoReloj tamano={18} />} titulo="Horario de refrigerio" alCerrar={cerrar(claveRefrigerio)}>
-          Las unidades están en pausa y retoman sus recorridos al terminar el descanso.
         </Aviso>
       )}
 

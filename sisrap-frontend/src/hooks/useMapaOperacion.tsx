@@ -698,6 +698,7 @@ export function useMapCanvas(op: Opciones) {
         if (grupo.ids.length === 1) {
           const unidad = vehiculoPorId.get(grupo.ids[0]);
           if (unidad) dibujarUnidad(ctx, unidad, x, y, rangos, grupo.direccion ?? 'E');
+          if (unidad?.enRefrigerio) dibujarForma(ctx, 'refrigerio', x + 8, y - 8, undefined, 0.8);
         } else {
           ctx.fillStyle = '#16233a';
           ctx.strokeStyle = '#e8eef7';
@@ -713,6 +714,8 @@ export function useMapCanvas(op: Opciones) {
           ctx.fillText(String(grupo.ids.length), x, y + 0.5);
           if (grupo.ids.some((id) => estaEnMantenimiento(vehiculoPorId.get(id)?.estado))) {
             dibujarForma(ctx, 'mantenimiento', x + 8, y - 8, undefined, 0.73);
+          } else if (grupo.ids.some((id) => vehiculoPorId.get(id)?.enRefrigerio)) {
+            dibujarForma(ctx, 'refrigerio', x + 8, y - 8, undefined, 0.8);
           }
         }
         ctx.restore();

@@ -22,6 +22,8 @@ public class Ruta {
     private final boolean pasarPorAlmacenOrigen;
     private final LocalDateTime inicio;
     private final ReglasPlanificacion reglas;
+    /** Turno y refrigerio de esta unidad. */
+    private final JornadaOperativa.Unidad jornada;
 
     private final List<Pedido> secuenciaPedidos = new ArrayList<>();
 
@@ -89,6 +91,7 @@ public class Ruta {
         }
 
         this.vehiculo = vehiculo;
+        this.jornada = JornadaOperativa.de(vehiculo.getIdVehiculo());
         this.almacenOrigen = origen;
         this.almacenRetorno = origen;
         this.posicionInicio = posicionInicio;
@@ -195,7 +198,7 @@ public class Ruta {
     private java.util.Optional<DistanciaReticula.Trayecto> trayecto(
             Nodo desde,Nodo hasta,Nodo anterior,LocalDateTime momento) {
         if (pasarPorAlmacenOrigen) return DistanciaReticula.trayectoTemporal(desde,hasta,anterior,momento,
-                vehiculo.getVelocidadKmh(),reglas.distanciaNodoKm(),nodosBloqueados,calendarioBloqueos,
+                vehiculo.getVelocidadKmh(),reglas.distanciaNodoKm(),jornada,nodosBloqueados,calendarioBloqueos,
                 reglas.anchoCiudad(),reglas.altoCiudad());
         var camino=pe.edu.pucp.sisrap.simulacion.aplicacion.CaminoReticula.calcular(
                 desde,hasta,nodosBloqueados,reglas.anchoCiudad(),reglas.altoCiudad(),anterior);
@@ -277,7 +280,7 @@ public class Ruta {
     }
 
     private LocalDateTime sumarHoras(LocalDateTime base,double horas) {
-        return pasarPorAlmacenOrigen ? JornadaOperativa.avanzar(base,horas)
+        return pasarPorAlmacenOrigen ? jornada.avanzar(base,horas)
                 : base.plusNanos(Math.round(horas*3_600_000_000_000.0));
     }
 
@@ -488,7 +491,7 @@ private static final class RutaExperimental {
         // El conductor es relevado en el mismo punto al terminar su turno.
         // Solo se impide iniciar una ruta durante la hora de refrigerio.
         fueraDeTurno = pasarPorAlmacenOrigen && !secuenciaPedidos.isEmpty()
-                && JornadaOperativa.refrigerio(inicio);
+                && JornadaOperativa.de(vehiculo.getIdVehiculo()).refrigerio(inicio);
     }
 
     public double horaLlegadaDe(int indice) {
@@ -544,7 +547,7 @@ private static final class RutaExperimental {
             if (retorno < 0) return Double.POSITIVE_INFINITY;
             fin = sumarHoras(fin, retorno * reglas.distanciaNodoKm() / vehiculo.getVelocidadKmh());
         }
-        if (pasarPorAlmacenOrigen && JornadaOperativa.refrigerio(inicio)) {
+        if (pasarPorAlmacenOrigen && JornadaOperativa.de(vehiculo.getIdVehiculo()).refrigerio(inicio)) {
             return Double.POSITIVE_INFINITY;
         }
         if (reloj.isAfter(nuevoPedido.getFechaLimite())) return Double.POSITIVE_INFINITY;
@@ -636,7 +639,7 @@ private static final class RutaExperimental {
 
     private LocalDateTime sumarHoras(LocalDateTime base, double horas) {
         return pasarPorAlmacenOrigen
-                ? JornadaOperativa.avanzar(base, horas)
+                ? JornadaOperativa.de(vehiculo.getIdVehiculo()).avanzar(base, horas)
                 : base.plusNanos(Math.round(horas * 3_600_000_000_000.0));
     }
 

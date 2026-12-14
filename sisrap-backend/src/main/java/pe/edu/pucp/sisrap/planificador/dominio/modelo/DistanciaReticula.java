@@ -338,15 +338,22 @@ public final class DistanciaReticula {
     public record Trayecto(java.time.LocalDateTime llegada, java.util.List<Nodo> nodos,
                            java.util.List<java.time.LocalDateTime> salidas) { }
 
+    /** @param jornada null si el trayecto no toca ningún refrigerio: sirve a todas las unidades. */
     private record ClaveTemporal(int ox, int oy, int dx, int dy, int px, int py,
-            java.time.LocalDateTime salida, double velocidad, double distancia, int ancho, int alto,
+            java.time.LocalDateTime salida, double velocidad, double distancia,
+            JornadaOperativa.Unidad jornada, int ancho, int alto,
             Set<String> fijos, java.util.List<pe.edu.pucp.sisrap.experimentacion.dominio.Bloqueo> calendario) { }
     private static final ThreadLocal<Map<ClaveTemporal, java.util.Optional<Trayecto>>> TEMPORALES =
             ThreadLocal.withInitial(HashMap::new);
 
-    /** Busca un trayecto sin esperar la reapertura de calles; solo admite el refrigerio reglamentario. */
+    /**
+     * Busca un trayecto sin esperar la reapertura de calles; solo admite el refrigerio
+     * de la unidad. Primero se busca sin pausa: si llega antes de su refrigerio, el
+     * resultado vale para cualquier franja y se comparte en la caché.
+     */
     public static java.util.Optional<Trayecto> trayectoTemporal(Nodo origen, Nodo destino,
             Nodo anterior, java.time.LocalDateTime salida, double velocidad, double distanciaNodo,
+            JornadaOperativa.Unidad jornada,
             Set<String> bloqueosActuales,
             java.util.List<pe.edu.pucp.sisrap.experimentacion.dominio.Bloqueo> calendario,
             int ancho, int alto) {
@@ -356,17 +363,88 @@ public final class DistanciaReticula {
                 : calendario;
         Set<String> fijos = new java.util.HashSet<>(bloqueosActuales == null ? Set.of() : bloqueosActuales);
         fijos.removeAll(indiceCierres(conocidos).nodos());
-        var clave = new ClaveTemporal(origen.getX(), origen.getY(), destino.getX(), destino.getY(),
+        fijos = Set.copyOf(fijos);
+        var partida = jornada.avanzar(salida, 0);
+        var sinPausa = new ClaveTemporal(origen.getX(), origen.getY(), destino.getX(), destino.getY(),
                 anterior == null ? -1 : anterior.getX(), anterior == null ? -1 : anterior.getY(),
-                salida, velocidad, distanciaNodo, ancho, alto, Set.copyOf(fijos), conocidos);
+                partida, velocidad, distanciaNodo, null, ancho, alto, fijos, conocidos);
         var cache = TEMPORALES.get();
-        var existente = cache.get(clave);
+        var continuo = cache.get(sinPausa);
+        if (continuo == null) {
+            continuo = buscarTemporal(origen, destino, anterior, partida, velocidad, distanciaNodo,
+                    null, fijos, conocidos, ancho, alto);
+            guardar(cache, sinPausa, continuo);
+        }
+        if (continuo.isPresent()
+                && !continuo.get().llegada().isAfter(jornada.proximoRefrigerio(partida))) return continuo;
+
+        var conPausa = new ClaveTemporal(sinPausa.ox(), sinPausa.oy(), sinPausa.dx(), sinPausa.dy(),
+                sinPausa.px(), sinPausa.py(), partida, velocidad, distanciaNodo, jornada,
+                ancho, alto, fijos, conocidos);
+        var existente = cache.get(conPausa);
         if (existente != null) return existente;
-        var resultado = buscarTemporal(origen, destino, anterior, salida, velocidad, distanciaNodo,
-                fijos, conocidos, ancho, alto);
-        if (cache.size() >= 12000) cache.clear();
-        cache.put(clave, resultado);
+        // Con la menor cantidad posible de cuadras, el mismo camino sigue siendo el más corto
+        // aunque la unidad pare a descansar; solo hay que comprobar los cierres de la nueva hora.
+        java.util.Optional<Trayecto> resultado = continuo.isPresent()
+                && continuo.get().nodos().size() == origen.distanciaManhattan(destino)
+                ? reprogramar(origen, anterior, partida, distanciaNodo / velocidad, jornada,
+                        continuo.get().nodos(), fijos, conocidos)
+                : java.util.Optional.empty();
+        if (resultado.isEmpty()) {
+            resultado = buscarTemporal(origen, destino, anterior, partida, velocidad, distanciaNodo,
+                    jornada, fijos, conocidos, ancho, alto);
+        }
+        guardar(cache, conPausa, resultado);
         return resultado;
+    }
+
+    private static void guardar(Map<ClaveTemporal, java.util.Optional<Trayecto>> cache,
+            ClaveTemporal clave, java.util.Optional<Trayecto> trayecto) {
+        if (cache.size() >= 12000) cache.clear();
+        cache.put(clave, trayecto);
+    }
+
+    /** Sin jornada, el tiempo corre de corrido. */
+    private static java.time.LocalDateTime avanzar(JornadaOperativa.Unidad jornada,
+            java.time.LocalDateTime inicio, double horas) {
+        return jornada != null ? jornada.avanzar(inicio, horas)
+                : inicio.plusNanos(Math.round(horas * 3_600_000_000_000.0));
+    }
+
+    /** Recorre los mismos nodos con las pausas de la unidad; vacío si algún paso queda cerrado. */
+    private static java.util.Optional<Trayecto> reprogramar(Nodo origen, Nodo anterior,
+            java.time.LocalDateTime inicio, double horasArco, JornadaOperativa.Unidad jornada,
+            java.util.List<Nodo> nodos, Set<String> fijos,
+            java.util.List<pe.edu.pucp.sisrap.experimentacion.dominio.Bloqueo> calendario) {
+        var cierres = indiceCierres(calendario).cierres();
+        ArcoReticula.IndiceBloqueos indiceFijos = ArcoReticula.compilar(fijos);
+        var salidas = new java.util.ArrayList<java.time.LocalDateTime>(nodos.size());
+        Nodo desde = origen;
+        int px = anterior == null ? -1 : anterior.getX(), py = anterior == null ? -1 : anterior.getY();
+        var tiempo = inicio;
+        for (int i = 0; i < nodos.size(); i++) {
+            Nodo hasta = nodos.get(i);
+            var partida = jornada.avanzar(tiempo, 0);
+            var llegada = jornada.avanzar(partida, horasArco);
+            if (!arcoLibre(desde.getX(), desde.getY(), hasta.getX(), hasta.getY(), px, py,
+                    i == nodos.size() - 1, partida, llegada, indiceFijos, cierres)) return java.util.Optional.empty();
+            salidas.add(partida);
+            px = desde.getX(); py = desde.getY();
+            desde = hasta;
+            tiempo = llegada;
+        }
+        return java.util.Optional.of(new Trayecto(tiempo, nodos, java.util.List.copyOf(salidas)));
+    }
+
+    private static boolean arcoLibre(int x, int y, int nx, int ny, int px, int py, boolean destino,
+            java.time.LocalDateTime partida, java.time.LocalDateTime llegada,
+            ArcoReticula.IndiceBloqueos fijos, java.util.List<CierreTemporal> cierres) {
+        if (!pasoPermitido(x, y, nx, ny, px, py, destino, fijos)) return false;
+        for (var cierre : cierres) {
+            if (cierre.inicio().isBefore(llegada) && cierre.fin().isAfter(partida)
+                    && !pasoPermitido(x, y, nx, ny, px, py, destino, cierre.indice())) return false;
+        }
+        return true;
     }
 
     private record Etiqueta(int x, int y, int px, int py, java.time.LocalDateTime llegada,
@@ -376,6 +454,7 @@ public final class DistanciaReticula {
 
     private static java.util.Optional<Trayecto> buscarTemporal(Nodo origen, Nodo destino,
             Nodo anterior, java.time.LocalDateTime inicio, double velocidad, double distanciaNodo,
+            JornadaOperativa.Unidad jornada,
             Set<String> fijos, java.util.List<pe.edu.pucp.sisrap.experimentacion.dominio.Bloqueo> calendario,
             int ancho, int alto) {
         if (!dentro(origen.getX(), origen.getY(), ancho, alto)
@@ -386,12 +465,12 @@ public final class DistanciaReticula {
             int x=origen.getX(), y=origen.getY();
             var tiempo=inicio;
             while (x!=destino.getX() || y!=destino.getY()) {
-                tiempo=JornadaOperativa.avanzar(tiempo,0);
+                tiempo=avanzar(jornada,tiempo,0);
                 salidas.add(tiempo);
                 if (x!=destino.getX()) x+=Integer.signum(destino.getX()-x);
                 else y+=Integer.signum(destino.getY()-y);
                 nodos.add(new Nodo(x,y));
-                tiempo=JornadaOperativa.avanzar(tiempo,distanciaNodo/velocidad);
+                tiempo=avanzar(jornada,tiempo,distanciaNodo/velocidad);
             }
             return java.util.Optional.of(new Trayecto(tiempo,java.util.List.copyOf(nodos),
                     java.util.List.copyOf(salidas)));
@@ -421,22 +500,14 @@ public final class DistanciaReticula {
                 return java.util.Optional.of(new Trayecto(e.llegada(), java.util.List.copyOf(nodos),
                         java.util.List.copyOf(salidas)));
             }
+            java.time.LocalDateTime partida = avanzar(jornada, e.llegada(), 0);
+            java.time.LocalDateTime llegada = avanzar(jornada, partida, horasArco);
             for (int[] d : MOVIMIENTOS) {
                 int nx=e.x()+d[0], ny=e.y()+d[1];
                 if (!dentro(nx,ny,ancho,alto)) continue;
                 boolean finalTramo = nx==destino.getX() && ny==destino.getY();
-                java.time.LocalDateTime partida = JornadaOperativa.avanzar(e.llegada(), 0);
-                java.time.LocalDateTime llegada = JornadaOperativa.avanzar(partida, horasArco);
-                if (!pasoPermitido(e.x(),e.y(),nx,ny,e.px(),e.py(),finalTramo,indiceFijos)) continue;
-                boolean interrumpido = false;
-                for (var cierre : cierres) {
-                    if (cierre.inicio().isBefore(llegada) && cierre.fin().isAfter(partida)
-                            && !pasoPermitido(e.x(),e.y(),nx,ny,e.px(),e.py(),finalTramo,cierre.indice())) {
-                        interrumpido = true;
-                        break;
-                    }
-                }
-                if (interrumpido) continue;
+                if (!arcoLibre(e.x(),e.y(),nx,ny,e.px(),e.py(),finalTramo,partida,llegada,
+                        indiceFijos,cierres)) continue;
                 var siguiente=new EstadoTemporal(nx,ny,e.x(),e.y());
                 var conocida=mejores.get(siguiente);
                 if (conocida!=null && !llegada.isBefore(conocida)) continue;
@@ -451,21 +522,16 @@ public final class DistanciaReticula {
 
     /** Comprueba todo el intervalo del paso; un cierre que acaba al salir ya no bloquea. */
     public static boolean pasoTemporalPermitido(Nodo desde, Nodo hasta, Nodo anterior,
-            boolean destino, java.time.LocalDateTime salida, double horasArco,
+            boolean destino, java.time.LocalDateTime salida, double horasArco, JornadaOperativa.Unidad jornada,
             Set<String> actuales, java.util.List<pe.edu.pucp.sisrap.experimentacion.dominio.Bloqueo> calendario) {
-        var partida = JornadaOperativa.avanzar(salida, 0);
-        var llegada = JornadaOperativa.avanzar(partida, horasArco);
+        var partida = jornada.avanzar(salida, 0);
+        var llegada = jornada.avanzar(partida, horasArco);
         Set<String> fijos = new java.util.HashSet<>(actuales == null ? Set.of() : actuales);
         int px = anterior == null ? -1 : anterior.getX(), py = anterior == null ? -1 : anterior.getY();
         var indice = indiceCierres(calendario == null ? java.util.List.of() : calendario);
         fijos.removeAll(indice.nodos());
-        ArcoReticula.IndiceBloqueos indiceFijos = ArcoReticula.compilar(fijos);
-        for (var b : indice.cierres()) {
-            if (b.inicio().isBefore(llegada) && b.fin().isAfter(partida)
-                    && !pasoPermitido(desde.getX(),desde.getY(),hasta.getX(),hasta.getY(),px,py,destino,b.indice()))
-                return false;
-        }
-        return pasoPermitido(desde.getX(),desde.getY(),hasta.getX(),hasta.getY(),px,py,destino,indiceFijos);
+        return arcoLibre(desde.getX(), desde.getY(), hasta.getX(), hasta.getY(), px, py, destino,
+                partida, llegada, ArcoReticula.compilar(fijos), indice.cierres());
     }
 
     private record IndiceCierres(java.util.List<pe.edu.pucp.sisrap.experimentacion.dominio.Bloqueo> fuente,

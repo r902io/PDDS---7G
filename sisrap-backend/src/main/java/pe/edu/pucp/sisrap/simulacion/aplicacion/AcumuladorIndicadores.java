@@ -60,15 +60,12 @@ public final class AcumuladorIndicadores {
     }
 
     /** La ocupación incluye el tiempo de atención y los desplazamientos de rutas activas. */
-    public void registrarOcupacion(Set<String> idsEnRuta, double horasSimuladas) {
-        if (!Double.isFinite(horasSimuladas) || horasSimuladas < 0) {
+    public void registrarOcupacion(String idVehiculo, double horasTrabajadas) {
+        if (!Double.isFinite(horasTrabajadas) || horasTrabajadas < 0) {
             throw new IllegalArgumentException("Intervalo de simulación inválido");
         }
-        for (String id : idsEnRuta) {
-            if (!horasOcupadas.containsKey(id)) {
-                throw new IllegalArgumentException("Vehículo desconocido: " + id);
-            }
-            horasOcupadas.merge(id, horasSimuladas, Double::sum);
+        if (horasOcupadas.computeIfPresent(idVehiculo, (id, horas) -> horas + horasTrabajadas) == null) {
+            throw new IllegalArgumentException("Vehículo desconocido: " + idVehiculo);
         }
     }
 

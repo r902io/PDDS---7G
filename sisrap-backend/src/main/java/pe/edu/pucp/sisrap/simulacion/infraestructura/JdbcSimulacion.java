@@ -390,7 +390,7 @@ public class JdbcSimulacion implements RepositorioSimulacion {
     private void cargarHorariosJornada(Connection cn) throws SQLException {
         List<JornadaOperativa.HorarioTurno> turnos = new ArrayList<>();
         try (PreparedStatement ps = cn.prepareStatement("""
-                SELECT hora_inicio, hora_fin, hora_alimentacion
+                SELECT hora_inicio, hora_fin
                 FROM turno
                 ORDER BY hora_inicio
                 """);
@@ -398,20 +398,16 @@ public class JdbcSimulacion implements RepositorioSimulacion {
             while (rs.next()) {
                 Time inicio = rs.getTime("hora_inicio");
                 Time fin = rs.getTime("hora_fin");
-                Time alimentacion = rs.getTime("hora_alimentacion");
                 if (inicio == null || fin == null) {
                     throw new SQLException("Cada turno debe tener hora de inicio y fin configuradas");
                 }
-                turnos.add(new JornadaOperativa.HorarioTurno(
-                        inicio.toLocalTime(),
-                        fin.toLocalTime(),
-                        alimentacion == null ? null : alimentacion.toLocalTime()));
+                turnos.add(new JornadaOperativa.HorarioTurno(inicio.toLocalTime(), fin.toLocalTime()));
             }
         }
         try {
             JornadaOperativa.configurar(turnos);
         } catch (IllegalArgumentException ex) {
-            throw new SQLException("La configuración de turnos o refrigerios no es válida: " + ex.getMessage(), ex);
+            throw new SQLException("La configuración de turnos no es válida: " + ex.getMessage(), ex);
         }
     }
 
@@ -2755,10 +2751,8 @@ public class JdbcSimulacion implements RepositorioSimulacion {
         // No representa al GA, bloqueos, mantenimiento, SLA ni rutas multi-entrega.
         // Solo orienta la intensidad inicial; nunca decide cuándo hubo colapso.
         double capacidadDiaria = 0;
-        double horasEfectivas = pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa.horasEfectivas(
-                configuracionDemanda.fechaInicio().atStartOfDay(),
-                configuracionDemanda.fechaInicio().plusDays(1).atStartOfDay());
-        try (var ps = cn.prepareStatement("SELECT capacidad_paquetes,velocidad_kmh FROM vehiculo");
+        LocalDateTime inicioDia = configuracionDemanda.fechaInicio().atStartOfDay();
+        try (var ps = cn.prepareStatement("SELECT capacidad_paquetes,velocidad_kmh,id_vehiculo FROM vehiculo");
              var rs = ps.executeQuery()) {
             while (rs.next()) {
                 int capacidad = rs.getInt(1);
@@ -2766,6 +2760,8 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                 if (capacidad <= 0 || !Double.isFinite(velocidad) || velocidad <= 0) {
                     throw new IllegalStateException("La flota contiene capacidad o velocidad inválida");
                 }
+                double horasEfectivas = JornadaOperativa.de(rs.getString(3))
+                        .horasEfectivas(inicioDia, inicioDia.plusDays(1));
                 capacidadDiaria += horasEfectivas * Math.min(capacidad, cantidadMedia)
                         / (1 + 2 * distanciaMedia / velocidad);
             }

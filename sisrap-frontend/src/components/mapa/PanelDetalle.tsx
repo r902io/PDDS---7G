@@ -16,6 +16,7 @@ import {
   formatoDecimal,
   formatoEntero,
   formatoFechaHora,
+  formatoHora,
   formatoKm,
   formatoSoles,
   longitudCaminoKm,
@@ -216,6 +217,9 @@ function DetalleVehiculo({
                 )
               }
           />
+          {v.refrigerioInicio && v.refrigerioFin && (
+              <Dato k="Refrigerio" v={`${formatoHora(v.refrigerioInicio)} a ${formatoHora(v.refrigerioFin)}${v.enRefrigerio ? ', en curso' : ''}`} />
+          )}
           <Dato k="Pedido objetivo" v={v.pedidoObjetivo != null ? String(v.pedidoObjetivo) : 'Sin pedido asignado'} mono={v.pedidoObjetivo != null} />
           <Dato k="Coordenadas" v={formatoCoordenada(v.x, v.y)} mono />
           <Dato k="Camino pendiente" v={formatoKm(km)} mono />

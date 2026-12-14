@@ -3,30 +3,73 @@ package pe.edu.pucp.sisrap.planificador.dominio.modelo;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Reglas temporales de los turnos y del refrigerio.
+ * Reglas temporales de los turnos y del refrigerio escalonado.
  *
- * Los horarios se cargan desde la tabla turno al preparar cada simulación.
- * Si una fila no tiene hora_alimentacion, se utiliza el punto medio del turno
- * como valor de respaldo, manteniendo el refrigerio dentro de su jornada.
+ * <p>El caso pide una hora de alimentación dentro del turno, al menos una hora
+ * después de su inicio y una hora antes de su fin. Esa ventana se divide en
+ * franjas de una hora y cada unidad descansa siempre en la misma: así nunca se
+ * detiene toda la flota. Con turnos de 8 horas hay 6 franjas.</p>
+ *
+ * <p>Los turnos se cargan desde la tabla {@code turno} al preparar cada corrida.
+ * Su columna {@code hora_alimentacion} ya no se usa: fijaba una sola hora para
+ * todas las unidades.</p>
  */
 public final class JornadaOperativa {
     private static final double NANOS_HORA = 3_600_000_000_000.0;
-    private static final long MINUTOS_DIA = 24L * 60L;
-    private static final long MINUTOS_REFRIGERIO = 60L;
+    private static final int MINUTOS_DIA = 24 * 60;
+    private static final int MINUTOS_REFRIGERIO = 60;
+    /** Distancia mínima del refrigerio al inicio y al fin del turno. */
+    private static final int MINUTOS_MARGEN = 60;
 
-    private static volatile List<HorarioTurno> horarios = horariosPredeterminados();
+    private static volatile Configuracion vigente = Configuracion.de(List.of(
+            new HorarioTurno(LocalTime.of(7, 0), LocalTime.of(15, 0)),
+            new HorarioTurno(LocalTime.of(15, 0), LocalTime.of(23, 0)),
+            new HorarioTurno(LocalTime.of(23, 0), LocalTime.of(7, 0))));
 
     private JornadaOperativa() { }
 
-    public record HorarioTurno(LocalTime inicio, LocalTime fin, LocalTime alimentacion) {
+    public record HorarioTurno(LocalTime inicio, LocalTime fin) {
         public HorarioTurno {
             Objects.requireNonNull(inicio, "La hora de inicio del turno es obligatoria");
             Objects.requireNonNull(fin, "La hora de fin del turno es obligatoria");
+        }
+
+        int duracionMinutos() {
+            int minutos = (int) Duration.between(inicio, fin).toMinutes();
+            return minutos <= 0 ? minutos + MINUTOS_DIA : minutos;
+        }
+
+        int franjas() {
+            return (duracionMinutos() - 2 * MINUTOS_MARGEN) / MINUTOS_REFRIGERIO;
+        }
+    }
+
+    /** Turnos ordenados por hora de inicio y las unidades ya asignadas a una franja. */
+    private record Configuracion(List<HorarioTurno> horarios, int ciclo, Map<String, Unidad> unidades) {
+        static Configuracion de(List<HorarioTurno> horarios) {
+            int ciclo = 1;
+            for (HorarioTurno h : horarios) ciclo = minimoComunMultiplo(ciclo, h.franjas());
+            return new Configuracion(List.copyOf(horarios), ciclo, new ConcurrentHashMap<>());
+        }
+
+        HorarioTurno horarioDe(LocalDateTime inicioTurno) {
+            LocalTime hora = inicioTurno.toLocalTime();
+            for (HorarioTurno h : horarios) if (h.inicio().equals(hora)) return h;
+            throw new IllegalStateException("No existe configuración para el turno " + inicioTurno);
+        }
+
+        private static int minimoComunMultiplo(int a, int b) {
+            int x = a, y = b;
+            while (y != 0) { int resto = x % y; x = y; y = resto; }
+            return a / x * b;
         }
     }
 
@@ -36,15 +79,13 @@ public final class JornadaOperativa {
             throw new IllegalArgumentException("Se requieren exactamente tres turnos operativos");
         }
 
-        List<HorarioTurno> ordenados = configuracion.stream()
-                .sorted(Comparator.comparing(HorarioTurno::inicio))
-                .toList();
+        List<HorarioTurno> ordenados = new ArrayList<>(configuracion);
+        ordenados.sort(Comparator.comparing(HorarioTurno::inicio));
         if (ordenados.stream().map(HorarioTurno::inicio).distinct().count() != ordenados.size()) {
             throw new IllegalArgumentException("Los turnos no pueden tener horas de inicio duplicadas");
         }
 
-        java.util.ArrayList<HorarioTurno> normalizados = new java.util.ArrayList<>(ordenados.size());
-        long sumaMinutos = 0L;
+        int sumaMinutos = 0;
         for (int i = 0; i < ordenados.size(); i++) {
             HorarioTurno actual = ordenados.get(i);
             HorarioTurno siguiente = ordenados.get((i + 1) % ordenados.size());
@@ -52,190 +93,184 @@ public final class JornadaOperativa {
                 throw new IllegalArgumentException(
                         "Los turnos deben ser consecutivos y cubrir las 24 horas sin cruces ni espacios");
             }
-
-            long duracion = duracionMinutos(actual.inicio(), actual.fin());
-            if (duracion <= 0 || duracion >= MINUTOS_DIA) {
-                throw new IllegalArgumentException("La duración de un turno debe ser mayor que cero y menor que 24 horas");
+            if (actual.franjas() < 1) {
+                throw new IllegalArgumentException("El turno " + actual.inicio() + " a " + actual.fin()
+                        + " debe durar al menos tres horas: una de refrigerio y una de margen a cada lado");
             }
-            sumaMinutos += duracion;
-
-            LocalTime alimentacion = actual.alimentacion();
-            if (alimentacion == null) {
-                alimentacion = actual.inicio().plusMinutes(duracion / 2);
-            }
-            long desplazamientoComida = desplazamientoMinutos(actual.inicio(), alimentacion);
-            long finComida = desplazamientoComida + MINUTOS_REFRIGERIO;
-            // La propuesta exige una hora de alimentación dentro de la jornada
-            // y, además, al menos una hora de margen respecto de cada cambio
-            // de turno. Por ello el descanso no puede comenzar en la primera
-            // hora ni terminar durante la última hora de la jornada.
-            if (desplazamientoComida < MINUTOS_REFRIGERIO
-                    || finComida > duracion - MINUTOS_REFRIGERIO) {
-                throw new IllegalArgumentException(
-                        "El refrigerio debe durar una hora y ubicarse dentro del turno, "
-                                + "al menos una hora después de su inicio y una hora antes de su fin: "
-                                + actual.inicio() + "–" + actual.fin());
-            }
-            normalizados.add(new HorarioTurno(actual.inicio(), actual.fin(), alimentacion));
+            sumaMinutos += actual.duracionMinutos();
         }
-
         if (sumaMinutos != MINUTOS_DIA) {
             throw new IllegalArgumentException("Los turnos configurados deben cubrir exactamente 24 horas");
         }
-        horarios = List.copyOf(normalizados);
+        vigente = Configuracion.de(ordenados);
     }
 
     public static LocalDateTime inicioTurno(LocalDateTime momento) {
         Objects.requireNonNull(momento, "El momento es obligatorio");
+        List<HorarioTurno> horarios = vigente.horarios();
         LocalTime hora = momento.toLocalTime();
-        HorarioTurno anterior = null;
-        for (HorarioTurno horario : horarios) {
-            if (!hora.isBefore(horario.inicio())) anterior = horario;
-            else break;
+        for (int i = horarios.size() - 1; i >= 0; i--) {
+            LocalTime inicio = horarios.get(i).inicio();
+            if (!hora.isBefore(inicio)) return momento.toLocalDate().atTime(inicio);
         }
-        if (anterior != null) return momento.toLocalDate().atTime(anterior.inicio());
-        HorarioTurno ultimo = horarios.get(horarios.size() - 1);
-        return momento.toLocalDate().minusDays(1).atTime(ultimo.inicio());
+        return momento.toLocalDate().minusDays(1).atTime(horarios.get(horarios.size() - 1).inicio());
     }
 
     public static LocalDateTime finTurno(LocalDateTime momento) {
         LocalDateTime inicio = inicioTurno(momento);
-        HorarioTurno horario = horarioDe(inicio);
-        return inicio.plusMinutes(duracionMinutos(horario.inicio(), horario.fin()));
+        return inicio.plusMinutes(vigente.horarioDe(inicio).duracionMinutos());
     }
 
     /** Número del turno dentro del día: el 1 es el que empieza más temprano. */
     public static int numeroTurno(LocalDateTime momento) {
-        return horarios.indexOf(horarioDe(inicioTurno(momento))) + 1;
+        Configuracion c = vigente;
+        return c.horarios().indexOf(c.horarioDe(inicioTurno(momento))) + 1;
     }
 
-    public static LocalDateTime inicioRefrigerio(LocalDateTime inicioTurno) {
-        LocalDateTime inicio = normalizarInicioTurno(inicioTurno);
-        HorarioTurno horario = horarioDe(inicio);
-        return inicio.plusMinutes(desplazamientoMinutos(horario.inicio(), horario.alimentacion()));
+    /** Inicio de la primera franja de refrigerio del turno. */
+    public static LocalDateTime inicioVentanaRefrigerio(LocalDateTime momento) {
+        return inicioTurno(momento).plusMinutes(MINUTOS_MARGEN);
     }
 
-    public static LocalDateTime finRefrigerio(LocalDateTime inicioTurno) {
-        return inicioRefrigerio(inicioTurno).plusMinutes(MINUTOS_REFRIGERIO);
-    }
-
-    public static boolean refrigerio(LocalDateTime momento) {
+    /** Fin de la última franja de refrigerio del turno. */
+    public static LocalDateTime finVentanaRefrigerio(LocalDateTime momento) {
         LocalDateTime turno = inicioTurno(momento);
-        LocalDateTime inicio = inicioRefrigerio(turno);
-        return !momento.isBefore(inicio) && momento.isBefore(inicio.plusMinutes(MINUTOS_REFRIGERIO));
-    }
-
-    /** Avanza horas efectivas y omite íntegramente los refrigerios que atraviesa. */
-    public static LocalDateTime avanzar(LocalDateTime inicio, double horasEfectivas) {
-        if (!Double.isFinite(horasEfectivas) || horasEfectivas < 0) {
-            throw new IllegalArgumentException("Duración de desplazamiento inválida");
-        }
-        long restante = Math.round(horasEfectivas * NANOS_HORA);
-        LocalDateTime momento = inicio;
-        while (restante > 0 || refrigerio(momento)) {
-            LocalDateTime turno = inicioTurno(momento);
-            LocalDateTime comienzaRefrigerio = inicioRefrigerio(turno);
-            LocalDateTime terminaRefrigerio = finRefrigerio(turno);
-            if (refrigerio(momento)) {
-                momento = terminaRefrigerio;
-                continue;
-            }
-
-            LocalDateTime proximoLimite = momento.isBefore(comienzaRefrigerio)
-                    ? comienzaRefrigerio : finTurno(turno);
-            long disponibles = Duration.between(momento, proximoLimite).toNanos();
-            if (restante <= disponibles) return momento.plusNanos(restante);
-            momento = proximoLimite;
-            restante -= disponibles;
-        }
-        return momento;
-    }
-
-    /** Convierte un intervalo de reloj en horas realmente trabajadas. */
-    public static double horasEfectivas(LocalDateTime desde, LocalDateTime hasta) {
-        if (hasta.isBefore(desde)) throw new IllegalArgumentException("Intervalo de tiempo inválido");
-        if (hasta.equals(desde)) return 0.0;
-
-        double total = Duration.between(desde, hasta).toNanos() / NANOS_HORA;
-        LocalDateTime turno = inicioTurno(desde);
-        while (turno.isBefore(hasta)) {
-            LocalDateTime inicio = inicioRefrigerio(turno);
-            LocalDateTime fin = finRefrigerio(turno);
-            LocalDateTime comunInicio = inicio.isAfter(desde) ? inicio : desde;
-            LocalDateTime comunFin = fin.isBefore(hasta) ? fin : hasta;
-            if (comunFin.isAfter(comunInicio)) {
-                total -= Duration.between(comunInicio, comunFin).toNanos() / NANOS_HORA;
-            }
-            turno = finTurno(turno);
-        }
-        return Math.max(0.0, total);
+        return turno.plusMinutes(MINUTOS_MARGEN
+                + (long) vigente.horarioDe(turno).franjas() * MINUTOS_REFRIGERIO);
     }
 
     /**
-     * Operación inversa de avanzar: reconstruye el inicio de un movimiento a
-     * partir del reloj actual y sus horas efectivas acumuladas.
+     * Próximo instante en que alguna unidad puede empezar o terminar su refrigerio;
+     * fuera de la ventana, el fin del turno. Entre dos límites consecutivos cada
+     * unidad trabaja o descansa todo el intervalo.
      */
-    public static LocalDateTime retroceder(LocalDateTime fin, double horasEfectivas) {
-        if (!Double.isFinite(horasEfectivas) || horasEfectivas < 0) {
-            throw new IllegalArgumentException("Duración de retroceso inválida");
-        }
-        long restante = Math.round(horasEfectivas * NANOS_HORA);
-        LocalDateTime momento = fin;
-        while (restante > 0) {
-            LocalDateTime turno = inicioTurno(momento.minusNanos(1));
-            LocalDateTime inicioComida = inicioRefrigerio(turno);
-            LocalDateTime finComida = finRefrigerio(turno);
+    public static LocalDateTime proximoLimite(LocalDateTime momento) {
+        LocalDateTime inicio = inicioVentanaRefrigerio(momento);
+        if (momento.isBefore(inicio)) return inicio;
+        if (!momento.isBefore(finVentanaRefrigerio(momento))) return finTurno(momento);
+        long franjas = Duration.between(inicio, momento).toMinutes() / MINUTOS_REFRIGERIO;
+        return inicio.plusMinutes((franjas + 1) * MINUTOS_REFRIGERIO);
+    }
 
-            // Si el instante final cae dentro del refrigerio o justo en su fin,
-            // se retrocede hasta el comienzo del descanso sin consumir horas.
-            if (momento.isAfter(inicioComida) && !momento.isAfter(finComida)) {
+    /** Jornada de una unidad, con su refrigerio en la franja que le toca. */
+    public static Unidad de(String idVehiculo) {
+        Configuracion c = vigente;
+        Unidad conocida = c.unidades().get(idVehiculo);
+        if (conocida != null) return conocida;
+        Unidad nueva = new Unidad(Math.floorMod(numeroDe(idVehiculo), c.ciclo()));
+        c.unidades().put(idVehiculo, nueva);
+        return nueva;
+    }
+
+    /** Número del código menos 1 (TA01 es 0). Sin número se usa un hash, que no cambia entre corridas. */
+    private static int numeroDe(String idVehiculo) {
+        Objects.requireNonNull(idVehiculo, "El código de la unidad es obligatorio");
+        int inicio = idVehiculo.length();
+        while (inicio > 0 && Character.isDigit(idVehiculo.charAt(inicio - 1))) inicio--;
+        String digitos = idVehiculo.substring(inicio);
+        if (digitos.isEmpty() || digitos.length() > 9) return idVehiculo.hashCode();
+        return Integer.parseInt(digitos) - 1;
+    }
+
+    /**
+     * Tiempo de trabajo de una unidad. Dos unidades con la misma franja son iguales
+     * y comparten resultados en las cachés del planificador.
+     *
+     * @param grupo posición de la unidad en el reparto; su franja es el grupo módulo
+     *              el número de franjas del turno
+     */
+    public record Unidad(int grupo) {
+
+        /** Franja que usa la unidad en el turno de ese momento; la primera es la 1. */
+        public int franja(LocalDateTime momento) {
+            return Math.floorMod(grupo, vigente.horarioDe(inicioTurno(momento)).franjas()) + 1;
+        }
+
+        /** Inicio del refrigerio de la unidad en el turno que contiene ese momento. */
+        public LocalDateTime inicioRefrigerio(LocalDateTime momento) {
+            LocalDateTime turno = inicioTurno(momento);
+            int franja = Math.floorMod(grupo, vigente.horarioDe(turno).franjas());
+            return turno.plusMinutes(MINUTOS_MARGEN + (long) franja * MINUTOS_REFRIGERIO);
+        }
+
+        public LocalDateTime finRefrigerio(LocalDateTime momento) {
+            return inicioRefrigerio(momento).plusMinutes(MINUTOS_REFRIGERIO);
+        }
+
+        public boolean refrigerio(LocalDateTime momento) {
+            LocalDateTime inicio = inicioRefrigerio(momento);
+            return !momento.isBefore(inicio) && momento.isBefore(inicio.plusMinutes(MINUTOS_REFRIGERIO));
+        }
+
+        /** Primer refrigerio que empieza en ese momento o después. */
+        public LocalDateTime proximoRefrigerio(LocalDateTime momento) {
+            LocalDateTime inicio = inicioRefrigerio(momento);
+            return inicio.isBefore(momento) ? inicioRefrigerio(finTurno(momento)) : inicio;
+        }
+
+        /** Horas que faltan para que deje de trabajar; 0 si está en su refrigerio. */
+        public double horasHastaRefrigerio(LocalDateTime momento) {
+            return refrigerio(momento) ? 0.0
+                    : Duration.between(momento, proximoRefrigerio(momento)).toNanos() / NANOS_HORA;
+        }
+
+        /** Avanza horas efectivas y omite íntegramente los refrigerios que atraviesa. */
+        public LocalDateTime avanzar(LocalDateTime inicio, double horasEfectivas) {
+            long restante = nanos(horasEfectivas);
+            LocalDateTime momento = refrigerio(inicio) ? finRefrigerio(inicio) : inicio;
+            while (restante > 0) {
+                LocalDateTime descanso = proximoRefrigerio(momento);
+                long disponibles = Duration.between(momento, descanso).toNanos();
+                if (restante <= disponibles) return momento.plusNanos(restante);
+                restante -= disponibles;
+                momento = descanso.plusMinutes(MINUTOS_REFRIGERIO);
+            }
+            return momento;
+        }
+
+        /** Convierte un intervalo de reloj en horas realmente trabajadas. */
+        public double horasEfectivas(LocalDateTime desde, LocalDateTime hasta) {
+            if (hasta.isBefore(desde)) throw new IllegalArgumentException("Intervalo de tiempo inválido");
+            long total = Duration.between(desde, hasta).toNanos();
+            for (LocalDateTime turno = inicioTurno(desde); turno.isBefore(hasta); turno = finTurno(turno)) {
+                LocalDateTime inicio = inicioRefrigerio(turno);
+                LocalDateTime fin = inicio.plusMinutes(MINUTOS_REFRIGERIO);
+                LocalDateTime comunInicio = inicio.isAfter(desde) ? inicio : desde;
+                LocalDateTime comunFin = fin.isBefore(hasta) ? fin : hasta;
+                if (comunFin.isAfter(comunInicio)) total -= Duration.between(comunInicio, comunFin).toNanos();
+            }
+            return total / NANOS_HORA;
+        }
+
+        /**
+         * Operación inversa de avanzar: reconstruye el inicio de un movimiento a
+         * partir del reloj actual y sus horas efectivas acumuladas.
+         */
+        public LocalDateTime retroceder(LocalDateTime fin, double horasEfectivas) {
+            long restante = nanos(horasEfectivas);
+            LocalDateTime momento = fin;
+            while (restante > 0) {
+                LocalDateTime inicioComida = inicioRefrigerio(momento);
+                if (!inicioComida.isBefore(momento)) {
+                    inicioComida = inicioRefrigerio(inicioTurno(momento).minusNanos(1));
+                }
+                LocalDateTime finComida = inicioComida.plusMinutes(MINUTOS_REFRIGERIO);
+                // Dentro del refrigerio, o justo en su fin, se vuelve a su comienzo sin consumir horas.
+                long disponibles = Duration.between(finComida, momento).toNanos();
+                if (disponibles > 0) {
+                    if (restante <= disponibles) return momento.minusNanos(restante);
+                    restante -= disponibles;
+                }
                 momento = inicioComida;
-                continue;
             }
+            return momento;
+        }
 
-            LocalDateTime limite = momento.isAfter(finComida) ? finComida : turno;
-            long disponibles = Duration.between(limite, momento).toNanos();
-            if (disponibles <= 0) {
-                momento = turno.minusNanos(1);
-                continue;
+        private static long nanos(double horas) {
+            if (!Double.isFinite(horas) || horas < 0) {
+                throw new IllegalArgumentException("Duración inválida: " + horas);
             }
-            if (restante <= disponibles) return momento.minusNanos(restante);
-            momento = limite;
-            restante -= disponibles;
+            return Math.round(horas * NANOS_HORA);
         }
-        return momento;
-    }
-
-    private static LocalDateTime normalizarInicioTurno(LocalDateTime momento) {
-        LocalDateTime inicio = inicioTurno(momento);
-        if (!inicio.equals(momento)) {
-            throw new IllegalArgumentException("Se esperaba el inicio exacto de un turno");
-        }
-        return inicio;
-    }
-
-    private static HorarioTurno horarioDe(LocalDateTime inicio) {
-        return horarios.stream()
-                .filter(h -> h.inicio().equals(inicio.toLocalTime()))
-                .findFirst()
-                .orElseThrow(() -> new IllegalStateException("No existe configuración para el turno " + inicio));
-    }
-
-    private static long desplazamientoMinutos(LocalTime inicio, LocalTime hora) {
-        long minutos = Duration.between(inicio, hora).toMinutes();
-        return minutos < 0 ? minutos + MINUTOS_DIA : minutos;
-    }
-
-    private static long duracionMinutos(LocalTime inicio, LocalTime fin) {
-        long minutos = Duration.between(inicio, fin).toMinutes();
-        return minutos <= 0 ? minutos + MINUTOS_DIA : minutos;
-    }
-
-    private static List<HorarioTurno> horariosPredeterminados() {
-        return List.of(
-                new HorarioTurno(LocalTime.of(7, 0), LocalTime.of(15, 0), LocalTime.of(11, 0)),
-                new HorarioTurno(LocalTime.of(15, 0), LocalTime.of(23, 0), LocalTime.of(19, 0)),
-                new HorarioTurno(LocalTime.of(23, 0), LocalTime.of(7, 0), LocalTime.of(3, 0))
-        );
     }
 }

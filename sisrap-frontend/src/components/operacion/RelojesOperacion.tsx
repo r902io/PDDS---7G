@@ -6,7 +6,6 @@ import type { CanalReloj } from '../../utilitarios/canalReloj';
 import { ESCENARIOS } from '../../utilitarios/escenarios';
 import { diaSimulado, formatoFechaHora, formatoHora, horasEntre } from '../../utilitarios/formato';
 import { leerRegistroReal } from '../../utilitarios/tiempoReal';
-import { estaAveriado, estaEnMantenimiento } from '../../utilitarios/vehiculos';
 import { IconoChevronAbajo, IconoChevronArriba, IconoDetener } from '../iconos';
 
 const ESTADO: Record<SnapshotSimulacion['estado'], { texto: string; clase: string }> = {
@@ -188,19 +187,19 @@ function Tiempo({ etiqueta, children }: { etiqueta: string; children: ReactNode 
 function Jornada({ snapshot }: { snapshot: SnapshotSimulacion }) {
   const { jornada } = snapshot;
   if (!jornada) return null;
-  const enPausa = snapshot.enRefrigerio
-    ? snapshot.vehiculos.filter((v) => !estaAveriado(v.estado) && !estaEnMantenimiento(v.estado)).length
-    : 0;
+  const descansando = snapshot.unidadesEnRefrigerio ?? 0;
   return (
     <footer className="border-t border-borde px-3 py-2 leading-relaxed text-texto2">
       <p>
         Turno {jornada.turno}:{' '}
         <span className="tabular-nums text-texto">{formatoHora(jornada.inicio)} a {formatoHora(jornada.fin)}</span>
       </p>
-      <p>
-        Refrigerio:{' '}
-        <span className="tabular-nums text-texto">{formatoHora(jornada.refrigerioInicio)} a {formatoHora(jornada.refrigerioFin)}</span>
-        {enPausa > 0 && <span className="text-ambar"> · {enPausa} UT en refrigerio</span>}
+      <p title="Cada unidad descansa una hora dentro de esta ventana, en la franja que le toca: la flota nunca se detiene entera.">
+        Refrigerio escalonado{' '}
+        <span className="whitespace-nowrap tabular-nums text-texto">
+          {formatoHora(jornada.refrigerioInicio)} a {formatoHora(jornada.refrigerioFin)}
+        </span>{' · '}
+        <span className={`whitespace-nowrap ${descansando > 0 ? 'text-texto' : ''}`}>{descansando} UT en refrigerio</span>
       </p>
     </footer>
   );

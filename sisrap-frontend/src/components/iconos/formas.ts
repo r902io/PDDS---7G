@@ -93,6 +93,12 @@ export const FORMAS = {
     { d: 'M-3.6 3.6 L0.9 -0.9', trazo: '#082f49', grosor: 2 },
     { d: circ(2.3, -2.3, 2), trazo: '#082f49', grosor: 1.7 },
   ],
+  /** Marca sobre una unidad en su hora de alimentación: una taza. */
+  refrigerio: [
+    { d: circ(0, 0, 6.8), relleno: '#f8fafc', trazo: BORDE, grosor: 1.3 },
+    { d: 'M-3.8 -1.4 H2 V1.6 A2.4 2.4 0 0 1 -0.4 4 H-1.4 A2.4 2.4 0 0 1 -3.8 1.6 Z', relleno: '#7c2d12' },
+    { d: 'M2 -0.5 H2.7 A1.35 1.35 0 0 1 2.7 2.2 H1.9 M-2.2 -4.2 V-2.9 M0.4 -4.2 V-2.9', trazo: '#7c2d12', grosor: 1.1 },
+  ],
   destinoCliente: [
     { d: circ(0, 0, 8.4), trazo: 'color', grosor: 2 },
     { d: circ(0, 0, 2.6), relleno: 'color' },

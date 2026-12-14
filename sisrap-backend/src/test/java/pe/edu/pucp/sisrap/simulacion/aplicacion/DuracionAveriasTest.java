@@ -6,35 +6,22 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
-import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.LocalTime;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
-import org.springframework.test.util.ReflectionTestUtils;
 
-import pe.edu.pucp.sisrap.configuracionoperativa.infraestructura.JdbcConfiguracionEscenario;
 import pe.edu.pucp.sisrap.configuracionoperativa.infraestructura.JdbcConfiguracionEscenario.ParametrosAverias;
-import pe.edu.pucp.sisrap.configuracionoperativa.infraestructura.JdbcConfiguracionEscenario.Plantilla;
-import pe.edu.pucp.sisrap.control.aplicacion.GestionarControlSimulacion;
 import pe.edu.pucp.sisrap.flota.dominio.AveriaVehiculo;
 import pe.edu.pucp.sisrap.flota.dominio.TipoAveria;
 import pe.edu.pucp.sisrap.geografia.dominio.Nodo;
 import pe.edu.pucp.sisrap.pedido.dominio.Pedido;
 import pe.edu.pucp.sisrap.pedido.dominio.TipoPrioridad;
 import pe.edu.pucp.sisrap.simulacion.dominio.AveriaSnapshot;
-import pe.edu.pucp.sisrap.simulacion.dominio.ConfiguracionSimulacion;
-import pe.edu.pucp.sisrap.simulacion.dominio.EscenarioSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.EstadoSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.VehiculoSnapshot;
-import pe.edu.pucp.sisrap.simulacion.infraestructura.ColaPersistenciaRecorridos;
-import pe.edu.pucp.sisrap.simulacion.infraestructura.SseSimulacion;
 
 /** Una avería registrada en plena corrida debe durar lo que dicen los parámetros del escenario. */
 class DuracionAveriasTest {
@@ -51,13 +38,14 @@ class DuracionAveriasTest {
 
     @Test
     void tipo1EnUnidadRecienDespachadaDuraDosHoras() {
-        iniciarConPedidoLejano(ParametrosAverias.predeterminados(), hora(0, 0));
-        avanzarHasta(hora(0, 30));
+        // TA01 descansa de 00:00 a 01:00: recién entonces sale.
+        iniciarConPedidoLejano(ParametrosAverias.predeterminados(), hora(1, 0));
+        avanzarHasta(hora(1, 30));
         AveriaVehiculo averia = registrar(TipoAveria.TIPO1_MENOR);
 
-        assertEquals(hora(2, 30), averia.horaRetornoEstimada());
-        assertDetenidaEntre(hora(0, 31), hora(2, 29));
-        avanzarHasta(hora(2, 30));
+        assertEquals(hora(3, 30), averia.horaRetornoEstimada());
+        assertDetenidaEntre(hora(1, 31), hora(3, 29));
+        avanzarHasta(hora(3, 30));
         assertEquals("EN_RUTA", unidad().estado(), "debe retomar su ruta al cumplirse las dos horas");
     }
 
@@ -211,13 +199,7 @@ class DuracionAveriasTest {
         repositorio = new RepositorioSimulacionEnMemoria(parametros);
         repositorio.agregarVehiculo(UT);
         repositorio.pendientes.addAll(List.of(pedidos));
-        JdbcConfiguracionEscenario escenarios = mock(JdbcConfiguracionEscenario.class);
-        when(escenarios.consultar(any())).thenReturn(new Plantilla(EscenarioSimulacion.OPERACION_DIARIA,
-                70, 50, List.of(), List.of(), null, parametros, null));
-        motor = new MotorSimulacion(repositorio, mock(GestionarControlSimulacion.class), mock(SseSimulacion.class),
-                mock(ColaPersistenciaRecorridos.class), escenarios, "BASE", 250);
-        motor.iniciar(new ConfiguracionSimulacion(EscenarioSimulacion.OPERACION_DIARIA,
-                inicio.toLocalDate(), LocalTime.from(inicio), 7L));
+        motor = MotorDePrueba.iniciar(repositorio, parametros, inicio);
     }
 
     private AveriaVehiculo registrar(TipoAveria tipo) {
@@ -225,17 +207,8 @@ class DuracionAveriasTest {
                 motor.calcularRetornoAveria(tipo, ocurrencia)));
     }
 
-    /** Procesa la corrida hasta ese instante exacto, sin depender del reloj real. */
     private void avanzarHasta(LocalDateTime instante) {
-        while (motor.estadoActual().relojSimulado().isBefore(instante)) {
-            long ahora = System.nanoTime();
-            long falta = Duration.between(motor.estadoActual().relojSimulado(), instante).toNanos();
-            // El ciclo siempre suma un nanosegundo a la deuda: se descuenta para no pasarse.
-            ReflectionTestUtils.setField(motor, "deudaVirtualNanos", falta - 1);
-            ReflectionTestUtils.setField(motor, "nanoUltimoTick", ahora + 60_000_000_000L);
-            ReflectionTestUtils.setField(motor, "nanoUltimaPublicacion", ahora - 60_000_000_000L);
-            ReflectionTestUtils.invokeMethod(motor, "tick");
-        }
+        MotorDePrueba.avanzarHasta(motor, instante);
     }
 
     private VehiculoSnapshot unidad() {

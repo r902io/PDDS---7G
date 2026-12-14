@@ -575,23 +575,21 @@ public class MotorSimulacion {
             LocalDateTime hasta=reloj.plusNanos(deudaVirtualNanos);
             LocalDateTime evento=repositorio.proximoEvento(reloj,hasta);
             if(evento.isBefore(hasta)) hasta=evento;
-            LocalDateTime turno=JornadaOperativa.inicioTurno(reloj);
-            for(LocalDateTime limite:List.of(JornadaOperativa.inicioRefrigerio(turno),
-                    JornadaOperativa.finRefrigerio(turno), JornadaOperativa.finTurno(turno),
+            // Entre dos límites de franja, cada unidad trabaja o descansa todo el intervalo.
+            for(LocalDateTime limite:List.of(JornadaOperativa.proximoLimite(reloj),
                     reloj.toLocalDate().atTime(23,59,59),reloj.toLocalDate().plusDays(1).atStartOfDay())) {
                 if(limite.isAfter(reloj)&&limite.isBefore(hasta)) hasta=limite;
             }
             if(proximaPlanificacionVirtual!=null && proximaPlanificacionVirtual.isAfter(reloj)
                     && proximaPlanificacionVirtual.isBefore(hasta)) hasta=proximaPlanificacionVirtual;
-            if(!JornadaOperativa.refrigerio(reloj)) {
-                for(PlanUnidad p:planes.values()) {
-                    double horas=p.trasvaseRestanteHoras>0 ? p.trasvaseRestanteHoras
-                            : p.fase==FaseUnidad.ATENDIENDO ? p.servicioRestanteHoras
-                            : p.distanciaNodoKm/p.velocidadKmh-p.creditoHoras;
-                    if(horas>1e-12) {
-                        LocalDateTime fin=JornadaOperativa.avanzar(reloj,horas);
-                        if(fin.isAfter(reloj)&&fin.isBefore(hasta)) hasta=fin;
-                    }
+            for(PlanUnidad p:planes.values()) {
+                if(p.jornada.refrigerio(reloj)) continue;
+                double horas=p.trasvaseRestanteHoras>0 ? p.trasvaseRestanteHoras
+                        : p.fase==FaseUnidad.ATENDIENDO ? p.servicioRestanteHoras
+                        : p.distanciaNodoKm/p.velocidadKmh-p.creditoHoras;
+                if(horas>1e-12) {
+                    LocalDateTime fin=p.jornada.avanzar(reloj,horas);
+                    if(fin.isAfter(reloj)&&fin.isBefore(hasta)) hasta=fin;
                 }
             }
             tiempoSeleccionEventoDiagnosticoNs += System.nanoTime() - inicioSeleccionEventoNs;
@@ -672,14 +670,15 @@ public class MotorSimulacion {
         LocalDateTime relojAnterior=reloj;
         LocalDateTime finTurno=JornadaOperativa.finTurno(relojAnterior);
         reloj=nuevoReloj;
-        double deltaHoras=JornadaOperativa.horasEfectivas(relojAnterior,reloj);
-        indicadores.registrarOcupacion(new LinkedHashSet<>(planes.keySet()),deltaHoras);
+        for (PlanUnidad plan : planes.values()) {
+            indicadores.registrarOcupacion(plan.idVehiculo, plan.jornada.horasEfectivas(relojAnterior, reloj));
+        }
         long inicioPlanesNs = System.nanoTime();
-        actualizarPlanes(deltaHoras);
+        actualizarPlanes(relojAnterior);
         tiempoPlanesDiagnosticoNs += System.nanoTime() - inicioPlanesNs;
 
         long inicioEntregasNs = System.nanoTime();
-        actualizarEntregasEnCliente(deltaHoras);
+        actualizarEntregasEnCliente(relojAnterior);
         tiempoEntregasDiagnosticoNs += System.nanoTime() - inicioEntregasNs;
 
         long inicioRepositorioNs = System.nanoTime();
@@ -1167,11 +1166,12 @@ public class MotorSimulacion {
             for (GrupoEntrega parada : restantes) {
                 var tramo = pe.edu.pucp.sisrap.planificador.dominio.modelo.DistanciaReticula.trayectoTemporal(
                         actual, parada.destino(), anterior, tiempo, plan.velocidadKmh,
-                        plan.distanciaNodoKm, bloqueados, calendarioBloqueos, plan.ancho, plan.alto);
+                        plan.distanciaNodoKm, plan.jornada, bloqueados, calendarioBloqueos,
+                        plan.ancho, plan.alto);
                 if (tramo.isEmpty()) continue;
                 LocalDateTime llegada = tramo.get().llegada();
                 LocalDateTime instanteSla = plan.servicioDentroPlazo && plan.servicioHoras > 0
-                        ? JornadaOperativa.avanzar(llegada, plan.servicioHoras) : llegada;
+                        ? plan.jornada.avanzar(llegada, plan.servicioHoras) : llegada;
                 long retraso = Math.max(0, Duration.between(parada.plazo(), instanteSla).toNanos());
                 double puntuacion = Duration.between(tiempo, llegada).toNanos() / NANOS_POR_HORA
                         + (retraso > 0 ? 100_000_000.0 : 0);
@@ -1183,7 +1183,7 @@ public class MotorSimulacion {
             }
             if (mejor == null) return List.of();
             tiempo = plan.servicioHoras > 0
-                    ? JornadaOperativa.avanzar(mejorTramo.llegada(), plan.servicioHoras)
+                    ? plan.jornada.avanzar(mejorTramo.llegada(), plan.servicioHoras)
                     : mejorTramo.llegada();
             List<Nodo> nodos = mejorTramo.nodos();
             if (!nodos.isEmpty()) anterior = nodos.size() == 1
@@ -1222,7 +1222,7 @@ public class MotorSimulacion {
                 plan.incluirRetorno,plan.ancho,plan.alto);
         LocalDateTime inicio=reloj;
         if(plan.fase==FaseUnidad.ATENDIENDO)
-            inicio=JornadaOperativa.avanzar(inicio,plan.servicioRestanteHoras);
+            inicio=plan.jornada.avanzar(inicio,plan.servicioRestanteHoras);
         Ruta ruta=new Ruta(v,plan.almacenOrigen,plan.posicion,true,inicio,reglas);
         if(plan.stockTomado) ruta.continuarConCarga(plan.posicionAnterior);
         ruta.setAlmacenRetorno(plan.almacenRetorno);
@@ -1887,7 +1887,8 @@ public class MotorSimulacion {
         } else {
             if (plan.fase == FaseUnidad.ATENDIENDO) {
                 for (Pedido entrega : plan.entregasEnParada)
-                    entregasEnCliente.add(new EntregaEnCliente(entrega.getIdPedido(), plan.servicioRestanteHoras));
+                    entregasEnCliente.add(new EntregaEnCliente(
+                            entrega.getIdPedido(), plan.servicioRestanteHoras, plan.jornada));
                 plan.entregasEnParada.clear(); plan.pedidoObjetivo = null;
             } else if (plan.pedidoObjetivo != null) {
                 plan.pedidosPendientes.addFirst(plan.pedidoObjetivo); plan.pedidoObjetivo = null;
@@ -1924,7 +1925,7 @@ public class MotorSimulacion {
         if (plan.fase == FaseUnidad.ATENDIENDO && plan.pedidoObjetivo != null) {
             for (Pedido entrega : plan.entregasEnParada) {
                 entregasEnCliente.add(new EntregaEnCliente(
-                        entrega.getIdPedido(), plan.servicioRestanteHoras));
+                        entrega.getIdPedido(), plan.servicioRestanteHoras, plan.jornada));
             }
             plan.entregasEnParada.clear();
             plan.pedidoObjetivo = null;
@@ -2012,10 +2013,11 @@ public class MotorSimulacion {
         programarPlanificacionInmediata();
     }
 
-    private void actualizarEntregasEnCliente(double horasEfectivas) {
-        if (horasEfectivas <= 0) return;
+    private void actualizarEntregasEnCliente(LocalDateTime relojAnterior) {
         for (EntregaEnCliente entrega : new ArrayList<>(entregasEnCliente)) {
-            entrega.horasRestantes -= horasEfectivas;
+            double trabajadas = entrega.jornada.horasEfectivas(relojAnterior, reloj);
+            if (trabajadas <= 0) continue;
+            entrega.horasRestantes -= trabajadas;
             if (entrega.horasRestantes <= 1e-9) {
                 entregarPedido(entrega.idPedido, reloj);
                 entregasEnCliente.remove(entrega);
@@ -2055,10 +2057,12 @@ public class MotorSimulacion {
                 if(planes.containsKey(v.getIdVehiculo())) continue;
                 var recogida=pe.edu.pucp.sisrap.planificador.dominio.modelo.DistanciaReticula.trayectoTemporal(
                         v.getPosicionActual(),carga.ubicacionCarga,null,reloj,v.getVelocidadKmh(),
-                        contexto.reglas().distanciaNodoKm(),bloqueados,calendarioBloqueos,
+                        contexto.reglas().distanciaNodoKm(),JornadaOperativa.de(v.getIdVehiculo()),
+                        bloqueados,calendarioBloqueos,
                         contexto.reglas().anchoCiudad(),contexto.reglas().altoCiudad());
                 if(recogida.isEmpty()) continue;
-                LocalDateTime salida=JornadaOperativa.avanzar(recogida.get().llegada(), parametrosAverias.duracionTrasvaseHoras());
+                LocalDateTime salida=JornadaOperativa.de(v.getIdVehiculo()).avanzar(
+                        recogida.get().llegada(), parametrosAverias.duracionTrasvaseHoras());
                 LocalDateTime limite=carga.averia.tipoAveria()==TipoAveria.TIPO1_MENOR
                         ? carga.averia.horaRetornoEstimada() : carga.trasladadaAlCentral ? null
                         : trasladoAlCentral(carga.averia);
@@ -2173,7 +2177,7 @@ public class MotorSimulacion {
 
                 origen = siguiente;
                 anterior = plan.posicion;
-                inicioRuta = JornadaOperativa.avanzar(
+                inicioRuta = plan.jornada.avanzar(
                         salidaActual, plan.distanciaNodoKm / plan.velocidadKmh);
             }
 
@@ -2185,6 +2189,7 @@ public class MotorSimulacion {
                             inicioRuta,
                             plan.velocidadKmh,
                             plan.distanciaNodoKm,
+                            plan.jornada,
                             bloqueados,
                             calendarioBloqueos,
                             plan.ancho,
@@ -2225,16 +2230,19 @@ public class MotorSimulacion {
         return true;
     }
 
-    private void actualizarPlanes(double deltaHoras) {
-        if (deltaHoras <= 0 || planes.isEmpty()) {
+    private void actualizarPlanes(LocalDateTime relojAnterior) {
+        if (planes.isEmpty()) {
             return;
         }
 
         List<String> finalizados = new ArrayList<>();
 
         for (PlanUnidad plan : new ArrayList<>(planes.values())) {
+            // Solo se detiene la unidad que está en su franja de refrigerio.
+            double trabajadas = plan.jornada.horasEfectivas(relojAnterior, reloj);
+            if (trabajadas <= 0) continue;
             FaseUnidad faseInicial = plan.fase;
-            plan.creditoHoras += deltaHoras;
+            plan.creditoHoras += trabajadas;
 
             int guardia = 0;
             while (plan.creditoHoras > 0 && guardia++ < 10_000) {
@@ -2285,7 +2293,8 @@ public class MotorSimulacion {
                 if (plan.camino.isEmpty()) {
                     var tramo=pe.edu.pucp.sisrap.planificador.dominio.modelo.DistanciaReticula.trayectoTemporal(
                             plan.posicion,plan.destinoActual,plan.posicionAnterior,instanteEvento(plan),
-                            plan.velocidadKmh,plan.distanciaNodoKm,bloqueados,calendarioBloqueos,plan.ancho,plan.alto);
+                            plan.velocidadKmh,plan.distanciaNodoKm,plan.jornada,
+                            bloqueados,calendarioBloqueos,plan.ancho,plan.alto);
                     plan.salidasCamino.clear();
                     if (tramo.isEmpty()) {
                         plan.creditoHoras = 0;
@@ -2306,7 +2315,7 @@ public class MotorSimulacion {
                     LocalDateTime disponible=instanteEvento(plan);
                     if(inicioMovimiento.isAfter(disponible)) {
                         if(inicioMovimiento.isAfter(reloj)) { plan.creditoHoras=0; break; }
-                        double espera=JornadaOperativa.horasEfectivas(disponible,inicioMovimiento);
+                        double espera=plan.jornada.horasEfectivas(disponible,inicioMovimiento);
                         plan.creditoHoras=Math.max(0,plan.creditoHoras-espera);
                     }
                 }
@@ -2320,7 +2329,7 @@ public class MotorSimulacion {
                 if (siguiente == null || !pe.edu.pucp.sisrap.planificador.dominio.modelo.DistanciaReticula.pasoTemporalPermitido(
                         plan.posicion, siguiente, plan.posicionAnterior,
                         mismaPosicion(siguiente, plan.destinoActual), instanteEvento(plan), horasPorNodo,
-                        bloqueados, calendarioBloqueos)) {
+                        plan.jornada, bloqueados, calendarioBloqueos)) {
                     plan.camino.clear();
                     plan.salidasCamino.clear();
                     cancelarRutaProgramada(plan);
@@ -2449,7 +2458,7 @@ public class MotorSimulacion {
                 plan.trasvaseRestanteHoras = parametrosAverias.duracionTrasvaseHoras();
                 plan.stockTomado = true;
                 plan.fase = FaseUnidad.IR_PEDIDO;
-                marcarSalida(plan, JornadaOperativa.avanzar(instanteEvento(plan), parametrosAverias.duracionTrasvaseHoras()));
+                marcarSalida(plan, plan.jornada.avanzar(instanteEvento(plan), parametrosAverias.duracionTrasvaseHoras()));
             }
             case IR_PEDIDO -> {
                 // Varias fracciones del mismo cliente se descargan en una sola parada.
@@ -2508,7 +2517,7 @@ public class MotorSimulacion {
                 if(!a.tieneStockDisponible()) continue;
                 var t=pe.edu.pucp.sisrap.planificador.dominio.modelo.DistanciaReticula.trayectoTemporal(
                         plan.posicion,a.getUbicacion(),plan.posicionAnterior,reloj,plan.velocidadKmh,
-                        plan.distanciaNodoKm,bloqueados,calendarioBloqueos,plan.ancho,plan.alto);
+                        plan.distanciaNodoKm,plan.jornada,bloqueados,calendarioBloqueos,plan.ancho,plan.alto);
                 if(t.isPresent() && (mejor==null || t.get().llegada().isBefore(mejor))) {
                     elegido=a;mejor=t.get().llegada();
                 }
@@ -2539,7 +2548,7 @@ public class MotorSimulacion {
 
     /** Reconstruye el instante virtual del evento dentro del tick de simulación. */
     private LocalDateTime instanteEvento(PlanUnidad plan) {
-        LocalDateTime estimado = JornadaOperativa.retroceder(reloj, Math.max(0.0, plan.creditoHoras));
+        LocalDateTime estimado = plan.jornada.retroceder(reloj, Math.max(0.0, plan.creditoHoras));
         return estimado.isBefore(configuracion.fechaHoraInicio())
                 ? configuracion.fechaHoraInicio() : estimado;
     }
@@ -2770,6 +2779,15 @@ public class MotorSimulacion {
         }
     }
 
+    /** Agrega la franja del turno actual; una unidad averiada o en el taller no está en refrigerio. */
+    private VehiculoSnapshot conRefrigerio(VehiculoSnapshot vehiculo) {
+        JornadaOperativa.Unidad jornada = JornadaOperativa.de(vehiculo.idVehiculo());
+        boolean operativa = planes.containsKey(vehiculo.idVehiculo())
+                || !"EN_AVERIA".equals(vehiculo.estado()) && !"EN_MANTENIMIENTO".equals(vehiculo.estado());
+        return vehiculo.conRefrigerio(operativa && jornada.refrigerio(reloj),
+                jornada.inicioRefrigerio(reloj), jornada.finRefrigerio(reloj));
+    }
+
     private AveriaSnapshot describir(AveriaVehiculo averia) {
         Optional<LocalDateTime> traslado = parametrosAverias.traslado(averia.tipoAveria(), averia.fechaOcurrencia());
         return new AveriaSnapshot(averia.tipoAveria(), averia.fechaOcurrencia(),
@@ -2799,15 +2817,15 @@ public class MotorSimulacion {
             Nodo destino = nodos.get(i + 1);
             secuencia = agregarTramosVisuales(
                     tramos, secuencia, origen, destino, inicio,
-                    plan.velocidadKmh, plan.distanciaNodoKm);
+                    plan.velocidadKmh, plan.distanciaNodoKm, plan.jornada);
         }
         publicarRutaVisual(plan.idVehiculo, posicionVisualActual(plan), !tramos.isEmpty(), tramos);
     }
 
     /**
-     * Divide un desplazamiento si atraviesa el refrigerio. Cada fragmento se
-     * mueve a velocidad constante; entre fragmentos el navegador conserva el
-     * último punto, reproduciendo la pausa sin interpolar a través de ella.
+     * Divide un desplazamiento si atraviesa el refrigerio de la unidad. Cada
+     * fragmento se mueve a velocidad constante; entre fragmentos el navegador
+     * conserva el último punto, reproduciendo la pausa sin interpolar a través de ella.
      */
     private long agregarTramosVisuales(
             List<LoteRutasProgramadas.TramoProgramado> destino,
@@ -2816,30 +2834,22 @@ public class MotorSimulacion {
             Nodo fin,
             LocalDateTime salida,
             double velocidadKmh,
-            double distanciaKm) {
+            double distanciaKm,
+            JornadaOperativa.Unidad jornada) {
         if (velocidadKmh <= 0 || distanciaKm <= 0) return secuenciaInicial;
 
         final double nanosPorHora = 3_600_000_000_000.0;
         double horasTotales = distanciaKm / velocidadKmh;
         double horasRestantes = horasTotales;
         double fraccionInicial = 0.0;
-        LocalDateTime cursor = JornadaOperativa.avanzar(salida, 0.0);
+        LocalDateTime cursor = salida;
         long secuencia = secuenciaInicial;
         int guardia = 0;
 
         while (horasRestantes > 1e-12 && guardia++ < 8) {
-            cursor = JornadaOperativa.avanzar(cursor, 0.0);
-            LocalDateTime turno = JornadaOperativa.inicioTurno(cursor);
-            LocalDateTime inicioComida = JornadaOperativa.inicioRefrigerio(turno);
-            LocalDateTime limite = cursor.isBefore(inicioComida)
-                    ? inicioComida : JornadaOperativa.finTurno(turno);
-            long disponiblesNanos = java.time.Duration.between(cursor, limite).toNanos();
-            if (disponiblesNanos <= 0) {
-                LocalDateTime siguiente = JornadaOperativa.avanzar(cursor, 0.0);
-                if (siguiente.equals(cursor)) break;
-                cursor = siguiente;
-                continue;
-            }
+            cursor = jornada.avanzar(cursor, 0.0);
+            long disponiblesNanos = java.time.Duration.between(
+                    cursor, jornada.proximoRefrigerio(cursor)).toNanos();
 
             long necesariosNanos = Math.max(1L, Math.round(horasRestantes * nanosPorHora));
             long consumidosNanos = Math.min(disponiblesNanos, necesariosNanos);
@@ -3016,6 +3026,8 @@ public class MotorSimulacion {
                 List.of(), v.horaSalida(), v.horaLlegadaEstimada(),
                 v.distanciaRecorridaKm(), v.distanciaPorRecorrerKm()));
 
+        porId.replaceAll((id, v) -> conRefrigerio(v));
+
         // Se informa para toda unidad averiada, lleve o no pedidos a bordo.
         for (AveriaVehiculo averia : averiasActivasSnapshot.values()) {
             porId.computeIfPresent(averia.idVehiculo(), (id, v) -> !"EN_AVERIA".equals(v.estado()) ? v
@@ -3043,7 +3055,7 @@ public class MotorSimulacion {
                                 : mensajeEstado + " | " + advertenciaRecorrido),
                 indicadoresActuales,
                 revisionOperativa,
-                JornadaOperativa.refrigerio(reloj),
+                (int) porId.values().stream().filter(VehiculoSnapshot::enRefrigerio).count(),
                 inicioReal,
                 finReal,
                 JornadaActual.en(reloj));
@@ -3133,7 +3145,7 @@ public class MotorSimulacion {
                     ? EstimadorRuta.kmManhattan(plan.posicion, base, plan.distanciaNodoKm)
                     : plan.camino.size() * plan.distanciaNodoKm;
             LocalDateTime llegada = atendiendo ? reloj : EstimadorRuta.llegadaAlDestino(
-                    reloj, plan.salidasCamino.peekLast(), horasNodo,
+                    plan.jornada, reloj, plan.salidasCamino.peekLast(), horasNodo,
                     plan.trasvaseRestanteHoras, km, plan.velocidadKmh);
 
             List<PuntoSimulacion> pendiente = caminoPendiente(plan);
@@ -3151,7 +3163,7 @@ public class MotorSimulacion {
             double horasEnBase = atendiendo ? plan.servicioRestanteHoras
                     : plan.fase == FaseUnidad.IR_RECOGER ? parametrosAverias.duracionTrasvaseHoras()
                     : objetivo != null ? plan.servicioHoras : 0;
-            var estimadas = EstimadorRuta.estimarParadas(llegada, base, objetivo, horasEnBase,
+            var estimadas = EstimadorRuta.estimarParadas(plan.jornada, llegada, base, objetivo, horasEnBase,
                     tramoEstimado, plan.pedidosPendientes.stream().map(MotorSimulacion::parada).toList(),
                     plan.servicioHoras, plan.distanciaNodoKm, plan.velocidadKmh);
             for (var estimada : estimadas) {
@@ -3196,7 +3208,7 @@ public class MotorSimulacion {
                 ? EstimadorRuta.kmManhattan(plan.posicion, destino, plan.distanciaNodoKm)
                 : (plan.camino.size() - fraccion) * plan.distanciaNodoKm;
         LocalDateTime llegada = EstimadorRuta.llegadaAlDestino(
-                reloj, plan.salidasCamino.peekLast(), plan.distanciaNodoKm / plan.velocidadKmh,
+                plan.jornada, reloj, plan.salidasCamino.peekLast(), plan.distanciaNodoKm / plan.velocidadKmh,
                 plan.trasvaseRestanteHoras, pendiente, plan.velocidadKmh);
         return new AvanceRuta(llegada, recorrida, EstimadorRuta.redondearKm(pendiente));
     }
@@ -3278,15 +3290,20 @@ public class MotorSimulacion {
     private static final class EntregaEnCliente {
         private final long idPedido;
         private double horasRestantes;
+        /** La de la unidad que dejó el pedido: su conductor termina la atención. */
+        private final JornadaOperativa.Unidad jornada;
 
-        private EntregaEnCliente(long idPedido, double horasRestantes) {
+        private EntregaEnCliente(long idPedido, double horasRestantes, JornadaOperativa.Unidad jornada) {
             this.idPedido = idPedido;
             this.horasRestantes = horasRestantes;
+            this.jornada = jornada;
         }
     }
 
     private static final class PlanUnidad {
         private final String idVehiculo;
+        /** Turno y refrigerio de la unidad. */
+        private final JornadaOperativa.Unidad jornada;
         private final Almacen almacenOrigen;
         private Almacen almacenRetorno;
         private final Deque<Pedido> pedidosPendientes;
@@ -3336,6 +3353,7 @@ public class MotorSimulacion {
                 int cargaInicial,
                 Nodo posicion) {
             this.idVehiculo = idVehiculo;
+            this.jornada = JornadaOperativa.de(idVehiculo);
             this.almacenOrigen = almacenOrigen;
             this.almacenRetorno = almacenRetorno;
             this.pedidosPendientes = pedidosPendientes;
