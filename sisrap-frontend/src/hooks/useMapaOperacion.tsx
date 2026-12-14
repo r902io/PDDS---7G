@@ -1,6 +1,6 @@
 import { useRangosAlmacenes, useRangosSemaforo, clasificarVehiculo, COLOR_SEMAFORO, type RangosSemaforo } from '../estado/SemaforoVehiculos';
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as EventoPuntero } from 'react';
-import type { AlmacenOperativo, BloqueoRespuesta, PedidoOperativo, PuntoSimulacion, VehiculoSnapshot } from '../types/api';
+import type { AlmacenOperativo, BloqueoRespuesta, LoteRutasProgramadas, PedidoOperativo, PuntoSimulacion, VehiculoSnapshot } from '../types/api';
 import { dibujarForma, BORDE, type Giro } from '../components/iconos/formas';
 import { distanciaSegmento, type Proyeccion } from '../components/mapa/geometria';
 import { useFlujoVisual } from '../estado/SimulacionContext';
@@ -273,18 +273,18 @@ export function useMapCanvas(op: Opciones) {
           && !forzarResincronizacion) return;
       const corrida = s?.idSimulacion ?? op.corridaId;
       const vehiculosMuestra = s?.vehiculos ?? op.vehiculos;
+      // El reproductor calibra la marca del servidor contra performance.now().
+      animador.current.actualizar(
+          vehiculosMuestra, corrida, performance.now(), animar,
+          s?.relojSimulado, forzarResincronizacion,
+          flujo?.instanteServidorEpochMs ?? undefined,
+          flujo?.instanteClienteRecepcionMs ?? undefined);
       if (corridaVisual.current !== corrida) {
         polilineas.current.clear();
         rutasPersistidas.current.clear();
         gruposAnimados.current = [];
-        animador.current.reiniciar();
         corridaVisual.current = corrida;
       }
-      // Al pausar, reanudar o resincronizar no se interpola desde una posición que ya no vale.
-      if (!animar || !animacionHabilitada.current || forzarResincronizacion) {
-        animador.current.descartarMovimiento();
-      }
-      animador.current.actualizar(vehiculosMuestra, performance.now(), s?.relojSimulado, animar);
       vehiculosVisuales.current = vehiculosMuestra;
       animacionHabilitada.current = animar;
       ultimaMuestra.current = muestra;
@@ -298,16 +298,25 @@ export function useMapCanvas(op: Opciones) {
     return () => { flujo?.oyentes.delete(recibir); };
   }, [flujo, op.vehiculos, op.corridaId, op.animar]);
 
-  // Los tramos recorridos llegan aparte del snapshot: el animador los usa para
-  // unir dos posiciones por las calles por las que la unidad realmente pasó.
+  // Las instrucciones completas llegan solo cuando nace o cambia una ruta.
+  // El navegador calcula la posición de cada frame con el reloj simulado.
   useEffect(() => {
     if (!flujo) return;
-    const recibirMovimientos = (lote: import('../types/api').LoteMovimientosVehiculo) => {
+    const recibirRutasProgramadas = (lote: LoteRutasProgramadas, recibido: number) => {
       if (lote.idSimulacion !== corridaVisual.current) return;
-      animador.current.agregarMovimientos(lote.movimientos);
+      animador.current.actualizarRutasProgramadas(lote, recibido);
+      redibujarRutas.current?.();
+      despertar.current?.();
     };
-    flujo.oyentesMovimiento.add(recibirMovimientos);
-    return () => { flujo.oyentesMovimiento.delete(recibirMovimientos); };
+    flujo.oyentesRutasProgramadas.add(recibirRutasProgramadas);
+    if (flujo.rutasProgramadas?.idSimulacion === corridaVisual.current) {
+      animador.current.actualizarRutasProgramadas(
+        flujo.rutasProgramadas,
+        flujo.instanteClienteRecepcionMs ?? performance.now(),
+      );
+      redibujarRutas.current?.();
+    }
+    return () => { flujo.oyentesRutasProgramadas.delete(recibirRutasProgramadas); };
   }, [flujo]);
 
   // Capa intermedia: rutas y bloqueos. Se redibuja a 10 Hz mientras hay
@@ -365,16 +374,31 @@ export function useMapCanvas(op: Opciones) {
         }
 
         // Solo el trayecto que falta, desde el punto en que se ve la unidad.
-        const candidato = animador.current.pendiente(id, ahora);
+        const candidato = limpiarPuntosRuta(animador.current.camino(id, ahora).pendiente);
+        const snapshotTieneRuta = Array.isArray(v.caminoActual);
+        const tieneRutaConfirmada = (v.caminoActual?.length ?? 0) > 0;
+        const tieneDestinoActivo = v.pedidoObjetivo != null
+            || v.estado === 'RETORNANDO_ALMACEN';
         let ruta = rutasPersistidas.current.get(id);
-        if (candidato.length === 0) {
+
+        // Al finalizar una entrega, el back-end puede conservar caminoActual
+        // durante un snapshot adicional. No volver a pintar ese recorrido viejo.
+        if (!tieneDestinoActivo) {
           rutasPersistidas.current.delete(id);
           continue;
         }
 
-        // Nunca sustituir una ruta válida por un snapshot vacío. En cuanto
-        // llega la nueva geometría, se intercambia mediante un breve fundido.
-        if (candidato.length > 1 && (v.caminoActual?.length ?? 0) > 0) {
+        // Si el último snapshot confirma que todavía no hay un camino válido,
+        // retirar la geometría anterior: conservarla ocultaría un bloqueo o
+        // un desvío que el servidor ya comunicó.
+        if (snapshotTieneRuta && (!tieneRutaConfirmada || candidato.length < 2)) {
+          rutasPersistidas.current.delete(id);
+          continue;
+        }
+
+        // La geometría del último snapshot prevalece sobre cualquier tramo
+        // visual pendiente que pertenecía a la ruta anterior.
+        if (tieneRutaConfirmada && candidato.length > 1) {
           const transicionEnCurso = ruta?.puntosAnteriores != null
               && ruta.transicionInicio != null
               && ahora - ruta.transicionInicio < DURACION_CAMBIO_RUTA_MS;
@@ -590,7 +614,7 @@ export function useMapCanvas(op: Opciones) {
         return;
       }
       ultimoDibujo = ahora;
-      const hora = animador.current.hora(ahora);
+      const hora = animador.current.reloj(ahora);
       if (hora) canalReloj.emitir(hora);
       if (animacionHabilitada.current && ahora - ultimasRutas >= INTERVALO_RUTAS_MS) {
         ultimasRutas = ahora;
@@ -614,9 +638,11 @@ export function useMapCanvas(op: Opciones) {
       // agrupaciones, duplicando el trabajo de dibujo de toda la flota.
       for (const v of vehiculos) {
         vehiculoPorId.set(v.idVehiculo, v);
+        // La ruta programada es la única autoridad visual mientras exista; el
+        // snapshot solo ubica a las unidades que todavía no tienen un plan.
         const posicion = animador.current.posicion(v.idVehiculo, ahora);
-        const x = posicion?.x ?? v.x;
-        const y = posicion?.y ?? v.y;
+        const x = posicion?.x ?? v.xVisual ?? v.x;
+        const y = posicion?.y ?? v.yVisual ?? v.y;
         const clave = `${Math.round(x * 10_000)},${Math.round(y * 10_000)}`;
         let grupo = agrupados.get(clave);
         if (!grupo) {
@@ -705,8 +731,8 @@ export function useMapCanvas(op: Opciones) {
       if (!document.hidden) {
         ultimoDibujo = -Infinity;
         const s = flujo?.actual;
-        animador.current.descartarMovimiento();
-        animador.current.actualizar(s?.vehiculos ?? vehiculosVisuales.current, performance.now(), s?.relojSimulado, false);
+        animador.current.actualizar(s?.vehiculos ?? vehiculosVisuales.current, corridaVisual.current,
+            performance.now(), false, s?.relojSimulado);
         animacionHabilitada.current = false;
         redibujarRutas.current?.();
         frame = requestAnimationFrame(dibujar);

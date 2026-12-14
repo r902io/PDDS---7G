@@ -95,6 +95,36 @@ export interface LoteMovimientosVehiculo {
   movimientos: MovimientoVehiculo[];
 }
 
+/** Tramo programado por Java. El navegador completa el movimiento a 60 FPS. */
+export interface TramoProgramadoVehiculo {
+  secuencia: number;
+  origen: PuntoSimulacion;
+  destino: PuntoSimulacion;
+  inicioSimulado: FechaHoraLocal;
+  finSimulado: FechaHoraLocal;
+  velocidadKmh: number;
+  distanciaKm: number;
+}
+
+/** Revisión completa de la ruta vigente para un vehículo. */
+export interface RutaProgramadaVehiculo {
+  idVehiculo: string;
+  revisionRuta: number;
+  posicionActual: PuntoSimulacion;
+  activa: boolean;
+  tramos: TramoProgramadoVehiculo[];
+}
+
+/** Instrucciones enviadas únicamente cuando se crea, cancela o cambia una ruta. */
+export interface LoteRutasProgramadas {
+  idSimulacion: number;
+  relojSimulado: FechaHoraLocal;
+  instanteServidorEpochMs: number;
+  /** Relación inicial entre nanosegundos simulados y reales; se corrige con muestras posteriores. */
+  factorTemporal: number;
+  rutas: RutaProgramadaVehiculo[];
+}
+
 /** Evento leído desde el registro compartido de una corrida. */
 export interface EventoSimulacion {
   idEvento: number;

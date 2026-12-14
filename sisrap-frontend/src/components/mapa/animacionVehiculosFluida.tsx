@@ -1,13 +1,11 @@
-import type { MovimientoVehiculo, PuntoSimulacion, VehiculoSnapshot } from '../../types/api';
-import { estaAveriado, estaEnMantenimiento } from '../../utilitarios/vehiculos';
+import type {
+  LoteRutasProgramadas,
+  PuntoSimulacion,
+  RutaProgramadaVehiculo,
+  VehiculoSnapshot,
+} from '../../types/api';
 
-/** El retraso es solo de presentación; alcanza para tener siempre una muestra por delante. */
-const RETRASO_MS = 2_800;
-/** Con un silencio más largo no se inventa movimiento: la unidad espera en su último punto. */
-const MAX_INTERVALO_MS = 10_000;
-const MAX_MUESTRAS = 12;
-const MAX_NODOS_RUTA = 512;
-const EPS = 1e-5;
+type Punto = PuntoSimulacion;
 
 export type Direccion = 'E' | 'O' | 'N' | 'S';
 
@@ -15,246 +13,381 @@ export interface PosicionVisual extends PuntoSimulacion {
   direccion: Direccion;
 }
 
-interface Tramo {
-  puntos: PuntoSimulacion[];
-  /** Distancia acumulada en cada punto. */
-  acumulado: number[];
-}
-
-interface Muestra extends PuntoSimulacion {
-  instante: number;
-  nodo: PuntoSimulacion;
-  /** Último nodo recorrido, según la numeración del motor. */
-  secuencia: number;
-  camino: PuntoSimulacion[];
-  /** Lleva un pedido o vuelve a un almacén: su ruta se dibuja. */
-  conDestino: boolean;
-  /** Recorrido desde la muestra anterior; null si no se puede saber por dónde fue. */
-  desdeAnterior: Tramo | null;
-}
-
-interface MuestraReloj {
-  instante: number;
-  /** Hora simulada como eje numérico, sin zona. */
+interface RelojMuestra {
+  recibido: number;
+  servidor: number;
   simulado: number;
 }
 
-const coincide = (a: PuntoSimulacion, b: PuntoSimulacion) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y) < EPS;
-const enDiagonal = (a: PuntoSimulacion, b: PuntoSimulacion) => Math.abs(a.x - b.x) > EPS && Math.abs(a.y - b.y) > EPS;
-
-/** null si algún paso es diagonal o salta más de una cuadra. */
-function crearTramo(puntos: PuntoSimulacion[]): Tramo | null {
-  const limpios = puntos.filter((p, i) => i === 0 || !coincide(p, puntos[i - 1]));
-  const acumulado = [0];
-  for (let i = 1; i < limpios.length; i++) {
-    const a = limpios[i - 1], b = limpios[i];
-    const paso = Math.abs(b.x - a.x) + Math.abs(b.y - a.y);
-    if (enDiagonal(a, b) || paso > 1 + EPS) return null;
-    acumulado.push(acumulado[i - 1] + paso);
-  }
-  return { puntos: limpios, acumulado };
+interface TramoLocal {
+  secuencia: number;
+  origen: Punto;
+  destino: Punto;
+  inicio: number;
+  fin: number;
+  velocidadKmh: number;
+  distanciaKm: number;
 }
 
-/** Punto a cierta distancia del inicio y el índice del punto que sigue. */
-function ubicarEn(tramo: Tramo, distancia: number): { punto: PuntoSimulacion; siguiente: number } {
-  const { puntos, acumulado } = tramo;
-  for (let i = 1; i < puntos.length; i++) {
-    if (distancia > acumulado[i]) continue;
-    const a = puntos[i - 1], b = puntos[i];
-    const f = (distancia - acumulado[i - 1]) / (acumulado[i] - acumulado[i - 1]);
-    return { punto: { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f }, siguiente: i };
-  }
-  return { punto: puntos[puntos.length - 1], siguiente: puntos.length };
+interface RutaLocal {
+  revision: number;
+  activa: boolean;
+  posicionActual: Punto;
+  tramos: TramoLocal[];
 }
 
-function rumbo(a: PuntoSimulacion, b: PuntoSimulacion | undefined): Direccion | null {
-  if (!b || coincide(a, b)) return null;
-  const dx = b.x - a.x, dy = b.y - a.y;
+const EPS = 1e-7;
+const MAX_MUESTRAS_RELOJ = 24;
+/** Latencia visual intencional: un solo margen para todas las rutas. */
+export const RETRASO_VISUAL_MS = 0;
+
+function tiempoSimulado(valor: string): number {
+  // LocalDateTime de Java no incluye zona; se trata como eje temporal local.
+  const normalizado = valor.length === 16 ? `${valor}:00` : valor;
+  const ms = Date.parse(`${normalizado.replace(/Z$/, '')}Z`);
+  return Number.isFinite(ms) ? ms : NaN;
+}
+
+function mismoPunto(a: Punto, b: Punto): boolean {
+  return Math.abs(a.x - b.x) < EPS && Math.abs(a.y - b.y) < EPS;
+}
+
+/** Los tramos son ortogonales: basta comparar el eje que cambia. */
+function rumbo({ origen, destino }: TramoLocal): Direccion {
+  const dx = destino.x - origen.x, dy = destino.y - origen.y;
   return Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 'E' : 'O') : dy > 0 ? 'N' : 'S';
 }
 
-/** Quita puntos repetidos y pone la esquina si una ruta nueva no empieza justo donde está la unidad. */
-function ortogonal(puntos: PuntoSimulacion[]): PuntoSimulacion[] {
-  const salida: PuntoSimulacion[] = [];
-  for (const p of puntos) {
-    const previo = salida[salida.length - 1];
-    if (previo && coincide(previo, p)) continue;
-    if (previo && enDiagonal(previo, p)) salida.push({ x: p.x, y: previo.y });
-    salida.push({ x: p.x, y: p.y });
+function interpolarTramo(tramo: TramoLocal, instante: number): Punto {
+  const progreso = Math.max(0, Math.min(1, (instante - tramo.inicio) / (tramo.fin - tramo.inicio)));
+  return {
+    x: tramo.origen.x + (tramo.destino.x - tramo.origen.x) * progreso,
+    y: tramo.origen.y + (tramo.destino.y - tramo.origen.y) * progreso,
+  };
+}
+
+function normalizarRuta(ruta: RutaProgramadaVehiculo): RutaLocal | null {
+  if (!ruta?.idVehiculo || !Number.isFinite(ruta.revisionRuta)
+      || ruta.revisionRuta < 1 || !ruta.posicionActual
+      || !Number.isFinite(ruta.posicionActual.x)
+      || !Number.isFinite(ruta.posicionActual.y)) return null;
+
+  const tramos: TramoLocal[] = [];
+  for (const tramo of [...(ruta.tramos ?? [])].sort((a, b) => a.secuencia - b.secuencia)) {
+    if (!Number.isFinite(tramo.secuencia)
+        || !Number.isFinite(tramo.origen?.x) || !Number.isFinite(tramo.origen?.y)
+        || !Number.isFinite(tramo.destino?.x) || !Number.isFinite(tramo.destino?.y)
+        || !Number.isFinite(tramo.velocidadKmh) || tramo.velocidadKmh <= 0
+        || !Number.isFinite(tramo.distanciaKm) || tramo.distanciaKm <= 0) continue;
+
+    const inicio = tiempoSimulado(tramo.inicioSimulado);
+    const fin = tiempoSimulado(tramo.finSimulado);
+    if (!Number.isFinite(inicio) || !Number.isFinite(fin) || fin <= inicio) continue;
+
+    const dx = Math.abs(tramo.destino.x - tramo.origen.x);
+    const dy = Math.abs(tramo.destino.y - tramo.origen.y);
+    // Los tramos de la retícula deben ser rectos; jamás se completa una diagonal.
+    if ((dx < EPS && dy < EPS) || (dx >= EPS && dy >= EPS)) continue;
+
+    tramos.push({
+      secuencia: tramo.secuencia,
+      origen: { x: tramo.origen.x, y: tramo.origen.y },
+      destino: { x: tramo.destino.x, y: tramo.destino.y },
+      inicio,
+      fin,
+      velocidadKmh: tramo.velocidadKmh,
+      distanciaKm: tramo.distanciaKm,
+    });
   }
-  return salida;
+
+  return {
+    revision: ruta.revisionRuta,
+    activa: Boolean(ruta.activa && tramos.length > 0),
+    posicionActual: { x: ruta.posicionActual.x, y: ruta.posicionActual.y },
+    tramos,
+  };
 }
 
 /**
- * Lo que se ve moverse en el mapa.
- *
- * El servidor publica la posición de cada unidad cerca de una vez por segundo y
- * el flujo puede llegar en ráfagas. Se guarda un búfer corto y se reproduce con
- * un retraso fijo. La posición, la dirección, la ruta pendiente y la hora en
- * pantalla salen siempre de aquí: el reloj, el icono y su línea corresponden al
- * mismo instante.
+ * Reproductor determinista: Java envía rutas con horas de inicio/fin y el
+ * navegador evalúa la posición en cada frame. No necesita recibir coordenadas
+ * parciales durante el desplazamiento.
  */
 export class AnimadorVehiculos {
-  private historial = new Map<string, Muestra[]>();
+  private unidades = new Map<string, VehiculoSnapshot>();
+  private rutas = new Map<string, RutaLocal>();
+  /** Último rumbo de cada unidad: lo conserva mientras está detenida. */
   private direcciones = new Map<string, Direccion>();
-  private relojes: MuestraReloj[] = [];
-  /** Nodos recorridos que informó el motor, por unidad y secuencia, hasta que una muestra los usa. */
-  private recorridos = new Map<string, Map<number, PuntoSimulacion>>();
+  private corrida: number | null = null;
+  private recibido: number | null = null;
+  private relojes: RelojMuestra[] = [];
+  private desfaseServidorMs: number | null = null;
+  private factorTemporalEstimado = 1.0;
+  private animando = false;
 
-  /** Olvida el movimiento previo: al pausar, al reanudar o al volver a la pestaña. */
-  descartarMovimiento() {
-    this.historial.clear();
-    this.relojes = [];
-  }
-
-  /** Nueva corrida: tampoco vale la última dirección de cada unidad. */
-  reiniciar() {
-    this.descartarMovimiento();
-    this.direcciones.clear();
-    this.recorridos.clear();
-  }
-
-  agregarMovimientos(movimientos: MovimientoVehiculo[]) {
-    for (const m of movimientos) {
-      let nodos = this.recorridos.get(m.idVehiculo);
-      if (!nodos) this.recorridos.set(m.idVehiculo, (nodos = new Map()));
-      nodos.set(m.secuencia, m.destino);
+  actualizar(
+    vehiculos: VehiculoSnapshot[],
+    corrida: number | null,
+    ahora: number,
+    animar: boolean,
+    reloj?: string | null,
+    forzarResincronizacion = false,
+    instanteServidorEpochMs?: number,
+    instanteClienteRecepcionMs?: number,
+  ): number {
+    const nuevaCorrida = this.corrida != null && corrida !== this.corrida;
+    if (nuevaCorrida) {
+      this.unidades.clear();
+      this.rutas.clear();
+      this.direcciones.clear();
+      this.relojes = [];
+      this.desfaseServidorMs = null;
+      this.factorTemporalEstimado = 1.0;
+      this.recibido = null;
     }
-  }
+    this.corrida = corrida;
 
-  actualizar(vehiculos: VehiculoSnapshot[], instante: number, reloj: string | null | undefined, animar: boolean) {
-    const simulado = reloj ? Date.parse(`${reloj.slice(0, 19)}Z`) : NaN;
-    if (Number.isFinite(simulado) && instante > (this.relojes[this.relojes.length - 1]?.instante ?? -Infinity)) {
-      this.relojes.push({ instante, simulado });
-      if (this.relojes.length > MAX_MUESTRAS) this.relojes.shift();
+    if (Number.isFinite(instanteServidorEpochMs)) {
+      const recibidoCliente = Number.isFinite(instanteClienteRecepcionMs)
+        ? instanteClienteRecepcionMs!
+        : ahora;
+      const desfase = recibidoCliente - instanteServidorEpochMs!;
+      this.desfaseServidorMs = this.desfaseServidorMs == null
+        ? desfase
+        : this.desfaseServidorMs * 0.85 + desfase * 0.15;
     }
 
-    const presentes = new Set<string>();
-    for (const v of vehiculos) {
-      presentes.add(v.idVehiculo);
-      const muestra: Muestra = {
-        instante,
-        x: Number.isFinite(v.xVisual) ? v.xVisual! : v.x,
-        y: Number.isFinite(v.yVisual) ? v.yVisual! : v.y,
-        nodo: { x: v.x, y: v.y },
-        secuencia: v.secuenciaMovimiento ?? 0,
-        camino: (v.caminoActual ?? []).slice(0, MAX_NODOS_RUTA),
-        conDestino: v.pedidoObjetivo != null || v.estado === 'RETORNANDO_ALMACEN',
-        desdeAnterior: null,
-      };
-      const muestras = this.historial.get(v.idVehiculo) ?? [];
-      // Una unidad averiada o en mantenimiento no avanza: se muestra donde quedó.
-      if (!animar || estaAveriado(v.estado) || estaEnMantenimiento(v.estado)) muestras.length = 0;
-      if (muestras.length > 0 && instante <= muestras[muestras.length - 1].instante) muestras.pop();
-      const anterior = muestras[muestras.length - 1];
-      if (anterior) muestra.desdeAnterior = this.tramoEntre(v.idVehiculo, anterior, muestra);
-      muestras.push(muestra);
-      if (muestras.length > MAX_MUESTRAS) muestras.shift();
-      this.historial.set(v.idVehiculo, muestras);
-      this.olvidarRecorrido(v.idVehiculo, (anterior ?? muestra).secuencia);
-    }
-    for (const id of this.historial.keys()) if (!presentes.has(id)) this.historial.delete(id);
-  }
+    const instanteCalculado = Number.isFinite(instanteServidorEpochMs)
+      ? instanteServidorEpochMs! + (this.desfaseServidorMs ?? (ahora - instanteServidorEpochMs!))
+      : ahora;
+    const instanteMuestra = this.recibido == null
+      ? instanteCalculado
+      : Math.max(this.recibido, instanteCalculado);
 
-  /** "AAAA-MM-DDTHH:MM:SS" que corresponde a las posiciones en pantalla. */
-  hora(ahora: number): string | null {
-    const { relojes } = this;
-    if (relojes.length === 0) return null;
-    const objetivo = ahora - RETRASO_MS;
-    let simulado = relojes[relojes.length - 1].simulado;
-    if (objetivo <= relojes[0].instante) simulado = relojes[0].simulado;
-    else {
-      for (let i = 1; i < relojes.length; i++) {
-        const a = relojes[i - 1], b = relojes[i];
-        if (objetivo > b.instante) continue;
-        simulado = a.simulado + ((b.simulado - a.simulado) * (objetivo - a.instante)) / (b.instante - a.instante);
-        break;
+    if (reloj) this.agregarMuestraReloj(reloj, instanteMuestra, instanteServidorEpochMs);
+
+    const actuales = new Set<string>();
+    for (const vehiculo of vehiculos) {
+      actuales.add(vehiculo.idVehiculo);
+      this.unidades.set(vehiculo.idVehiculo, vehiculo);
+      // Sin ruta activa la unidad está detenida y vale donde la ubica el servidor:
+      // por ejemplo, en el almacén central después del traslado de una avería.
+      const ruta = this.rutas.get(vehiculo.idVehiculo);
+      if (ruta && !ruta.activa) {
+        ruta.posicionActual = {
+          x: vehiculo.xVisual ?? vehiculo.x,
+          y: vehiculo.yVisual ?? vehiculo.y,
+        };
       }
     }
-    return new Date(simulado).toISOString().slice(0, 19);
-  }
-
-  /** Dónde se ve la unidad y hacia dónde mira: el tramo que recorre o, si está quieta, el último. */
-  posicion(id: string, ahora: number): PosicionVisual | null {
-    const vista = this.ver(id, ahora);
-    if (!vista) return null;
-    const actual = rumbo(vista.punto, vista.resto[0] ?? vista.camino[0]);
-    if (actual) this.direcciones.set(id, actual);
-    return { x: vista.punto.x, y: vista.punto.y, direccion: actual ?? this.direcciones.get(id) ?? 'E' };
-  }
-
-  /** Ruta que le falta a la unidad desde el punto en que se la ve; vacía si no lleva destino. */
-  pendiente(id: string, ahora: number): PuntoSimulacion[] {
-    const vista = this.ver(id, ahora);
-    if (!vista?.conDestino) return [];
-    const muestras = this.historial.get(id)!;
-    const puntos = [vista.punto, ...vista.resto];
-    for (let i = vista.indice + 1; i < muestras.length; i++) {
-      const tramo = muestras[i].desdeAnterior;
-      // No se sabe cómo sigue: se muestra la ruta que tenía asignada hasta ahí.
-      if (!tramo) return ortogonal([...puntos, ...muestras[i - 1].camino]);
-      puntos.push(...tramo.puntos.slice(1));
+    for (const id of this.unidades.keys()) {
+      if (!actuales.has(id)) {
+        this.unidades.delete(id);
+        this.rutas.delete(id);
+      }
     }
-    return ortogonal([...puntos, ...muestras[muestras.length - 1].camino]);
+
+    // Una resincronización de red no elimina rutas: el SSE vuelve a entregar
+    // la revisión vigente desde su caché. Solo un cambio de corrida las borra.
+    if (forzarResincronizacion) this.recibido = null;
+    this.recibido = instanteMuestra;
+    this.animando = animar;
+    return instanteMuestra;
+  }
+
+  actualizarRutasProgramadas(lote: LoteRutasProgramadas, recibido: number): void {
+    if (!lote || !Number.isFinite(lote.idSimulacion) || !Array.isArray(lote.rutas)) return;
+    if (this.corrida == null) this.corrida = lote.idSimulacion;
+    if (lote.idSimulacion !== this.corrida) return;
+
+    if (Number.isFinite(lote.factorTemporal) && lote.factorTemporal > 0) {
+      this.factorTemporalEstimado = lote.factorTemporal;
+    }
+    if (Number.isFinite(lote.instanteServidorEpochMs) && lote.relojSimulado) {
+      const desfaseNuevo = recibido - lote.instanteServidorEpochMs;
+      this.desfaseServidorMs = this.desfaseServidorMs == null
+        ? desfaseNuevo
+        : this.desfaseServidorMs * 0.85 + desfaseNuevo * 0.15;
+      this.agregarMuestraReloj(
+        lote.relojSimulado,
+        recibido,
+        lote.instanteServidorEpochMs,
+      );
+    }
+
+    for (const rutaRecibida of lote.rutas) {
+      const ruta = normalizarRuta(rutaRecibida);
+      if (!ruta) continue;
+      const anterior = this.rutas.get(rutaRecibida.idVehiculo);
+      if (anterior && ruta.revision <= anterior.revision) continue;
+      this.rutas.set(rutaRecibida.idVehiculo, ruta);
+    }
+  }
+
+  private agregarMuestraReloj(reloj: string, recibido: number, servidor?: number): void {
+    const simulado = tiempoSimulado(reloj);
+    if (!Number.isFinite(simulado)) return;
+    const servidorMs = Number.isFinite(servidor) ? servidor! : Date.now();
+    const ultima = this.relojes[this.relojes.length - 1];
+
+    if (ultima && simulado < ultima.simulado) return;
+    if (ultima && simulado === ultima.simulado) {
+      // Actualiza la referencia de pared sin alterar un reloj simulado pausado.
+      ultima.recibido = recibido;
+      ultima.servidor = servidorMs;
+      return;
+    }
+
+    this.relojes.push({ recibido, servidor: servidorMs, simulado });
+    while (this.relojes.length > MAX_MUESTRAS_RELOJ) this.relojes.shift();
+  }
+
+  /** Tiempo simulado estimado en este frame, calibrado con las marcas SSE. */
+  private tiempoSimuladoActual(ahora: number): number | null {
+    if (this.relojes.length === 0) return null;
+    const ultimo = this.relojes[this.relojes.length - 1];
+    if (!this.animando) return ultimo.simulado;
+
+    const desfase = this.desfaseServidorMs ?? (ultimo.recibido - ultimo.servidor);
+    const servidorAhora = ahora - desfase - RETRASO_VISUAL_MS;
+    if (this.relojes.length < 2) {
+      return ultimo.simulado + (servidorAhora - ultimo.servidor) * this.factorTemporalEstimado;
+    }
+
+    const primero = this.relojes[0];
+    if (servidorAhora <= primero.servidor) {
+      const segundo = this.relojes[1];
+      const deltaServidor = segundo.servidor - primero.servidor;
+      const deltaSimulado = segundo.simulado - primero.simulado;
+      if (deltaServidor <= 0 || deltaSimulado < 0) return primero.simulado;
+      return primero.simulado + (servidorAhora - primero.servidor) * deltaSimulado / deltaServidor;
+    }
+
+    for (let i = 1; i < this.relojes.length; i++) {
+      const a = this.relojes[i - 1];
+      const b = this.relojes[i];
+      if (servidorAhora <= b.servidor) {
+        const deltaServidor = b.servidor - a.servidor;
+        if (deltaServidor <= 0) return b.simulado;
+        const progreso = Math.max(0, Math.min(1, (servidorAhora - a.servidor) / deltaServidor));
+        return a.simulado + (b.simulado - a.simulado) * progreso;
+      }
+    }
+
+    const anterior = this.relojes[this.relojes.length - 2];
+    const deltaServidor = ultimo.servidor - anterior.servidor;
+    const deltaSimulado = ultimo.simulado - anterior.simulado;
+    if (deltaServidor <= 0 || deltaSimulado < 0) return ultimo.simulado;
+    return ultimo.simulado + (servidorAhora - ultimo.servidor) * deltaSimulado / deltaServidor;
+  }
+
+  private evaluarRuta(ruta: RutaLocal, ahora: number): {
+    punto: Punto;
+    indiceTramo: number;
+  } {
+    if (!ruta.activa || ruta.tramos.length === 0) {
+      return { punto: ruta.posicionActual, indiceTramo: -1 };
+    }
+    const tiempo = this.tiempoSimuladoActual(ahora);
+    if (tiempo == null) return { punto: ruta.posicionActual, indiceTramo: 0 };
+
+    let ultimoDestino = ruta.posicionActual;
+    for (let i = 0; i < ruta.tramos.length; i++) {
+      const tramo = ruta.tramos[i];
+      if (tiempo < tramo.inicio) {
+        return { punto: ultimoDestino, indiceTramo: i };
+      }
+      if (tiempo <= tramo.fin) {
+        return { punto: interpolarTramo(tramo, tiempo), indiceTramo: i };
+      }
+      ultimoDestino = tramo.destino;
+    }
+    return { punto: ultimoDestino, indiceTramo: ruta.tramos.length };
   }
 
   /**
-   * Une dos muestras por los nodos que el motor informó haber recorrido. Si
-   * faltan, por la ruta que la unidad ya tenía asignada.
+   * Posición de la orden programada y hacia dónde mira la unidad: el tramo que
+   * recorre, el que está por empezar o, si ya llegó, el último. Null indica que
+   * debe usarse el snapshot.
    */
-  private tramoEntre(id: string, anterior: Muestra, siguiente: Muestra): Tramo | null {
-    const nodos: PuntoSimulacion[] = [];
-    const recorridos = this.recorridos.get(id);
-    let completo = siguiente.secuencia >= anterior.secuencia;
-    for (let s = anterior.secuencia + 1; completo && s <= siguiente.secuencia; s++) {
-      const nodo = recorridos?.get(s);
-      if (nodo) nodos.push(nodo);
-      else completo = false;
-    }
-    if (!completo) {
-      const indice = anterior.camino.findIndex((p) => coincide(p, siguiente.nodo));
-      if (indice >= 0) return crearTramo([anterior, ...anterior.camino.slice(0, indice + 1), siguiente]);
-      return coincide(anterior.nodo, siguiente.nodo) ? crearTramo([anterior, siguiente]) : null;
-    }
-    // Si cambió de ruta a media cuadra, vuelve al nodo del que salió.
-    const primero = nodos[0] ?? siguiente;
-    const puntos = enDiagonal(anterior, primero) ? [anterior, anterior.nodo] : [anterior];
-    return crearTramo([...puntos, ...nodos, siguiente]);
+  posicion(id: string, ahora: number): PosicionVisual | null {
+    const ruta = this.rutas.get(id);
+    if (!ruta) return null;
+    const { punto, indiceTramo } = this.evaluarRuta(ruta, ahora);
+    const tramo = ruta.tramos[Math.min(indiceTramo, ruta.tramos.length - 1)];
+    if (tramo) this.direcciones.set(id, rumbo(tramo));
+    return { x: punto.x, y: punto.y, direccion: this.direcciones.get(id) ?? 'E' };
   }
 
-  private olvidarRecorrido(id: string, hasta: number) {
-    const nodos = this.recorridos.get(id);
-    if (!nodos) return;
-    for (const secuencia of nodos.keys()) if (secuencia <= hasta) nodos.delete(secuencia);
-    if (nodos.size === 0) this.recorridos.delete(id);
+  /** Ruta restante para dibujarla delante del vehículo, incluyendo los giros. */
+  camino(id: string, ahora: number): { recorrido: Punto[]; pendiente: Punto[] } {
+    const ruta = this.rutas.get(id);
+    if (!ruta) {
+      const unidad = this.unidades.get(id);
+      if (!unidad || !Array.isArray(unidad.caminoActual)) return { recorrido: [], pendiente: [] };
+      const pendiente: Punto[] = [
+        { x: Number.isFinite(unidad.xVisual) ? unidad.xVisual! : unidad.x, y: Number.isFinite(unidad.yVisual) ? unidad.yVisual! : unidad.y },
+      ];
+      for (const punto of unidad.caminoActual.slice(0, 512)) {
+        if (!mismoPunto(pendiente[pendiente.length - 1], punto)) pendiente.push({ ...punto });
+      }
+      return { recorrido: [], pendiente };
+    }
+    if (!ruta.activa || ruta.tramos.length === 0) return { recorrido: [], pendiente: [] };
+
+    const evaluacion = this.evaluarRuta(ruta, ahora);
+    const pendiente: Punto[] = [evaluacion.punto];
+    for (let i = Math.max(0, evaluacion.indiceTramo); i < ruta.tramos.length; i++) {
+      const destino = ruta.tramos[i].destino;
+      if (!mismoPunto(pendiente[pendiente.length - 1], destino)) pendiente.push(destino);
+    }
+    return { recorrido: [], pendiente };
   }
 
-  /** Punto en pantalla, lo que le falta del tramo y la muestra hacia la que avanza. */
-  private ver(id: string, ahora: number): {
-    punto: PuntoSimulacion;
-    resto: PuntoSimulacion[];
-    camino: PuntoSimulacion[];
-    indice: number;
-    conDestino: boolean;
-  } | null {
-    const muestras = this.historial.get(id);
-    if (!muestras?.length) return null;
-    const objetivo = ahora - RETRASO_MS;
-    const quieta = (indice: number) => ({
-      punto: muestras[indice], resto: [], camino: muestras[indice].camino, indice, conDestino: muestras[indice].conDestino,
-    });
-    if (muestras.length === 1 || objetivo <= muestras[0].instante) return quieta(0);
+  reloj(ahora: number): string | null {
+    const tiempo = this.tiempoSimuladoActual(ahora);
+    if (tiempo == null) return null;
+    return new Date(tiempo).toISOString().slice(0, 19);
+  }
 
-    for (let i = 1; i < muestras.length; i++) {
-      const a = muestras[i - 1], b = muestras[i];
-      if (objetivo > b.instante) continue;
-      const tramo = b.desdeAnterior;
-      const duracion = b.instante - a.instante;
-      if (!tramo || duracion > MAX_INTERVALO_MS) return quieta(i - 1);
-      const total = tramo.acumulado[tramo.acumulado.length - 1];
-      const { punto, siguiente } = ubicarEn(tramo, (total * (objetivo - a.instante)) / duracion);
-      return { punto, resto: tramo.puntos.slice(siguiente), camino: b.camino, indice: i, conDestino: a.conDestino || b.conDestino };
+  enMovimiento(ahora: number): boolean {
+    if (!this.animando) return false;
+    const tiempo = this.tiempoSimuladoActual(ahora);
+    if (tiempo == null) return false;
+    for (const ruta of this.rutas.values()) {
+      if (!ruta.activa) continue;
+      if (ruta.tramos.some((tramo) => tiempo >= tramo.inicio && tiempo < tramo.fin)) return true;
     }
-    return quieta(muestras.length - 1);
+    return false;
+  }
+
+  /** C27: color del semáforo de carga del vehículo. */
+  obtenerColorSemaforo(id: string): 'VERDE' | 'AMBAR' | 'ROJO' | 'VACIO' | null {
+    const unidad = this.unidades.get(id);
+    if (!unidad) return null;
+
+    const stock = unidad.cargaActualPaquetes ?? 0;
+    if (stock === 0) return 'VACIO';
+
+    let capacidadMax = 0;
+    if (id.includes('TA')) capacidadMax = 24;
+    else if (id.includes('TM')) capacidadMax = 8;
+    else if (id.includes('TB')) capacidadMax = 4;
+    else return 'VERDE';
+
+    const porcentaje = stock / capacidadMax;
+    if (porcentaje >= 0.8) return 'ROJO';
+    if (porcentaje >= 0.5) return 'AMBAR';
+    return 'VERDE';
+  }
+
+  /** Útil para verificar si el mapa dispone de un plan autoritativo para el vehículo. */
+  tieneRutaProgramada(id: string): boolean {
+    return this.rutas.has(id);
+  }
+
+  /** El navegador se oculta o se pausa: el siguiente snapshot recalibra el reloj. */
+  reiniciarRelojVisual(): void {
+    // La ruta se conserva. El tiempo simulado decidirá el punto al volver a dibujar.
   }
 }
