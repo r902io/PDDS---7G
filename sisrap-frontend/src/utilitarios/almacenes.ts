@@ -1,5 +1,5 @@
 import type { AlmacenOperativo, SemaforoFiltro } from '../types/api';
-import { clasificarCarga, COLOR_SEMAFORO, RANGOS_INICIALES, type RangosSemaforo } from './semaforo';
+import { clasificarCarga, type RangosSemaforo } from './semaforo';
 
 export function esIlimitado(a: AlmacenOperativo): boolean {
   return a.tipo === 'CENTRAL' || a.capacidadMaxima == null;
@@ -16,19 +16,4 @@ export function clasificarAlmacen(a: AlmacenOperativo, r: RangosSemaforo): Semaf
 
 export function esAlmacenVisible(a: AlmacenOperativo, niveles: SemaforoFiltro[], r: RangosSemaforo): boolean {
   return niveles.includes(clasificarAlmacen(a, r));
-}
-
-// ---------------------------------------------------------------------------
-// Solo para código que hoy no se muestra (useMapCanvas y TablaAlmacenes).
-// ---------------------------------------------------------------------------
-
-export type EstadoSemaforoAlmacen = 'VERDE' | 'AMBAR' | 'ROJO' | 'VACIO';
-
-export function obtenerColorSemaforoAlmacen(a: AlmacenOperativo): EstadoSemaforoAlmacen {
-  const nivel = clasificarAlmacen(a, RANGOS_INICIALES);
-  return nivel === 'AMARILLO' ? 'AMBAR' : nivel;
-}
-
-export function obtenerColorHexAlmacen(semaforo: EstadoSemaforoAlmacen): string {
-  return COLOR_SEMAFORO[semaforo === 'AMBAR' ? 'AMARILLO' : semaforo];
 }

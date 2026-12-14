@@ -367,45 +367,4 @@ export class AnimadorVehiculos {
     if (tiempo == null) return null;
     return new Date(tiempo).toISOString().slice(0, 19);
   }
-
-  enMovimiento(ahora: number): boolean {
-    if (!this.animando) return false;
-    const tiempo = this.tiempoSimuladoActual(ahora);
-    if (tiempo == null) return false;
-    for (const ruta of this.rutas.values()) {
-      if (!ruta.activa) continue;
-      if (ruta.tramos.some((tramo) => tiempo >= tramo.inicio && tiempo < tramo.fin)) return true;
-    }
-    return false;
-  }
-
-  /** C27: color del semáforo de carga del vehículo. */
-  obtenerColorSemaforo(id: string): 'VERDE' | 'AMBAR' | 'ROJO' | 'VACIO' | null {
-    const unidad = this.unidades.get(id);
-    if (!unidad) return null;
-
-    const stock = unidad.cargaActualPaquetes ?? 0;
-    if (stock === 0) return 'VACIO';
-
-    let capacidadMax = 0;
-    if (id.includes('TA')) capacidadMax = 24;
-    else if (id.includes('TM')) capacidadMax = 8;
-    else if (id.includes('TB')) capacidadMax = 4;
-    else return 'VERDE';
-
-    const porcentaje = stock / capacidadMax;
-    if (porcentaje >= 0.8) return 'ROJO';
-    if (porcentaje >= 0.5) return 'AMBAR';
-    return 'VERDE';
-  }
-
-  /** Útil para verificar si el mapa dispone de un plan autoritativo para el vehículo. */
-  tieneRutaProgramada(id: string): boolean {
-    return this.rutas.has(id);
-  }
-
-  /** El navegador se oculta o se pausa: el siguiente snapshot recalibra el reloj. */
-  reiniciarRelojVisual(): void {
-    // La ruta se conserva. El tiempo simulado decidirá el punto al volver a dibujar.
-  }
 }

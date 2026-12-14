@@ -1,4 +1,4 @@
-import type { EscenarioSimulacion, EstadoSimulacion, SnapshotSimulacion } from '../types/api';
+import type { EscenarioSimulacion, SnapshotSimulacion } from '../types/api';
 
 export interface DescripcionEscenario {
   id: EscenarioSimulacion;
@@ -50,14 +50,6 @@ export const ORDEN_ESCENARIOS: EscenarioSimulacion[] = [
   'SIMULACION_CINCO_DIAS',
   'COLAPSO_LOGISTICO',
 ];
-
-export const ETIQUETA_ESTADO_SIMULACION: Record<EstadoSimulacion, string> = {
-  DETENIDA: 'Detenida',
-  EJECUTANDO: 'En ejecución',
-  PAUSADA: 'Pausada (informado por el backend)',
-  FINALIZADA: 'Finalizada',
-  ERROR: 'Error',
-};
 
 /** Una corrida está activa si el backend la reporta ejecutando o pausada. */
 export function corridaActiva(s: SnapshotSimulacion | null): boolean {

@@ -54,12 +54,6 @@ export function formatoHora(iso: string | null | undefined): string {
   return p ? `${dos(p.hora)}:${dos(p.minuto)}` : NO_DISPONIBLE;
 }
 
-/** "HH:MM:SS" */
-export function formatoHoraSegundos(iso: string | null | undefined): string {
-  const p = partesFechaHora(iso);
-  return p ? `${dos(p.hora)}:${dos(p.minuto)}:${dos(p.segundo)}` : NO_DISPONIBLE;
-}
-
 /** "DD/MM/AAAA HH:MM" */
 export function formatoFechaHora(iso: string | null | undefined): string {
   const p = partesFechaHora(iso);
@@ -72,15 +66,6 @@ export function horaEnContexto(iso: string | null | undefined, fechaReloj: strin
   if (!p) return 'Sin dato';
   if (iso?.slice(0, 10) === fechaReloj) return formatoHora(iso);
   return `${dos(p.dia)}/${dos(p.mes)} ${formatoHora(iso)}`;
-}
-
-const DIAS_SEMANA = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
-
-/** Nombre del día de la semana de una fecha local. */
-export function diaSemana(iso: string | null | undefined): string {
-  const p = partesFechaHora(iso);
-  if (!p) return NO_DISPONIBLE;
-  return DIAS_SEMANA[new Date(Date.UTC(p.anio, p.mes - 1, p.dia)).getUTCDay()];
 }
 
 /** Horas transcurridas entre dos LocalDateTime (b - a). */

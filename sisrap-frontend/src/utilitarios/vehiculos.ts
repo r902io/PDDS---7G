@@ -2,7 +2,7 @@
  * Tipo de vehículo deducido del código TTNN.
  *   TA = auto, TM = moto, TB = bicicleta.  Ej.: TA01, TM03, TB10.
  */
-import type { TipoAveria, VehiculoSnapshot, TipoFlota, SemaforoFiltro, VehiculoOperativo } from '../types/api';
+import type { TipoAveria, VehiculoSnapshot, SemaforoFiltro } from '../types/api';
 import type { NombreForma } from '../components/iconos/formas';
 import { AVERIAS } from './averias';
 import { horasEntre } from './formato';
@@ -127,35 +127,6 @@ export function obtenerEstadoSemaforoVehiculo(
   if (porcentaje >= 80) return 'ROJO';
   if (porcentaje >= 50) return 'AMARILLO';
   return 'VERDE';
-}
-
-/**
- * D05 & D06: Determina si un VehiculoSnapshot o VehiculoOperativo debe renderizarse en el mapa.
- */
-export function esVehiculoVisible(
-    vehiculo: VehiculoSnapshot | VehiculoOperativo,
-    tiposSeleccionados: TipoFlota[],
-    semaforosSeleccionados: SemaforoFiltro[]
-): boolean {
-  // Normalizar el tipo de vehículo a TipoFlota ('AUTO' | 'MOTO' | 'BICICLETA')
-  const tipoStr = ('tipo' in vehiculo ? vehiculo.tipo : tipoDesdeCodigo(vehiculo.idVehiculo) ?? '').toUpperCase();
-
-  let tipoFlota: TipoFlota = 'AUTO';
-  if (tipoStr.includes('MOTO')) tipoFlota = 'MOTO';
-  else if (tipoStr.includes('BICI')) tipoFlota = 'BICICLETA';
-
-  // 1. Filtro D05: Tipo de transporte
-  if (!tiposSeleccionados.includes(tipoFlota)) {
-    return false;
-  }
-
-  // Obtenemos la carga y capacidad según la interfaz recibida
-  const carga = 'cargaActualPaquetes' in vehiculo ? vehiculo.cargaActualPaquetes : 0;
-  const capacidad = vehiculo.capacidadPaquetes || 0;
-
-  // 2. Filtro D06: Semáforo + Vacío
-  const estadoSemaforo = obtenerEstadoSemaforoVehiculo(carga, capacidad);
-  return semaforosSeleccionados.includes(estadoSemaforo);
 }
 
 // ===========================================================================

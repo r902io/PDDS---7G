@@ -31,18 +31,6 @@ function Base({ tamano = 16, titulo, children, ...resto }: PropsIcono & { childr
   );
 }
 
-export const IconoChevronIzq = (p: PropsIcono) => (
-  <Base {...p}>
-    <path d="M15 5 L8 12 L15 19" />
-  </Base>
-);
-
-export const IconoChevronDer = (p: PropsIcono) => (
-  <Base {...p}>
-    <path d="M9 5 L16 12 L9 19" />
-  </Base>
-);
-
 export const IconoChevronArriba = (p: PropsIcono) => (
   <Base {...p}>
     <path d="M5 15 L12 8 L19 15" />
@@ -112,33 +100,6 @@ export const IconoInfo = (p: PropsIcono) => (
   <Base {...p}>
     <circle cx="12" cy="12" r="9" />
     <path d="M12 11 V16.5 M12 7.6 V7.8" />
-  </Base>
-);
-
-export const IconoConexion = (p: PropsIcono) => (
-  <Base {...p}>
-    <path d="M2.5 9 A14 14 0 0 1 21.5 9 M5.5 12.5 A9.5 9.5 0 0 1 18.5 12.5 M8.7 16 A5 5 0 0 1 15.3 16" />
-    <circle cx="12" cy="19.3" r="0.9" fill="currentColor" />
-  </Base>
-);
-
-export const IconoSinConexion = (p: PropsIcono) => (
-  <Base {...p}>
-    <path d="M2.5 9 A14 14 0 0 1 9 5.6 M14.5 5.4 A14 14 0 0 1 21.5 9 M8.7 16 A5 5 0 0 1 15.3 16" />
-    <path d="M3 3 L21 21" />
-  </Base>
-);
-
-export const IconoMapa = (p: PropsIcono) => (
-  <Base {...p}>
-    <path d="M3 6 L9 3.5 L15 6 L21 3.5 V18 L15 20.5 L9 18 L3 20.5 Z M9 3.5 V18 M15 6 V20.5" />
-  </Base>
-);
-
-export const IconoLista = (p: PropsIcono) => (
-  <Base {...p}>
-    <path d="M9 6 H20 M9 12 H20 M9 18 H20" />
-    <path d="M4.5 6 H5 M4.5 12 H5 M4.5 18 H5" />
   </Base>
 );
 

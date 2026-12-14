@@ -43,8 +43,6 @@ export interface VehiculoSnapshot {
   y: number;
   /** Solo mientras la unidad está averiada. */
   averia?: AveriaUnidad | null;
-  /** Lo reemplazó averia.tipo. Solo lo menciona useMapCanvas, que no está en uso. */
-  tipoAveria?: undefined;
   pedidoObjetivo: number | null;
   caminoActual: PuntoSimulacion[];
   capacidadPaquetes: number;

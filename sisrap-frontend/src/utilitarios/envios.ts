@@ -74,10 +74,3 @@ export function rutasDeEnvio(envio: EnvioSimulacion): RutaDestacada[] {
   }
   return rutas;
 }
-
-export function unidadesDeEnvio(envio: EnvioSimulacion): string[] {
-  const ids = envio.asignaciones
-    .filter((a) => a.idVehiculo != null && a.estado !== 'REASIGNADA')
-    .map((a) => a.idVehiculo as string);
-  return [...new Set(ids)];
-}
