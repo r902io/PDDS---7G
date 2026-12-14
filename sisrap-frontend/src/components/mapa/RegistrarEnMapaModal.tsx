@@ -111,6 +111,7 @@ export function RegistrarEnMapaModal({
   isOpen,
   onClose,
   relojSimulado,
+  finSimulacion,
   dimensiones,
   tipoInicial,
   coordenadaPedido,
@@ -125,6 +126,7 @@ export function RegistrarEnMapaModal({
   const [cliente, setCliente] = useState('');
   const [cantidad, setCantidad] = useState('');
   const [plazoHoras, setPlazoHoras] = useState('36');
+  const [fechaIngresoPedido, setFechaIngresoPedido] = useState('');
   const [x, setX] = useState('');
   const [y, setY] = useState('');
   const [inicioBloqueo, setInicioBloqueo] = useState('');
@@ -137,6 +139,9 @@ export function RegistrarEnMapaModal({
     setCliente('');
     setCantidad('');
     setPlazoHoras('36');
+    const ingresoDefecto = redondearAlSiguienteMinuto(relojSimulado)
+      || fechaHoraNavegador();
+    setFechaIngresoPedido(ingresoDefecto);
     setX('');
     setY('');
     const inicioDefecto = redondearAlSiguienteMinuto(relojSimulado)
@@ -168,6 +173,15 @@ export function RegistrarEnMapaModal({
 
   const cantidadValida = Number.isInteger(Number(cantidad)) && Number(cantidad) > 0 && Number(cantidad) <= 100_000;
   const plazo = PLAZOS.find(p => p.horas === Number(plazoHoras));
+  const ingresoMinimo = redondearAlSiguienteMinuto(relojSimulado) || fechaHoraNavegador();
+  const ingresoMaximo36h = sumarHorasFechaLocal(ingresoMinimo, 36);
+  const finSimulacionInput = redondearAlSiguienteMinuto(finSimulacion);
+  const ingresoMaximo = finSimulacionInput && finSimulacionInput < ingresoMaximo36h
+    ? finSimulacionInput : ingresoMaximo36h;
+  const ingresoFechaValida = fechaHoraLocalValida(fechaIngresoPedido)
+    && fechaIngresoPedido >= ingresoMinimo
+    && fechaIngresoPedido <= ingresoMaximo;
+  const pedidoProgramado = ingresoFechaValida && fechaIngresoPedido > ingresoMinimo;
   const bloqueoValido = rutaBloqueoValida(verticesBloqueo);
   const inicioFechaValida = fechaHoraLocalValida(inicioBloqueo);
   const finFechaValida = fechaHoraLocalValida(finBloqueo);
@@ -198,6 +212,7 @@ export function RegistrarEnMapaModal({
         if (!cliente.trim() || cliente.trim().length > 20) throw new Error('El identificador del cliente debe tener entre 1 y 20 caracteres.');
         if (!cantidadValida) throw new Error('La cantidad debe ser un número entero entre 1 y 100000.');
         if (!plazo || !coordenadaValida) throw new Error('Completa el plazo y una ubicación válida dentro del mapa.');
+        if (!ingresoFechaValida) throw new Error('La fecha de ingreso debe estar entre el reloj simulado y las próximas 36 horas, sin superar el fin de la simulación.');
         const creado = await apiFetch<PedidoOperativo>('/api/pedidos/manual', {
           metodo: 'POST',
           cuerpo: {
@@ -206,9 +221,12 @@ export function RegistrarEnMapaModal({
             prioridad: plazo.prioridad,
             x: Number(x),
             y: Number(y),
+            fechaLlegada: comoFechaHoraApi(fechaIngresoPedido),
           },
         });
-        setExito(`Pedido #${creado.idPedido} registrado correctamente.`);
+        setExito(pedidoProgramado
+          ? `Pedido #${creado.idPedido} programado para ingresar el ${fechaIngresoPedido.replace('T', ' ')}.`
+          : `Pedido #${creado.idPedido} registrado correctamente.`);
         alRegistrado('PEDIDO');
       } else {
         if (!bloqueoFechasValidas || !bloqueoValido) {
@@ -254,12 +272,30 @@ export function RegistrarEnMapaModal({
                 <input className={CAMPO} type="number" min="1" max="100000" step="1" value={cantidad} onChange={e => setCantidad(e.target.value)} placeholder="Ej. 90" required />
               </label>
             </div>
-            <label>
-              <span className={ETIQUETA}>Plazo de entrega</span>
-              <select className={CAMPO} value={plazoHoras} onChange={e => setPlazoHoras(e.target.value)}>
-                {PLAZOS.map(p => <option key={p.horas} value={p.horas}>{p.horas} horas</option>)}
-              </select>
-            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label>
+                <span className={ETIQUETA}>Plazo de entrega</span>
+                <select className={CAMPO} value={plazoHoras} onChange={e => setPlazoHoras(e.target.value)}>
+                  {PLAZOS.map(p => <option key={p.horas} value={p.horas}>{p.horas} horas</option>)}
+                </select>
+              </label>
+              <label>
+                <span className={ETIQUETA}>Fecha y hora de ingreso</span>
+                <input
+                  className={CAMPO}
+                  type="datetime-local"
+                  step="60"
+                  min={ingresoMinimo}
+                  max={ingresoMaximo}
+                  value={fechaIngresoPedido}
+                  onChange={e => setFechaIngresoPedido(e.target.value)}
+                  required
+                />
+              </label>
+            </div>
+            <p className="text-[11px] text-texto2">
+              Puedes registrar pedidos para el momento actual o programarlos hasta 36 horas después. Los pedidos programados se consideran en la previsión, pero no se despachan antes de su ingreso.
+            </p>
             <div className="rounded-lg border border-borde bg-panel p-3 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-texto">Ubicación del cliente</span>

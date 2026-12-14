@@ -2,6 +2,7 @@ package pe.edu.pucp.sisrap.planificador.dominio.algoritmo;
 
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
@@ -20,7 +21,6 @@ import pe.edu.pucp.sisrap.planificador.dominio.modelo.Individuo;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.PuntoConvergencia;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.Ruta;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.Solucion;
-import pe.edu.pucp.sisrap.planificador.dominio.modelo.ValidadorSla;
 import pe.edu.pucp.sisrap.planificador.dominio.objetivo.FuncionObjetivo;
 
 /*
@@ -29,6 +29,11 @@ import pe.edu.pucp.sisrap.planificador.dominio.objetivo.FuncionObjetivo;
    cada ruta contiene la secuencia ordenada de pedidos que atiende.
 */
 public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
+    private static final Comparator<Pedido> ORDEN_VENCIMIENTO = Comparator
+            .comparing(Pedido::getFechaLimite)
+            .thenComparing(Pedido::getFechaLlegada)
+            .thenComparing(Pedido::getIdPedido);
+
     private final ParametrosAlgoritmo parametros;
     private final FuncionObjetivo funcionObjetivo;
     private final Random random;
@@ -306,13 +311,18 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
                 }
                 if (almacen.getCapacidadMaxima() != null
                         && (almacen.getStockActual() == null || consumo > almacen.getStockActual())) continue;
-                for (int posicion = 0; posicion <= actual.getSecuenciaPedidos().size() && quedaTiempo(); posicion++) {
+                List<Pedido> secuenciaOrdenada = new ArrayList<>(actual.getSecuenciaPedidos());
+                secuenciaOrdenada.add(pedido);
+                secuenciaOrdenada.sort(ORDEN_VENCIMIENTO);
+                int indicePedido = secuenciaOrdenada.indexOf(pedido);
+                for (int intento = 0; intento < 1 && quedaTiempo(); intento++) {
                     Ruta candidata = actual.copiar();
                     candidata.setAlmacenOrigen(almacen);
                     candidata.setNodosBloqueados(contextoOperativo.nodosBloqueados());
                     candidata.setCalendarioBloqueos(contextoOperativo.calendarioBloqueos());
                     candidata.setDisponibleHasta(contextoOperativo.disponibleHasta().get(candidata.getVehiculo().getIdVehiculo()));
-                    candidata.getSecuenciaPedidos().add(posicion, pedido);
+                    candidata.getSecuenciaPedidos().clear();
+                    candidata.getSecuenciaPedidos().addAll(secuenciaOrdenada);
                     candidata.recalcular();
                     Ruta retornoMejor = contextoOperativo.reglas().incluirRetorno() ? null : candidata;
                     double duracionRetorno = Double.POSITIVE_INFINITY;
@@ -336,10 +346,9 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
                     if (retornoMejor == null) continue;
                     candidata = retornoMejor;
                     if (candidata.isIntransitable() || candidata.isFueraDeTurno()) continue;
-                    // No se conserva una solución que sepa de antemano que llegará tarde.
-                    // La alternativa correcta es dejar el pedido pendiente y probar otro vehículo.
-                    if (contextoOperativo.respetarPosicionVehiculo()
-                            && !ValidadorSla.cumplePlazos(candidata)) continue;
+                    // Una ETA tardía no invalida una ruta físicamente viable.
+                    // La prioridad la marca el vencimiento absoluto del pedido;
+                    // el retraso se evalúa y penaliza, pero no deja el pedido abandonado.
                     ResumenPlazos plazosCandidata = resumirPlazos(candidata);
                     // Se compara el efecto marginal de insertar el pedido. Las
                     // tardanzas anteriores de la ruta no deben volver a penalizarse.
@@ -347,7 +356,7 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
                             - plazosBase.pedidosTardios();
                     double retrasoIncremental = plazosCandidata.retrasoTotal()
                             - plazosBase.retrasoTotal();
-                    double llegada = candidata.horaLlegadaDe(posicion);
+                    double llegada = candidata.horaLlegadaDe(indicePedido);
                     double duracion = candidata.getTiempoTotalHoras();
                     double incrementoCosto = candidata.getCostoTotal() - costoActual;
                     int comparacion = Integer.compare(tardanzaIncremental, menorTardanzaIncremental);
@@ -414,7 +423,21 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
         return mejor;
     }
 
+    /**
+     * La prioridad EDD es una regla operativa, no solo una heurística inicial.
+     * Tras cruces y mutaciones, cada ruta vuelve a ordenarse por vencimiento
+     * absoluto para impedir que un pedido posterior adelante a uno más urgente.
+     */
+    private void normalizarOrdenPorVencimiento(Solucion solucion) {
+        for (Ruta ruta : solucion.getRutas()) {
+            if (ruta.getSecuenciaPedidos().size() < 2) continue;
+            ruta.getSecuenciaPedidos().sort(ORDEN_VENCIMIENTO);
+            ruta.recalcular();
+        }
+    }
+
     private Individuo evaluarOperativo(Solucion solucion) {
+        normalizarOrdenPorVencimiento(solucion);
         double valor = funcionObjetivo.calcular(solucion);
         evaluaciones++;
         Individuo individuo = new Individuo(solucion);
@@ -433,6 +456,9 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
             if (actual != null) orden.add(actual);
         }
         orden.addAll(vigentes.values());
+        // La herencia conserva rutas/vehículos, pero nunca puede alterar la
+        // prioridad operativa por fecha límite más próxima.
+        orden.sort(ORDEN_VENCIMIENTO);
         return orden;
     }
 

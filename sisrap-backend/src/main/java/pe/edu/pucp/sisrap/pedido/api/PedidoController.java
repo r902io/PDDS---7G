@@ -3,6 +3,7 @@ package pe.edu.pucp.sisrap.pedido.api;
 import pe.edu.pucp.sisrap.simulacion.dominio.EscenarioSimulacion;
 
 import java.util.List;
+import java.time.LocalDateTime;
 import java.util.NoSuchElementException;
 
 import org.springframework.http.HttpStatus;
@@ -117,7 +118,7 @@ public class PedidoController {
         try {
             PedidoOperativo pedido = servicio.registrarManual(extraerToken(authorization),
                     solicitud.idCliente(), solicitud.cantidadQq(), solicitud.prioridad(),
-                    solicitud.x(), solicitud.y());
+                    solicitud.x(), solicitud.y(), solicitud.fechaLlegada());
             return ResponseEntity.status(HttpStatus.CREATED).body(pedido);
         } catch (SesionNoValidaException e) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, e.getMessage());
@@ -131,7 +132,8 @@ public class PedidoController {
     public record PedidoManualRequest(
             String idCliente, int cantidadQq,
             pe.edu.pucp.sisrap.pedido.dominio.TipoPrioridad prioridad,
-            int x, int y) { }
+            int x, int y,
+            LocalDateTime fechaLlegada) { }
 
     @GetMapping("/cargas-historicas")
     public List<CargaHistoricaPedidos>

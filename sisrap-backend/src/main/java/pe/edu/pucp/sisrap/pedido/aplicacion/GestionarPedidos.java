@@ -186,8 +186,15 @@ public class GestionarPedidos {
             String token, String cliente, int cantidad,
             pe.edu.pucp.sisrap.pedido.dominio.TipoPrioridad prioridad,
             int x, int y) {
+        return registrarManual(token, cliente, cantidad, prioridad, x, y, null);
+    }
+
+    public PedidoOperativo registrarManual(
+            String token, String cliente, int cantidad,
+            pe.edu.pucp.sisrap.pedido.dominio.TipoPrioridad prioridad,
+            int x, int y, LocalDateTime fechaLlegada) {
         validarSesion(token);
-        return motorSimulacion.registrarPedidoManual(cliente, cantidad, prioridad, x, y);
+        return motorSimulacion.registrarPedidoManual(cliente, cantidad, prioridad, x, y, fechaLlegada);
     }
 
     public PedidoOperativo buscar(

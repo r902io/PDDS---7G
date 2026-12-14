@@ -22,26 +22,20 @@ import pe.edu.pucp.sisrap.planificador.dominio.objetivo.FuncionObjetivo;
 import pe.edu.pucp.sisrap.pedido.dominio.Pedido;
 
 /**
- * Última barrera antes del despacho normal. Solo conserva rutas físicamente
- * válidas y puntuales. Si una ruta contiene una inserción tardía, intenta
- * rescatar el subconjunto puntual de pedidos antes de descartarla completa.
+ * Última barrera antes del despacho. Conserva rutas físicamente válidas,
+ * incluso si su ETA será tardía: el pedido más próximo a vencer debe salir
+ * igualmente y quedar registrado con su incumplimiento real.
  */
 public final class ProtectorPlazos {
     private static final Logger LOG = LoggerFactory.getLogger(ProtectorPlazos.class);
-    /** Presupuesto por defecto para conservar compatibilidad con los llamadores existentes. */
-    private static final long PRESUPUESTO_COBERTURA_MS = 180L;
+    /** Presupuesto acotado para aprovechar vehículos que el GA no alcanzó a explorar. */
+    private static final long PRESUPUESTO_COBERTURA_NS = 120_000_000L;
+    private static final int MAX_PEDIDOS_DIAGNOSTICO = 80;
 
     private ProtectorPlazos() { }
 
     public static Solucion proteger(ContextoPlanificacion contexto, Solucion solucion,
                                     FuncionObjetivo objetivo, long semilla) {
-        return proteger(contexto, solucion, objetivo, semilla, PRESUPUESTO_COBERTURA_MS);
-    }
-
-    /** Permite repartir un presupuesto adaptativo entre GA y cobertura determinista. */
-    public static Solucion proteger(ContextoPlanificacion contexto, Solucion solucion,
-                                    FuncionObjetivo objetivo, long semilla,
-                                    long presupuestoCoberturaMs) {
         objetivo.actualizarContexto(contexto);
 
         ArrayList<Ruta> rutas = new ArrayList<>(solucion.getRutas().stream()
@@ -54,56 +48,72 @@ public final class ProtectorPlazos {
                         (Ruta r) -> r.getSecuenciaPedidos().size()).reversed())
                 .thenComparingDouble(Ruta::getCostoTotal));
 
-        Solucion protegida = new Solucion();
-        objetivo.calcular(protegida);
+        // Validación incremental O(rutas + pedidos). La versión anterior copiaba
+        // y recalculaba la solución completa por cada ruta, elevando el costo a
+        // O(rutas² * pedidos), especialmente caro con flotas de 144 unidades.
+        Map<String, Vehiculo> vehiculosContexto = new HashMap<>();
+        contexto.getVehiculos().forEach(v -> vehiculosContexto.put(v.getIdVehiculo(), v));
+        Map<String, Almacen> almacenesContexto = new HashMap<>();
+        contexto.getAlmacenes().forEach(a -> almacenesContexto.put(a.getIdAlmacen(), a));
+        Set<Long> universoPedidos = new HashSet<>();
+        contexto.getPedidos().forEach(p -> universoPedidos.add(p.getIdPedido()));
 
+        Solucion protegida = new Solucion();
         Set<String> vehiculosIncluidos = new HashSet<>();
         Set<Long> pedidosIncluidos = new HashSet<>();
+        Map<String, Integer> consumoPorAlmacen = new HashMap<>();
+
         for (Ruta original : rutas) {
             Ruta ruta = normalizar(original, contexto);
-            if (!ruta.getVehiculo().isDisponible() || ruta.isIntransitable()
-                    || ruta.isFueraDeTurno()) continue;
-
-            if (!ValidadorSla.cumplePlazos(ruta)) {
-                ruta = rescatarSubconjuntoPuntual(ruta, contexto);
-            }
-            if (ruta == null || ruta.getSecuenciaPedidos().isEmpty()) continue;
-
             String idVehiculo = ruta.getVehiculo().getIdVehiculo();
-            if (vehiculosIncluidos.contains(idVehiculo)) continue;
-            boolean duplicado = ruta.getSecuenciaPedidos().stream()
-                    .anyMatch(p -> pedidosIncluidos.contains(p.getIdPedido()));
-            if (duplicado) continue;
-
-            Solucion candidata = protegida.copiar();
-            candidata.getRutas().add(ruta);
-            objetivo.calcular(candidata);
-
-            // El agregado también comprueba stock, unicidad de vehículos/pedidos,
-            // disponibilidad y ausencia de incumplimientos SLA.
-            if (candidata.getValorV() == 0.0
-                    && candidata.getPedidosTardios() == 0
-                    && objetivo.comparar(candidata, protegida) < 0) {
-                protegida = candidata;
-                vehiculosIncluidos.add(idVehiculo);
-                ruta.getSecuenciaPedidos().forEach(p -> pedidosIncluidos.add(p.getIdPedido()));
+            Vehiculo vehiculo = vehiculosContexto.get(idVehiculo);
+            if (vehiculo == null || !vehiculo.isDisponible()
+                    || !ruta.getVehiculo().isDisponible()
+                    || ruta.isIntransitable() || ruta.isFueraDeTurno()
+                    || ruta.cargaTotal() > vehiculo.getCapacidadPaquetes()
+                    || vehiculosIncluidos.contains(idVehiculo)) {
+                continue;
             }
+
+            String idAlmacen = ruta.getAlmacenOrigen() == null
+                    ? null : ruta.getAlmacenOrigen().getIdAlmacen();
+            Almacen almacen = idAlmacen == null ? null : almacenesContexto.get(idAlmacen);
+            if (almacen == null) continue;
+
+            int consumoPrevio = consumoPorAlmacen.getOrDefault(idAlmacen, 0);
+            if (almacen.getCapacidadMaxima() != null) {
+                Integer stock = almacen.getStockActual();
+                if (stock == null || stock < 0 || stock > almacen.getCapacidadMaxima()
+                        || consumoPrevio + ruta.cargaTotal() > stock) {
+                    continue;
+                }
+            }
+
+            boolean contienePedidoInvalido = ruta.getSecuenciaPedidos().stream()
+                    .anyMatch(p -> !universoPedidos.contains(p.getIdPedido())
+                            || pedidosIncluidos.contains(p.getIdPedido()));
+            if (contienePedidoInvalido) continue;
+
+            protegida.getRutas().add(ruta);
+            vehiculosIncluidos.add(idVehiculo);
+            ruta.getSecuenciaPedidos().forEach(p -> pedidosIncluidos.add(p.getIdPedido()));
+            consumoPorAlmacen.merge(idAlmacen, ruta.cargaTotal(), Integer::sum);
         }
 
         objetivo.calcular(protegida);
-
-        // El GA trabaja con un presupuesto deliberadamente corto para no frenar
-        // el reloj. Esta segunda pasada determinista intenta completar la cobertura
-        // puntual con vehículos que aún no fueron utilizados, sin relajar el SLA.
-        protegida = completarCoberturaPuntual(contexto, protegida, objetivo,
-                Math.max(20L, Math.min(400L, presupuestoCoberturaMs)));
+        protegida = completarCoberturaPedidos(contexto, protegida, objetivo);
+        protegida.getRutas().sort(Comparator
+                .comparing((Ruta r) -> r.getSecuenciaPedidos().stream()
+                        .map(Pedido::getFechaLimite)
+                        .min(Comparator.naturalOrder())
+                        .orElse(java.time.LocalDateTime.MAX))
+                .thenComparingDouble(Ruta::getCostoTotal));
         objetivo.calcular(protegida);
         return protegida;
     }
 
-    private static Solucion completarCoberturaPuntual(
-            ContextoPlanificacion contexto, Solucion base, FuncionObjetivo objetivo,
-            long presupuestoCoberturaMs) {
+    private static Solucion completarCoberturaPedidos(
+            ContextoPlanificacion contexto, Solucion base, FuncionObjetivo objetivo) {
         Set<Long> pedidosCubiertos = new HashSet<>();
         Set<String> vehiculosUsados = new HashSet<>();
         Map<String, Integer> consumoPorAlmacen = new HashMap<>();
@@ -146,17 +156,17 @@ public final class ProtectorPlazos {
 
         List<Ruta> rutasAdicionales = ConstructorVoraz.crearRutasVacias(contextoCobertura);
         List<Pedido> noAsignados = new ArrayList<>();
-        long finBusqueda = System.nanoTime() + presupuestoCoberturaMs * 1_000_000L;
+        long finBusqueda = System.nanoTime() + PRESUPUESTO_COBERTURA_NS;
         ConstructorVoraz.insertarPedidos(
                 rutasAdicionales,
                 ConstructorVoraz.ordenarPorUrgencia(contextoCobertura),
                 noAsignados,
-                true,
+                false,
                 finBusqueda);
 
         List<Ruta> nuevas = rutasAdicionales.stream()
                 .filter(r -> !r.getSecuenciaPedidos().isEmpty())
-                .filter(ValidadorSla::cumpleRutaOperativa)
+                .filter(ValidadorSla::fisicamenteViable)
                 .toList();
         int pedidosNuevos = nuevas.stream().mapToInt(r -> r.getSecuenciaPedidos().size()).sum();
         Set<Long> idsNuevos = new HashSet<>();
@@ -176,10 +186,9 @@ public final class ProtectorPlazos {
         objetivo.actualizarContexto(contexto);
         objetivo.calcular(candidata);
 
-        // No permitir que la pasada de cobertura introduzca duplicados, falta de
-        // stock, incumplimientos, rutas fuera de turno ni pedidos tardíos.
-        if (candidata.getValorV() != 0.0 || candidata.getPedidosTardios() != 0
-                || objetivo.comparar(candidata, base) >= 0) {
+        // No permitir duplicados, falta de stock ni restricciones físicas.
+        // Las entregas tardías siguen siendo despachables y se contabilizan.
+        if (candidata.getValorV() != 0.0 || objetivo.comparar(candidata, base) >= 0) {
             registrarDiagnosticoCobertura(contextoCobertura, pendientes, libres,
                     almacenesRestantes, 0, presupuestoAgotado);
             return base;
@@ -192,8 +201,8 @@ public final class ProtectorPlazos {
 
     /**
      * Clasifica los pedidos que quedaron sin cubrir con una cota optimista.
-     * La cota ignora bloqueos y desvíos: si aun así es negativa para toda la
-     * flota disponible, ningún planificador puede prometer una entrega puntual.
+     * Distingue falta de capacidad/stock, plazo muy ajustado y limitación de búsqueda.
+     * La clasificación es diagnóstica: no bloquea el despacho tardío.
      */
     private static void registrarDiagnosticoCobertura(
             ContextoPlanificacion contexto,
@@ -206,8 +215,14 @@ public final class ProtectorPlazos {
         int sinStock = 0;
         int sinPlazoOptimista = 0;
         int conOportunidadOptimista = 0;
+        List<Pedido> muestra = pedidos.stream()
+                .sorted(Comparator.comparing(Pedido::getFechaLimite)
+                        .thenComparing(Pedido::getFechaLlegada)
+                        .thenComparing(Pedido::getIdPedido))
+                .limit(MAX_PEDIDOS_DIAGNOSTICO)
+                .toList();
 
-        for (Pedido pedido : pedidos) {
+        for (Pedido pedido : muestra) {
             boolean capacidad = false;
             boolean stock = false;
             double mejorHolgura = Double.NEGATIVE_INFINITY;
@@ -236,9 +251,14 @@ public final class ProtectorPlazos {
                         + "pedidos_asignados_extra={} sin_capacidad={} sin_stock={} "
                         + "imposibles_por_plazo_aun_con_ruta_optimista={} "
                         + "con_factibilidad_optimista_no_encontrada={} presupuesto_agotado={}",
-                contexto.instante(), pedidos.size(), vehiculos.size(), pedidosAsignadosExtra,
+                contexto.instante(), muestra.size(), vehiculos.size(), pedidosAsignadosExtra,
                 sinCapacidad, sinStock, sinPlazoOptimista,
                 conOportunidadOptimista, presupuestoAgotado);
+        if (pedidos.size() > muestra.size()) {
+            LOG.info("SLA_COBERTURA_DIAGNOSTICO_MUESTREO hora={} pedidos_total={} pedidos_evaluados={} "
+                            + "pedidos_diferidos={}", contexto.instante(), pedidos.size(),
+                    muestra.size(), pedidos.size() - muestra.size());
+        }
     }
 
     private static Ruta normalizar(Ruta original, ContextoPlanificacion contexto) {
@@ -250,52 +270,4 @@ public final class ProtectorPlazos {
         return ruta;
     }
 
-    /**
-     * Cuando la ruta completa no es puntual, intenta conservar pedidos factibles
-     * en la misma unidad. Cada inserción prueba todas las posiciones y nunca
-     * deteriora el SLA de los pedidos ya aceptados en esa ruta.
-     */
-    private static Ruta rescatarSubconjuntoPuntual(Ruta rutaOriginal,
-                                                   ContextoPlanificacion contexto) {
-        if (!rutaOriginal.getVehiculo().isDisponible()) return null;
-
-        var pedidos = new ArrayList<>(rutaOriginal.getSecuenciaPedidos());
-        pedidos.sort(Comparator.comparing(Pedido::getFechaLimite)
-                .thenComparing(Pedido::getIdPedido));
-
-        Ruta base = rutaOriginal.copiar();
-        base.getSecuenciaPedidos().clear();
-        base.setNodosBloqueados(contexto.nodosBloqueados());
-        base.setCalendarioBloqueos(contexto.calendarioBloqueos());
-        base.setDisponibleHasta(contexto.disponibleHasta().get(base.getVehiculo().getIdVehiculo()));
-        base.recalcular();
-
-        for (Pedido pedido : pedidos) {
-            if (base.cargaTotal() + pedido.getCantidadQq()
-                    > base.getVehiculo().getCapacidadPaquetes()) continue;
-
-            Ruta mejor = null;
-            double menorIncrementoCosto = Double.POSITIVE_INFINITY;
-            double mayorHolgura = Double.NEGATIVE_INFINITY;
-            for (int posicion = 0; posicion <= base.getSecuenciaPedidos().size(); posicion++) {
-                Ruta candidata = base.copiar();
-                candidata.getSecuenciaPedidos().add(posicion, pedido);
-                candidata.recalcular();
-                if (candidata.isIntransitable() || candidata.isFueraDeTurno()
-                        || !ValidadorSla.cumplePlazos(candidata)) continue;
-
-                double incrementoCosto = candidata.getCostoTotal() - base.getCostoTotal();
-                double holgura = ValidadorSla.evaluar(candidata).holguraMinimaHoras();
-                if (mejor == null || incrementoCosto < menorIncrementoCosto - 1e-6
-                        || (Math.abs(incrementoCosto - menorIncrementoCosto) <= 1e-6
-                            && holgura > mayorHolgura)) {
-                    mejor = candidata;
-                    menorIncrementoCosto = incrementoCosto;
-                    mayorHolgura = holgura;
-                }
-            }
-            if (mejor != null) base = mejor;
-        }
-        return base.getSecuenciaPedidos().isEmpty() ? null : base;
-    }
 }

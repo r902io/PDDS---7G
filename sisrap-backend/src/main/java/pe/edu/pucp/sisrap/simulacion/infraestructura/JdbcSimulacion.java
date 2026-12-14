@@ -797,7 +797,7 @@ public class JdbcSimulacion implements RepositorioSimulacion {
             List<Pedido> previstos = new ArrayList<>();
             for (PedidoSimulado p : pedidosSimulados.values()) {
                 if (!p.fechaLlegada.toLocalDate().equals(fecha)
-                        || p.id >= 0 || p.fechaLlegada.isBefore(disponibleDesde)) {
+                        || !p.fechaLlegada.isAfter(disponibleDesde)) {
                     continue;
                 }
                 previstos.add(p.aPedido(ancho, alto).disponibleDesde(disponibleDesde));
