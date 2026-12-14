@@ -264,6 +264,16 @@ export interface JornadaActual {
   refrigerioFin: FechaHoraLocal;
 }
 
+/** UsoTipo: trabajo realizado por las unidades de un tipo durante la corrida. */
+export interface UsoTipo {
+  tipo: TipoFlota;
+  cantidadTotal: number;
+  /** Unidades que se movieron al menos una vez. */
+  unidadesUsadas: number;
+  distanciaKm: number;
+  costoSoles: number;
+}
+
 export interface IndicadoresOperacion {
   distanciaRecorridaKm: number;
   costoTransporteAcumuladoSoles: number;
@@ -274,6 +284,7 @@ export interface IndicadoresOperacion {
     porcentajeOcupacionActual: number;
     porcentajeUtilizacionAcumulada: number;
   }>;
+  usoPorTipo?: UsoTipo[];
   evolucion: Array<{
     instante: FechaHoraLocal;
     distanciaRecorridaKm: number;
@@ -519,6 +530,7 @@ export interface ResultadoPersistido {
   distanciaPlanificadaKm: number;
   idPedidoColapso?: number | null;
   instanteColapso?: FechaHoraLocal | null;
+  usoPorTipo?: UsoTipo[];
   diagnosticos?: Array<{ instante: FechaHoraLocal; idPedido: number; motivo: string }>;
   pedidos: Array<{
     idPedido: number; cliente: string; cantidad: number; prioridad: string;

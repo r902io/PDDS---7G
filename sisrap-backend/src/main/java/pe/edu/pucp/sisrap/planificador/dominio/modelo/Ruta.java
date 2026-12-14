@@ -290,6 +290,7 @@ public class Ruta {
 
     public void continuarConCarga(Nodo anterior) { cargaYaRecogida=true; nodoAnterior=anterior; evaluacionCache=null; }
     public LocalDateTime getInicio() { return inicio; }
+    public ReglasPlanificacion getReglas() { return reglas; }
     public Vehiculo getVehiculo() { return vehiculo; }
     public Almacen getAlmacenOrigen() { return almacenOrigen; }
     public Almacen getAlmacenRetorno() { return almacenRetorno; }

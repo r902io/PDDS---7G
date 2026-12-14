@@ -11,6 +11,7 @@ import tools.jackson.databind.json.JsonMapper;
 import pe.edu.pucp.sisrap.configuracionoperativa.infraestructura.JdbcConfiguracionEscenario.Plantilla;
 import pe.edu.pucp.sisrap.configuracionoperativa.infraestructura.JdbcConfiguracionEscenario.SemaforoAlmacenes;
 import pe.edu.pucp.sisrap.configuracionoperativa.infraestructura.JdbcConfiguracionEscenario.SemaforoVehiculos;
+import pe.edu.pucp.sisrap.parametros.dominio.MargenSeguridad;
 
 /** Las plantillas ya guardadas deben seguir cargando cuando se agregan parámetros. */
 class PlantillaEscenarioTest {
@@ -47,5 +48,27 @@ class PlantillaEscenarioTest {
         String mensaje = assertThrows(IllegalArgumentException.class,
                 () -> new SemaforoAlmacenes(50, 101).validar()).getMessage();
         assertTrue(mensaje.contains("almacenes"), mensaje);
+    }
+
+    @Test
+    void plantillaAntiguaTomaElMargenDeSeguridadPorDefecto() {
+        Plantilla leida = json.readValue("""
+                {"escenario":"SIMULACION_CINCO_DIAS","anchoKm":70,"altoKm":50,"almacenes":[],"flota":[]}
+                """, Plantilla.class);
+        assertEquals(new MargenSeguridad(1.0, 0.25), leida.margenSeguridad());
+    }
+
+    @Test
+    void conservaYValidaElMargenDeSeguridadGuardado() {
+        Plantilla original = json.readValue("""
+                {"escenario":"SIMULACION_CINCO_DIAS","anchoKm":70,"altoKm":50,"almacenes":[],"flota":[],
+                 "margenSeguridad":{"margenMinimoHoras":2.5,"fraccionPlazo":0.1}}
+                """, Plantilla.class);
+        assertEquals(new MargenSeguridad(2.5, 0.1), original.margenSeguridad());
+        assertEquals(original, json.readValue(json.writeValueAsString(original), Plantilla.class));
+
+        assertDoesNotThrow(() -> MargenSeguridad.NINGUNO.validar());
+        assertThrows(IllegalArgumentException.class, () -> new MargenSeguridad(-1, 0.25).validar());
+        assertThrows(IllegalArgumentException.class, () -> new MargenSeguridad(1, 0.95).validar());
     }
 }

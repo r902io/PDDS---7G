@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react';
 import { RecorridosCorrida } from '../components/RecorridosCorrida';
+import { RepartoPorTipo } from '../components/flota/RepartoPorTipo';
+import type { UsoTipo } from '../types/api';
 import { useConsulta } from '../hooks/useConsulta';
 import { simulacionService } from '../services/simulacionService';
 import { Boton } from '../components/ui/Boton';
@@ -22,6 +24,8 @@ function exportarCsv<T extends object>(nombre: string, filas: T[]) {
   const cabeceras = Object.keys(filas[0]);
   archivo(nombre, [cabeceras.map(csvValor).join(';'), ...filas.map(f => cabeceras.map(c => csvValor((f as Record<string, unknown>)[c])).join(';'))].join('\r\n'), 'text/csv;charset=utf-8');
 }
+const costoRecorrido = (uso: UsoTipo[]) => uso.reduce((s, u) => s + u.costoSoles, 0);
+
 function Cuadro({ titulo, valor }: { titulo: string; valor: string }) {
   return <div className="bg-panel2 rounded border border-borde px-3 py-2">
     <dt className="text-xs text-texto2">{titulo}</dt><dd className="text-lg font-mono text-texto font-semibold">{valor}</dd>
@@ -49,6 +53,9 @@ export function DetalleResultado({ idSimulacion }: { idSimulacion: number }) {
       { k: 'Pedidos', ahora: r.totalPedidos, anterior: anterior.datos.totalPedidos, unidad: '' },
       { k: 'Entregados', ahora: r.entregados, anterior: anterior.datos.entregados, unidad: '' },
       { k: 'Retrasados', ahora: r.retrasados, anterior: anterior.datos.retrasados, unidad: '' },
+      ...(r.usoPorTipo?.length && anterior.datos.usoPorTipo?.length ? [
+        { k: 'Costo recorrido', ahora: costoRecorrido(r.usoPorTipo), anterior: costoRecorrido(anterior.datos.usoPorTipo), unidad: 'S/ ' },
+      ] : []),
       { k: 'Costo planificado', ahora: r.costoPlanificado, anterior: anterior.datos.costoPlanificado, unidad: 'S/ ' },
       { k: 'Distancia planificada', ahora: r.distanciaPlanificadaKm, anterior: anterior.datos.distanciaPlanificadaKm, unidad: 'km ' },
     ];
@@ -72,6 +79,11 @@ export function DetalleResultado({ idSimulacion }: { idSimulacion: number }) {
         <Cuadro titulo="Llegadas dentro de plazo / total generado" valor={cumplimiento !== null ? `${formatoDecimal(cumplimiento)} %` : '—'} />
       </dl>
       <Nota>El costo y la distancia anteriores corresponden a rutas planificadas, no a los desplazamientos efectivamente simulados. La tasa de llegadas tiene como denominador todos los pedidos generados; un pedido que todavía no vence no se considera incumplido. El SLA mide la llegada y excluye el tiempo posterior de atención.</Nota>
+      {!!r.usoPorTipo?.length && <section className="rounded-lg border border-borde bg-panel2 p-3 text-sm">
+        <h3 className="mb-2 font-semibold text-texto">Trabajo por tipo de unidad</h3>
+        <RepartoPorTipo uso={r.usoPorTipo} />
+        <p className="mt-1.5 text-xs text-texto2">Kilómetros recorridos durante la corrida, con sus desvíos y rescates. Usadas: salieron al menos una vez.</p>
+      </section>}
       {r.instanteColapso && <div className="text-sm text-rojo border border-rojo/50 rounded-lg px-3 py-2">Primer incumplimiento: pedido <b>#{r.idPedidoColapso ?? '—'}</b> a las <b>{formatoFechaHora(r.instanteColapso)}</b>. Fin de la observación: {formatoFechaHora(r.fechaFin)}.</div>}
       <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
         <Cuadro titulo="Arribados antes del cierre" valor={formatoEntero(r.pedidos.filter(p => p.fechaArribo != null).length)} />

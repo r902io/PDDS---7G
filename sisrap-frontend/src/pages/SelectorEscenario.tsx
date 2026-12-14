@@ -11,7 +11,7 @@ import { Panel } from '../components/ui/Panel';
 import { Cargando, ErrorCarga } from '../components/ui/Avisos';
 import { IconoCalendario, IconoColapso, IconoCorrecto, IconoIniciar, IconoReloj, IconoOjo } from '../components/iconos';
 import { ESCENARIOS, ORDEN_ESCENARIOS, corridaActiva } from '../utilitarios/escenarios';
-import { diaSimulado, formatoFecha, formatoHora, hoyLocal } from '../utilitarios/formato';
+import { diaSimulado, formatoDecimal, formatoFecha, formatoHora, hoyLocal } from '../utilitarios/formato';
 import { PARAMETROS_AVERIAS_INICIALES, reglaAveria, type ParametrosAverias } from '../utilitarios/averias';
 import { HistorialPedidos } from '../components/HistorialPedidos';
 import { CalendariosCaso } from '../components/CalendariosCaso';
@@ -39,11 +39,33 @@ type PlantillaEscenario = ConfiguracionOperativa & {
   semaforoVehiculos?: RangosSemaforo;
   semaforoAlmacenes?: RangosSemaforo;
   parametrosAverias?: ParametrosAverias;
+  margenSeguridad?: MargenSeguridad;
   escenario: EscenarioSimulacion;
   anchoKm: number;
   altoKm: number;
 };
 type Ediciones = Record<string, string>;
+
+/** Holgura que debe quedar antes del plazo para elegir una unidad por su costo. */
+interface MargenSeguridad {
+  margenMinimoHoras: number;
+  /** Entre 0 y 0.9; en pantalla se edita como porcentaje. */
+  fraccionPlazo: number;
+}
+const MARGEN_INICIAL: MargenSeguridad = { margenMinimoHoras: 1, fraccionPlazo: 0.25 };
+
+function validarMargen({ margenMinimoHoras, fraccionPlazo }: MargenSeguridad): string | null {
+  if (!Number.isFinite(margenMinimoHoras) || margenMinimoHoras < 0 || margenMinimoHoras > 24)
+    return 'El margen mínimo de la política de flota debe estar entre 0 y 24 horas.';
+  if (!Number.isFinite(fraccionPlazo) || fraccionPlazo < 0 || fraccionPlazo > 0.9)
+    return 'El margen de la política de flota debe estar entre 0 y 90 % del plazo.';
+  return null;
+}
+
+const porcentajeDe = (fraccion: number) => Math.round(fraccion * 10_000) / 100;
+
+const margenPara = (m: MargenSeguridad, plazoHoras: number) =>
+  formatoDecimal(Math.max(m.margenMinimoHoras, m.fraccionPlazo * plazoHoras));
 
 const inputNumero = 'bg-bg border border-borde rounded text-texto font-mono text-xs text-center py-1 px-1 focus:outline-none focus:border-mint focus:ring-1 focus:ring-mint disabled:opacity-60';
 
@@ -231,8 +253,14 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
     horasAntesTrasladoTipo3: numero(leer('averias.tipo3.espera', averiasBase.horasAntesTrasladoTipo3)),
     duracionTrasvaseHoras: numero(leer('averias.traslado.duracion', averiasBase.duracionTrasvaseHoras)),
   };
+  const margenBase = base?.margenSeguridad ?? MARGEN_INICIAL;
+  const margenSeguridad: MargenSeguridad = {
+    margenMinimoHoras: numero(leer('margen.horas', margenBase.margenMinimoHoras)),
+    // Se redondea para que 25 % se guarde como 0.25 y no como 0.25000000000000006.
+    fraccionPlazo: Math.round(numero(leer('margen.porcentaje', porcentajeDe(margenBase.fraccionPlazo))) * 100) / 10_000,
+  };
   const borrador: PlantillaEscenario | null = configuracionBackend ? {
-    escenario, anchoKm, altoKm, semaforoVehiculos, semaforoAlmacenes, parametrosAverias,
+    escenario, anchoKm, altoKm, semaforoVehiculos, semaforoAlmacenes, parametrosAverias, margenSeguridad,
     almacenes: configuracionBackend.almacenes.map(a => ({
       ...a,
       ubicacionX: numero(leer(`a.${a.idAlmacen}.x`, a.ubicacionX)),
@@ -250,7 +278,7 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
   const errorValidacion = !dimensionesValidas ? 'El ancho y alto deben ser enteros entre 1 y 150 km.'
     : !rangosValidos(semaforoVehiculos) ? 'Semáforo de unidades: introduce porcentajes enteros con 1 ≤ amarillo < rojo ≤ 100.'
     : !rangosValidos(semaforoAlmacenes) ? 'Semáforo de almacenes: introduce porcentajes enteros con 1 ≤ amarillo < rojo ≤ 100.'
-    : validarParametrosAverias(parametrosAverias) ?? (borrador ? validar(borrador, anchoKm, altoKm) : null);
+    : validarParametrosAverias(parametrosAverias) ?? validarMargen(margenSeguridad) ?? (borrador ? validar(borrador, anchoKm, altoKm) : null);
 
   async function guardar() {
     if (!borrador || !pendientes || errorValidacion || !editables) return;
@@ -515,6 +543,31 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
                   </ul>
                 )}
               </div>
+              <section className="rounded-lg border border-borde bg-panel p-4 space-y-3 text-sm">
+                <div>
+                  <h4 className="font-semibold text-texto">Política de flota</h4>
+                  <p className="text-xs text-texto2 mt-1 leading-relaxed">
+                    Cada pedido va en la unidad más barata que llega con este margen antes de su plazo. Si ninguna lo deja, va en
+                    la que llega antes. Un margen mayor usa más autos y motos; uno menor, más bicicletas.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-x-6 gap-y-2 text-xs text-texto2">
+                  <label className="flex items-center gap-2">Margen mínimo (horas)
+                    <EntradaNumero etiqueta="Margen mínimo antes del plazo, en horas" valor={leer('margen.horas', margenBase.margenMinimoHoras)}
+                      cambiar={v => cambiar('margen.horas', v)} disabled={!editables} minimo={0} maximo={24} paso={0.25} ancho="w-20" />
+                  </label>
+                  <label className="flex items-center gap-2">Parte del plazo (%)
+                    <EntradaNumero etiqueta="Margen como porcentaje del plazo del pedido" valor={leer('margen.porcentaje', porcentajeDe(margenBase.fraccionPlazo))}
+                      cambiar={v => cambiar('margen.porcentaje', v)} disabled={!editables} minimo={0} maximo={90} paso={5} ancho="w-20" />
+                  </label>
+                </div>
+                {!validarMargen(margenSeguridad) && (
+                  <p className="text-[11px] leading-snug text-texto2">
+                    Se exige el mayor de los dos: {margenPara(margenSeguridad, 4)} h para un plazo de 4 h, {margenPara(margenSeguridad, 12)} h
+                    para 12 h y {margenPara(margenSeguridad, 36)} h para 36 h.
+                  </p>
+                )}
+              </section>
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <span className={`text-xs ${pendientes ? 'text-ambar' : 'text-texto2'}`}>
                   {pendientes ? 'Cambios sin guardar' : mensajeGuardado ? 'Cambios guardados' : 'Guardado para este escenario'}

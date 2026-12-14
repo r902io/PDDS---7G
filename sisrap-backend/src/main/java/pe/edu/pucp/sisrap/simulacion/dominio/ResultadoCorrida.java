@@ -16,10 +16,12 @@ public record ResultadoCorrida(
         List<FraccionRegistrada> fracciones,
         Long idPedidoColapso,
         LocalDateTime instanteColapso,
-        List<DiagnosticoPlanificacion> diagnosticos) {
+        List<DiagnosticoPlanificacion> diagnosticos,
+        List<UsoTipo> usoPorTipo) {
 
     public ResultadoCorrida {
         diagnosticos = diagnosticos == null ? List.of() : List.copyOf(diagnosticos);
+        usoPorTipo = usoPorTipo == null ? List.of() : List.copyOf(usoPorTipo);
     }
 
 

@@ -29,7 +29,7 @@ final class MotorDePrueba {
                                    LocalDateTime inicio) {
         JdbcConfiguracionEscenario escenarios = mock(JdbcConfiguracionEscenario.class);
         when(escenarios.consultar(any())).thenReturn(new Plantilla(EscenarioSimulacion.OPERACION_DIARIA,
-                70, 50, List.of(), List.of(), null, parametros, null));
+                70, 50, List.of(), List.of(), null, parametros, null, null));
         MotorSimulacion motor = new MotorSimulacion(repositorio, mock(GestionarControlSimulacion.class),
                 mock(SseSimulacion.class), mock(ColaPersistenciaRecorridos.class), escenarios, "BASE", 250);
         motor.iniciar(new ConfiguracionSimulacion(EscenarioSimulacion.OPERACION_DIARIA,

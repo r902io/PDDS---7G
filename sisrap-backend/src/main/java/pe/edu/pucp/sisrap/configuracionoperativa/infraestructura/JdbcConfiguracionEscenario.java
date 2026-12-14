@@ -19,6 +19,7 @@ import pe.edu.pucp.sisrap.configuracionoperativa.dominio.ConfiguracionOperativa;
 import pe.edu.pucp.sisrap.configuracionoperativa.dominio.ConfiguracionOperativa.AlmacenConfigurado;
 import pe.edu.pucp.sisrap.configuracionoperativa.dominio.ConfiguracionOperativa.TipoFlotaConfigurado;
 import pe.edu.pucp.sisrap.flota.dominio.TipoAveria;
+import pe.edu.pucp.sisrap.parametros.dominio.MargenSeguridad;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.JornadaOperativa;
 import pe.edu.pucp.sisrap.simulacion.dominio.EscenarioSimulacion;
 import pe.edu.pucp.sisrap.simulacion.infraestructura.EsquemaDatosSimulacion;
@@ -31,16 +32,18 @@ public class JdbcConfiguracionEscenario {
                             List<AlmacenConfigurado> almacenes, List<TipoFlotaConfigurado> flota,
                             SemaforoVehiculos semaforoVehiculos,
                             ParametrosAverias parametrosAverias,
-                            SemaforoAlmacenes semaforoAlmacenes) {
+                            SemaforoAlmacenes semaforoAlmacenes,
+                            MargenSeguridad margenSeguridad) {
         /** Una plantilla guardada antes de agregar un parámetro toma su valor por defecto. */
         public Plantilla {
             if (semaforoVehiculos == null) semaforoVehiculos = new SemaforoVehiculos(50, 80);
             if (parametrosAverias == null) parametrosAverias = ParametrosAverias.predeterminados();
             if (semaforoAlmacenes == null) semaforoAlmacenes = new SemaforoAlmacenes(50, 80);
+            if (margenSeguridad == null) margenSeguridad = MargenSeguridad.predeterminado();
         }
         public Plantilla(EscenarioSimulacion escenario, int anchoKm, int altoKm,
                          List<AlmacenConfigurado> almacenes, List<TipoFlotaConfigurado> flota) {
-            this(escenario, anchoKm, altoKm, almacenes, flota, null, null, null);
+            this(escenario, anchoKm, altoKm, almacenes, flota, null, null, null, null);
         }
     }
 
@@ -253,6 +256,7 @@ public class JdbcConfiguracionEscenario {
         p.semaforoVehiculos().validar();
         p.semaforoAlmacenes().validar();
         p.parametrosAverias().validar();
+        p.margenSeguridad().validar();
         if (p.anchoKm() < 1 || p.altoKm() < 1 || p.anchoKm() > 150 || p.altoKm() > 150)
             throw new IllegalArgumentException("El ancho y alto deben ser enteros entre 1 y 150 km");
         if (p.almacenes() == null || p.flota() == null || p.almacenes().size() != 3 || p.flota().size() != 3)

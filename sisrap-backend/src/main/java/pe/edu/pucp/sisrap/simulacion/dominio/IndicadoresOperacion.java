@@ -8,15 +8,17 @@ public record IndicadoresOperacion(
         double distanciaRecorridaKm,
         double costoTransporteAcumuladoSoles,
         List<UtilizacionTipo> utilizacionPorTipo,
+        List<UsoTipo> usoPorTipo,
         List<MuestraTemporal> evolucion) {
 
     public IndicadoresOperacion {
         utilizacionPorTipo = utilizacionPorTipo == null ? List.of() : List.copyOf(utilizacionPorTipo);
+        usoPorTipo = usoPorTipo == null ? List.of() : List.copyOf(usoPorTipo);
         evolucion = evolucion == null ? List.of() : List.copyOf(evolucion);
     }
 
     public static IndicadoresOperacion vacios() {
-        return new IndicadoresOperacion(0, 0, List.of(), List.of());
+        return new IndicadoresOperacion(0, 0, List.of(), List.of(), List.of());
     }
 
     public record UtilizacionTipo(String tipo, int cantidadTotal, int activos,

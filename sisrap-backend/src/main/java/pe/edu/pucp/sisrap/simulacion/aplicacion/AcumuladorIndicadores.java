@@ -12,6 +12,7 @@ import java.util.Set;
 import pe.edu.pucp.sisrap.simulacion.dominio.IndicadoresOperacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.PerfilFlotaSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.ResumenPedidosSimulacion;
+import pe.edu.pucp.sisrap.simulacion.dominio.UsoTipo;
 
 /** Indicadores de ejecución basados en tramos consumados, no en rutas previstas. */
 public final class AcumuladorIndicadores {
@@ -20,6 +21,7 @@ public final class AcumuladorIndicadores {
 
     private final Map<String, PerfilFlotaSimulacion> flota = new LinkedHashMap<>();
     private final Map<String, Double> horasOcupadas = new LinkedHashMap<>();
+    private final Map<String, Double> kmPorVehiculo = new LinkedHashMap<>();
     private final List<IndicadoresOperacion.MuestraTemporal> muestras = new ArrayList<>();
     private LocalDateTime inicio;
     private double distanciaKm;
@@ -32,6 +34,7 @@ public final class AcumuladorIndicadores {
         inicio = instante;
         flota.clear();
         horasOcupadas.clear();
+        kmPorVehiculo.clear();
         muestras.clear();
         distanciaKm = 0;
         costoSoles = 0;
@@ -56,6 +59,7 @@ public final class AcumuladorIndicadores {
             throw new IllegalArgumentException("Longitud de tramo inválida");
         }
         distanciaKm += longitudKm;
+        kmPorVehiculo.merge(idVehiculo, longitudKm, Double::sum);
         costoSoles += longitudKm * perfil.costoPorKm();
     }
 
@@ -94,7 +98,21 @@ public final class AcumuladorIndicadores {
             utilizacion.add(new IndicadoresOperacion.UtilizacionTipo(tipo, total, activos,
                     100.0 * activos / total, Math.min(100.0, acumulado)));
         }
-        return new IndicadoresOperacion(distanciaKm, costoSoles, utilizacion, muestras);
+        return new IndicadoresOperacion(distanciaKm, costoSoles, utilizacion, usoPorTipo(), muestras);
+    }
+
+    /** Cuántas unidades de cada tipo salieron al menos una vez, cuánto recorrieron y cuánto costó. */
+    private List<UsoTipo> usoPorTipo() {
+        Map<String, UsoTipo> usos = new LinkedHashMap<>();
+        for (PerfilFlotaSimulacion vehiculo : flota.values()) {
+            double km = kmPorVehiculo.getOrDefault(vehiculo.idVehiculo(), 0.0);
+            usos.merge(vehiculo.tipo(),
+                    new UsoTipo(vehiculo.tipo(), 1, km > 0 ? 1 : 0, km, km * vehiculo.costoPorKm()),
+                    (a, b) -> new UsoTipo(a.tipo(), a.cantidadTotal() + b.cantidadTotal(),
+                            a.unidadesUsadas() + b.unidadesUsadas(), a.distanciaKm() + b.distanciaKm(),
+                            a.costoSoles() + b.costoSoles()));
+        }
+        return List.copyOf(usos.values());
     }
 
     private void agregarMuestra(LocalDateTime instante, ResumenPedidosSimulacion pedidos) {

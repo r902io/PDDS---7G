@@ -4,7 +4,7 @@ import { navegar } from '../../estado/NavegacionApp';
 import { useRangosSemaforo } from '../../estado/SemaforoVehiculos';
 import { AVERIAS, ORDEN_AVERIAS } from '../../utilitarios/averias';
 import { ESCENARIOS, enColapso, hayCorrida } from '../../utilitarios/escenarios';
-import { formatoDecimal, formatoEntero, formatoFechaHora, formatoPorcentaje, formatoSoles, NO_DISPONIBLE } from '../../utilitarios/formato';
+import { formatoDecimal, formatoEntero, formatoFechaHora, formatoPorcentaje, NO_DISPONIBLE } from '../../utilitarios/formato';
 import { ocupacionFlota } from '../../utilitarios/ocupacion';
 import {
   COLOR_TIPO,
@@ -16,6 +16,7 @@ import {
 } from '../../utilitarios/vehiculos';
 import { Cargando, ErrorCarga } from '../ui/Avisos';
 import { IconoColapso, IconoMapaSvg } from '../iconos';
+import { RepartoPorTipo } from '../flota/RepartoPorTipo';
 import { ValorOcupacion } from '../panel/ValorOcupacion';
 
 export interface Criticidad {
@@ -48,6 +49,7 @@ export function PanelIndicadores({
       <DatosCorrida snapshot={snapshot} />
       <PedidosPeriodo snapshot={snapshot} />
       <PedidoCritico snapshot={snapshot} criticidad={criticidad} />
+      <RepartoFlota snapshot={snapshot} />
       <UsoFlota snapshot={snapshot} />
       <EstadoFlota snapshot={snapshot} />
       <ComposicionFlota flota={flota} />
@@ -134,6 +136,19 @@ function PedidoCritico({ snapshot, criticidad }: { snapshot: SnapshotSimulacion;
   );
 }
 
+function RepartoFlota({ snapshot }: { snapshot: SnapshotSimulacion }) {
+  const uso = snapshot.indicadores?.usoPorTipo;
+  if (!uso?.length) return null;
+  return (
+    <Bloque titulo="Trabajo por tipo de unidad">
+      <RepartoPorTipo uso={uso} />
+      <p className="mt-1.5 text-[11px] leading-snug text-texto2">
+        Desde el inicio de la corrida. Usadas: salieron al menos una vez.
+      </p>
+    </Bloque>
+  );
+}
+
 function UsoFlota({ snapshot }: { snapshot: SnapshotSimulacion }) {
   const rangos = useRangosSemaforo();
   return (
@@ -163,7 +178,6 @@ function UsoFlota({ snapshot }: { snapshot: SnapshotSimulacion }) {
 }
 
 function EstadoFlota({ snapshot }: { snapshot: SnapshotSimulacion }) {
-  const indicadores = snapshot.indicadores;
   return (
     <Bloque titulo="Estado de la flota">
       <Tabla encabezados={['En ruta', 'Averiadas', 'Mantenim.']}>
@@ -182,10 +196,6 @@ function EstadoFlota({ snapshot }: { snapshot: SnapshotSimulacion }) {
           );
         })}
       </Tabla>
-      <div className="mt-2 border-t border-borde pt-1.5">
-        <Fila k="Distancia recorrida" v={indicadores ? `${formatoDecimal(indicadores.distanciaRecorridaKm)} km` : NO_DISPONIBLE} />
-        <Fila k="Costo acumulado" v={formatoSoles(indicadores?.costoTransporteAcumuladoSoles)} />
-      </div>
     </Bloque>
   );
 }

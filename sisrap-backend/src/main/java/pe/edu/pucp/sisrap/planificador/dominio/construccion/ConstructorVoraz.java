@@ -273,7 +273,7 @@ public final class ConstructorVoraz {
      * en la solución y el central deja de ser el único origen posible.
      */
     private record CalidadInsercion(int tardanzaIncremental, double retrasoIncremental,
-                                    double incrementoCosto, double tarifaPorKm,
+                                    double deficitMargen, double incrementoCosto, double tarifaPorKm,
                                     double duracion) { }
 
     private record ResumenPlazos(int pedidosTardios, double retrasoTotal) { }
@@ -300,6 +300,7 @@ public final class ConstructorVoraz {
         return new CalidadInsercion(
                 nueva.pedidosTardios() - base.pedidosTardios(),
                 nueva.retrasoTotal() - base.retrasoTotal(),
+                ValidadorSla.deficitIncremental(ValidadorSla.deficitMargen(anterior), candidata),
                 candidata.getCostoTotal() - costoBase,
                 candidata.getVehiculo().getCostoPorKm(),
                 candidata.getTiempoTotalHoras());
@@ -309,6 +310,9 @@ public final class ConstructorVoraz {
         int c = Integer.compare(a.tardanzaIncremental(), b.tardanzaIncremental());
         if (c != 0) return c;
         c = Double.compare(a.retrasoIncremental(), b.retrasoIncremental());
+        if (c != 0) return c;
+        // Con el margen completo manda el costo; si no alcanza, la opción más rápida.
+        c = Double.compare(a.deficitMargen(), b.deficitMargen());
         if (c != 0) return c;
         c = Double.compare(a.incrementoCosto(), b.incrementoCosto());
         if (c != 0) return c;

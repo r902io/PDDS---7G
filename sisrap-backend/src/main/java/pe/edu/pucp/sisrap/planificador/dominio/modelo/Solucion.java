@@ -18,6 +18,7 @@ public class Solucion {
     private boolean esFactible;
     private int pedidosTardios;
     private double holguraMinimaHoras;
+    private double deficitMargenHoras;
     private List<Boolean> coberturaUrgente = new ArrayList<>();
 
     public Solucion copiar() {
@@ -33,6 +34,7 @@ public class Solucion {
         copia.esFactible = this.esFactible;
         copia.pedidosTardios = pedidosTardios;
         copia.holguraMinimaHoras = holguraMinimaHoras;
+        copia.deficitMargenHoras = deficitMargenHoras;
         copia.coberturaUrgente = List.copyOf(coberturaUrgente);
         return copia;
     }
@@ -41,6 +43,9 @@ public class Solucion {
     public void setPedidosTardios(int n) { pedidosTardios = n; }
     public double getHolguraMinimaHoras() { return holguraMinimaHoras; }
     public void setHolguraMinimaHoras(double h) { holguraMinimaHoras = h; }
+    /** Margen de seguridad que les falta a las entregas; 0 si todas lo conservan. */
+    public double getDeficitMargenHoras() { return deficitMargenHoras; }
+    public void setDeficitMargenHoras(double h) { deficitMargenHoras = h; }
     public List<Boolean> getCoberturaUrgente() { return coberturaUrgente; }
     public void setCoberturaUrgente(List<Boolean> c) { coberturaUrgente = List.copyOf(c); }
 

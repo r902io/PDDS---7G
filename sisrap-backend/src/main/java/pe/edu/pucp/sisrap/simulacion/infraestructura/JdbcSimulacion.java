@@ -41,6 +41,7 @@ import pe.edu.pucp.sisrap.flota.dominio.AveriaVehiculo;
 import pe.edu.pucp.sisrap.flota.dominio.TipoAveria;
 import pe.edu.pucp.sisrap.geografia.dominio.Nodo;
 import pe.edu.pucp.sisrap.parametros.dominio.Configuracion;
+import pe.edu.pucp.sisrap.parametros.dominio.MargenSeguridad;
 import pe.edu.pucp.sisrap.parametros.dominio.ReglasPlanificacion;
 import pe.edu.pucp.sisrap.parametros.infraestructura.JdbcParametros;
 import pe.edu.pucp.sisrap.pedido.dominio.EstadoPedido;
@@ -62,6 +63,7 @@ import pe.edu.pucp.sisrap.simulacion.dominio.ResultadoCorrida;
 import pe.edu.pucp.sisrap.simulacion.dominio.DiagnosticoPlanificacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.RecorridoVehiculo;
 import pe.edu.pucp.sisrap.simulacion.dominio.ResumenPedidosSimulacion;
+import pe.edu.pucp.sisrap.simulacion.dominio.UsoTipo;
 import pe.edu.pucp.sisrap.simulacion.dominio.VehiculoPersistido;
 import pe.edu.pucp.sisrap.simulacion.dominio.PedidoCorrida;
 import pe.edu.pucp.sisrap.simulacion.dominio.VehiculoSnapshot;
@@ -76,6 +78,7 @@ public class JdbcSimulacion implements RepositorioSimulacion {
     private final pe.edu.pucp.sisrap.configuracionoperativa.infraestructura.JdbcConfiguracionEscenario escenarios;
     private pe.edu.pucp.sisrap.configuracionoperativa.infraestructura.JdbcConfiguracionEscenario.ParametrosAverias parametrosAverias =
             pe.edu.pucp.sisrap.configuracionoperativa.infraestructura.JdbcConfiguracionEscenario.ParametrosAverias.predeterminados();
+    private MargenSeguridad margenSeguridad = MargenSeguridad.predeterminado();
 
     @Value("${sisrap.simulacion.archivos-dir:${SISRAP_DATOS_DIR:datos-caso}}")
     private String directorioHistoricos = "";
@@ -333,7 +336,9 @@ public class JdbcSimulacion implements RepositorioSimulacion {
         }
 
         escenarios.asegurar();
-        parametrosAverias = escenarios.consultar(configuracion.escenario()).parametrosAverias();
+        var plantilla = escenarios.consultar(configuracion.escenario());
+        parametrosAverias = plantilla.parametrosAverias();
+        margenSeguridad = plantilla.margenSeguridad();
         try (Connection cn = fuente.getConnection()) {
             EsquemaDatosSimulacion.asegurar(cn);
             cn.setAutoCommit(false);
@@ -1362,12 +1367,31 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                     }
                 }
             }
+            // Lo que cada tipo recorrió de verdad: incluye desvíos y rescates que no estaban en los planes.
+            List<UsoTipo> usoPorTipo = new ArrayList<>();
+            try (PreparedStatement ps = cn.prepareStatement("""
+                    SELECT v.tipo, COUNT(*), COALESCE(SUM(r.km > 0),0),
+                           COALESCE(SUM(r.km),0), COALESCE(SUM(r.km * v.costo_por_km),0)
+                    FROM simulacion_vehiculo v
+                    LEFT JOIN (
+                        SELECT id_vehiculo, SUM(distancia_tramo_km) km FROM simulacion_recorrido
+                        WHERE id_simulacion=? GROUP BY id_vehiculo
+                    ) r ON r.id_vehiculo=v.id_vehiculo
+                    WHERE v.id_simulacion=? GROUP BY v.tipo ORDER BY v.tipo
+                    """)) {
+                ps.setLong(1, idSimulacion);
+                ps.setLong(2, idSimulacion);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) usoPorTipo.add(new UsoTipo(
+                            rs.getString(1), rs.getInt(2), rs.getInt(3), rs.getDouble(4), rs.getDouble(5)));
+                }
+            }
             return new ResultadoCorrida(idSimulacion,escenario,estado,inicio,fin,tiempo,
                     pedidos.size(),entregados,retrasados,costo,distancia,
                     List.copyOf(pedidos),List.copyOf(incidencias),List.copyOf(mantenimientos),
                     List.copyOf(flotaInicial),List.copyOf(almacenesIniciales),
                     List.copyOf(fraccionesHistoricas), pedidoColapso, instanteColapso,
-                    List.copyOf(diagnosticos));
+                    List.copyOf(diagnosticos), List.copyOf(usoPorTipo));
         } catch(SQLException e) {
             throw new IllegalStateException("No se pudo consultar el resultado",e);
         }
@@ -1407,7 +1431,7 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                 ReglasPlanificacion reglas = ReglasPlanificacion.desde(
                         configuracion,
                         ancho,
-                        alto);
+                        alto).conMargen(margenSeguridad);
 
                 ContextoPlanificacion contexto = new ContextoPlanificacion(
                         pedidos,

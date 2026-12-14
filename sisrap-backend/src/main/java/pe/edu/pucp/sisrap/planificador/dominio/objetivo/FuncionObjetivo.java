@@ -12,6 +12,7 @@ import pe.edu.pucp.sisrap.flota.dominio.Vehiculo;
 import pe.edu.pucp.sisrap.parametros.dominio.Configuracion;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.ContextoPlanificacion;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.Solucion;
+import pe.edu.pucp.sisrap.planificador.dominio.modelo.ValidadorSla;
 
 /**
  * Objetivo lexicográfico operativo de PaqRap:
@@ -19,7 +20,8 @@ import pe.edu.pucp.sisrap.planificador.dominio.modelo.Solucion;
  * 2) no despachar pedidos cuya ETA incumpla su SLA;
  * 3) maximizar la cantidad de pedidos que sí pueden entregarse puntualmente;
  * 4) minimizar el retraso residual (solo para comparar diagnósticos heredados);
- * 5) minimizar el costo de transporte.
+ * 5) conservar el margen de seguridad configurado en el escenario;
+ * 6) minimizar el costo de transporte.
  *
  * Un pedido que no puede llegar dentro del SLA permanece pendiente para otro
  * ciclo o pasa al flujo separado de recuperación tardía. Nunca se prefiere
@@ -76,6 +78,7 @@ public final class FuncionObjetivo {
         Set<String> vehiculosUsados = new HashSet<>();
         Map<String, Integer> consumoPorAlmacen = new HashMap<>();
         Set<String> bloqueados = contexto.nodosBloqueados();
+        double deficitMargen = 0.0;
 
         for (var ruta : solucion.getRutas()) {
             if (ruta.getSecuenciaPedidos().isEmpty()) continue;
@@ -85,6 +88,7 @@ public final class FuncionObjetivo {
             ruta.setDisponibleHasta(contexto.disponibleHasta().get(ruta.getVehiculo().getIdVehiculo()));
             ruta.recalcular();
             costo += ruta.getCostoTotal();
+            deficitMargen += ValidadorSla.deficitMargen(ruta);
 
             if (ruta.isIntransitable() || ruta.isFueraDeTurno()) violaciones++;
 
@@ -137,6 +141,7 @@ public final class FuncionObjetivo {
                 .filter(p -> !pedidosVistos.contains(p.getIdPedido()))
                 .toList();
         solucion.setPedidosNoAsignados(new ArrayList<>(faltantes));
+        solucion.setDeficitMargenHoras(deficitMargen);
 
         return registrarResultado(solucion, tiempoAtencion, retrasoTotal, violaciones,
                 costo, tardios, holguraMinima, faltantes.size());
@@ -326,9 +331,10 @@ public final class FuncionObjetivo {
     /**
      * Comparación lexicográfica común:
      * restricciones duras -> pedidos tardíos -> pedidos no asignados
-     * -> retraso residual -> costo.
+     * -> retraso residual -> margen de seguridad -> costo.
      * Así, una ruta tardía pierde incluso frente a dejar ese pedido pendiente.
-     * Entre soluciones con la misma cobertura puntual, gana el menor costo.
+     * Entre soluciones con la misma cobertura puntual y sin gastar el margen,
+     * gana el menor costo.
      */
     public int comparar(Solucion a, Solucion b) {
         int c = Double.compare(a.getValorV(), b.getValorV());
@@ -342,6 +348,9 @@ public final class FuncionObjetivo {
 
         c = Double.compare(a.getValorR(), b.getValorR());
         if (c != 0) return c;
+
+        if (Math.abs(a.getDeficitMargenHoras() - b.getDeficitMargenHoras()) > 1e-6)
+            return Double.compare(a.getDeficitMargenHoras(), b.getDeficitMargenHoras());
 
         return Double.compare(a.getCostoTransporte(), b.getCostoTransporte());
     }

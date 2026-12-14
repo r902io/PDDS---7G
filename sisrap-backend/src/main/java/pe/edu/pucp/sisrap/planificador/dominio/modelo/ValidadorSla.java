@@ -21,18 +21,13 @@ public final class ValidadorSla {
         double retrasoTotal = 0.0;
         double holguraMinima = Double.POSITIVE_INFINITY;
         for (int i = 0; i < ruta.getSecuenciaPedidos().size(); i++) {
-            var pedido = ruta.getSecuenciaPedidos().get(i);
-            double horaCumplimiento = ruta.horaCumplimientoSlaDe(i);
-            double horaLimite = java.time.Duration.between(
-                    ruta.getInicio(), pedido.getFechaLimite()).toNanos()
-                    / 3_600_000_000_000.0;
-            if (!Double.isFinite(horaCumplimiento) || !Double.isFinite(horaLimite)) {
+            double holgura = holgura(ruta, i);
+            if (!Double.isFinite(holgura)) {
                 tardios++;
                 retrasoTotal += 1_000_000.0;
                 holguraMinima = Double.NEGATIVE_INFINITY;
                 continue;
             }
-            double holgura = horaLimite - horaCumplimiento;
             double demora = Math.max(0.0, -holgura);
             if (holgura < -TOLERANCIA_HORAS) {
                 tardios++;
@@ -41,6 +36,37 @@ public final class ValidadorSla {
             holguraMinima = Math.min(holguraMinima, holgura);
         }
         return new Resultado(tardios, retrasoTotal, holguraMinima);
+    }
+
+    /** Horas entre el cumplimiento previsto del pedido y su plazo; negativa si llega tarde. */
+    private static double holgura(Ruta ruta, int indice) {
+        double horaLimite = java.time.Duration.between(
+                ruta.getInicio(), ruta.getSecuenciaPedidos().get(indice).getFechaLimite()).toNanos()
+                / 3_600_000_000_000.0;
+        return horaLimite - ruta.horaCumplimientoSlaDe(indice);
+    }
+
+    /**
+     * Horas que le faltan a la ruta para que cada entrega conserve el margen de
+     * seguridad de las reglas; 0 si todas lo cumplen. Solo ordena opciones que ya
+     * son puntuales: una unidad barata se elige si no gasta este margen.
+     */
+    public static double deficitMargen(Ruta ruta) {
+        var margen = ruta.getReglas().margen();
+        double deficit = 0.0;
+        for (int i = 0; i < ruta.getSecuenciaPedidos().size(); i++) {
+            double exigido = margen.exigidoPara(ruta.getSecuenciaPedidos().get(i).getHorasLimite());
+            if (exigido <= 0) continue;
+            double falta = exigido - holgura(ruta, i);
+            if (falta > TOLERANCIA_HORAS) deficit += Math.min(falta, 1_000_000.0);
+        }
+        return deficit;
+    }
+
+    /** Cuánto margen gasta una inserción respecto de la ruta original; 0 si no gasta nada. */
+    public static double deficitIncremental(double deficitBase, Ruta candidata) {
+        double incremento = deficitMargen(candidata) - deficitBase;
+        return incremento > TOLERANCIA_HORAS ? incremento : 0.0;
     }
 
     public static boolean cumplePlazos(Ruta ruta) {
