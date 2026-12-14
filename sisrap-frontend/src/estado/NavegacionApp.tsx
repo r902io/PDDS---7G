@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { flushSync } from 'react-dom';
+import { conTransicion } from '../utilitarios/transicion';
 import { leerVista, navegar as navegarOriginal, type Vista as VistaOriginal } from './navegacion';
 
 export type Vista = VistaOriginal | { nombre: 'datos' };
@@ -20,34 +20,12 @@ export function useVista(): Vista {
     const actualizar = () => {
       const antes = enOperacion;
       enOperacion = leer().nombre === 'operacion';
-      if (antes !== enOperacion) conTransicion(aplicar);
+      // Al entrar o salir de Operación, la cabecera se convierte en el botón "Menú" o al revés.
+      if (antes !== enOperacion) conTransicion('navegacion', aplicar);
       else aplicar();
     };
     window.addEventListener('hashchange', actualizar);
     return () => window.removeEventListener('hashchange', actualizar);
   }, []);
   return vista;
-}
-
-const ESPERA_MAXIMA_MS = 300;
-
-/**
- * Cambia de vista animando el paso entre la cabecera y el botón "Menú" de Operación; los
- * estilos están en index.css. Si el navegador no lo admite o el equipo pide menos
- * movimiento, el cambio es inmediato.
- */
-function conTransicion(aplicar: () => void) {
-  if (!('startViewTransition' in document) || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    aplicar();
-    return;
-  }
-  let espera = 0;
-  const transicion = document.startViewTransition(() => {
-    window.clearTimeout(espera);
-    flushSync(aplicar);
-  });
-  // Se rechaza cuando el navegador omite la animación, por ejemplo en una pestaña oculta. La vista cambia igual.
-  transicion.ready.catch(() => {});
-  // La vista cambia en el siguiente cuadro. Si el navegador no está dibujando, omitir la animación la destraba.
-  espera = window.setTimeout(() => transicion.skipTransition(), ESPERA_MAXIMA_MS);
 }

@@ -4,7 +4,7 @@ import { navegar, type Vista } from '../estado/NavegacionApp';
 /** Cabecera de todas las vistas menos Operación, donde se pliega hasta quedar como el botón "Menú". */
 export function Cabecera({ vista }: { vista: Vista }) {
   return (
-    <header className="shrink-0 bg-panel border-b border-borde text-texto [view-transition-name:navegacion]">
+    <header data-pieza="navegacion" className="shrink-0 bg-panel border-b border-borde text-texto">
       <div className="flex min-h-10 flex-wrap items-center gap-x-5 gap-y-1 px-3 sm:px-5 py-0.5">
         <button
           onClick={() => navegar({ nombre: 'selector' })}

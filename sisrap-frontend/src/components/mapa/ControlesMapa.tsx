@@ -2,6 +2,7 @@ import { useRef, useState, type ReactNode } from 'react';
 import type { PantallaCompleta } from '../../hooks/usePantallaCompleta';
 import { useCerrarAlSalir } from '../../hooks/useCerrarAlSalir';
 import { ZOOM_MAXIMO } from '../../hooks/useMapaOperacion';
+import { conTransicion } from '../../utilitarios/transicion';
 import {
   IconoBloqueo,
   IconoCapas,
@@ -60,11 +61,15 @@ export function ControlesMapa({
 }: Props) {
   const [ventana, setVentana] = useState<Ventana | null>(null);
   const contenedor = useRef<HTMLDivElement | null>(null);
+  // Al pasar de una a otra es la misma ventana, que cambia de tamaño y de contenido.
+  const cambiar = (siguiente: Ventana | null) =>
+    conTransicion(ventana && siguiente ? 'ventana-cambia' : 'ventana', () => setVentana(siguiente));
   // Quedan abiertas mientras se usa el mapa: se cierran con Esc, su botón o la X.
-  useCerrarAlSalir(contenedor, ventana != null, () => setVentana(null), false);
-  const alternar = (v: Ventana) => setVentana((actual) => (actual === v ? null : v));
+  useCerrarAlSalir(contenedor, ventana != null, () => cambiar(null), false);
+  const alternar = (v: Ventana) => cambiar(ventana === v ? null : v);
   const sinAcercar = zoom === 1;
   const abrirRegistro = (tipo: TipoRegistro) => {
+    // Sin animación: el formulario que se abre la taparía.
     setVentana(null);
     registrar(tipo);
   };
@@ -74,12 +79,13 @@ export function ControlesMapa({
       {ventana && (
         <section
           id="ventana-mapa"
+          data-pieza="ventana"
           aria-label={VENTANAS[ventana].titulo}
           className={`absolute bottom-full left-(--corrimiento) mb-2 flex max-h-[min(calc(100vh-120px),560px)] max-w-[max(300px,calc(100cqw-24px-var(--corrimiento)-var(--ancho-detalle)))] flex-col rounded-lg border border-borde bg-panel/95 shadow-2xl [--corrimiento:0px] @min-[700px]:pantalla-baja:[--corrimiento:308px] ${VENTANAS[ventana].ancho}`}
         >
           <header className="flex shrink-0 items-center justify-between border-b border-borde py-1.5 pl-3 pr-2">
             <h2 className="text-sm font-semibold text-texto">{VENTANAS[ventana].titulo}</h2>
-            <button type="button" onClick={() => setVentana(null)} aria-label="Cerrar ventana" title="Cerrar" className="flex h-7 w-7 items-center justify-center rounded-md text-texto2 hover:bg-panel2 hover:text-texto">
+            <button type="button" onClick={() => cambiar(null)} aria-label="Cerrar ventana" title="Cerrar" className="flex h-7 w-7 items-center justify-center rounded-md text-texto2 hover:bg-panel2 hover:text-texto">
               <IconoCerrar tamano={18} />
             </button>
           </header>

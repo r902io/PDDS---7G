@@ -7,6 +7,7 @@ import { catalogoService } from '../services/catalogoService';
 import { apiFetch } from '../services/apiClient';
 import { useConsulta } from '../hooks/useConsulta';
 import { usePantallaCompleta } from '../hooks/usePantallaCompleta';
+import { usePestanaPanel } from '../hooks/usePestanaPanel';
 import { useRegistroEnMapa } from '../hooks/useRegistroEnMapa';
 import { useRutasEnvio } from '../hooks/useRutasEnvio';
 import { mismaSeleccion, type Enfoque, type Seleccion } from '../hooks/useMapaOperacion';
@@ -18,7 +19,7 @@ import { AvisosOperacion } from '../components/operacion/AvisosOperacion';
 import { IndicadoresGlobales } from '../components/operacion/IndicadoresGlobales';
 import { MenuOperacion } from '../components/operacion/MenuOperacion';
 import { PanelIndicadores, type Criticidad } from '../components/operacion/PanelIndicadores';
-import { PanelOperacion, type PestanaPanel } from '../components/operacion/PanelOperacion';
+import { PanelOperacion } from '../components/operacion/PanelOperacion';
 import { RelojesOperacion } from '../components/operacion/RelojesOperacion';
 import { VentanaFiltros } from '../components/operacion/VentanaFiltros';
 import { ListaAlmacenes } from '../components/panel/ListaAlmacenes';
@@ -68,8 +69,7 @@ function Operacion({ contenedor }: { contenedor: RefObject<HTMLDivElement | null
   const corrida = hayCorrida(snapshot);
   const idSimulacion = snapshot?.idSimulacion ?? null;
 
-  // Cada vez que se entra a Operación el panel empieza cerrado.
-  const [pestana, setPestana] = useState<PestanaPanel | null>(null);
+  const { pestana, cambiar: cambiarPestana, mostrarSiAbierto } = usePestanaPanel();
   const [confirmarDetener, setConfirmarDetener] = useState(false);
   const pantalla = usePantallaCompleta(contenedor);
   const [canalReloj] = useState(crearCanalReloj);
@@ -92,9 +92,9 @@ function Operacion({ contenedor }: { contenedor: RefObject<HTMLDivElement | null
     const elegido = alternarSeleccion(siguiente);
     if (elegido?.tipo !== 'vehiculo' && elegido?.tipo !== 'almacen') return;
     // Con el panel cerrado basta el detalle sobre el mapa.
-    setPestana((abierta) => abierta && (elegido.tipo === 'vehiculo' ? 'unidades' : 'almacenes'));
+    mostrarSiAbierto(elegido.tipo === 'vehiculo' ? 'unidades' : 'almacenes');
     setSeleccionDelMapa((n) => n + 1);
-  }, [alternarSeleccion]);
+  }, [alternarSeleccion, mostrarSiAbierto]);
   const seleccionarEnLista = useCallback((siguiente: Seleccion) => {
     const elegido = alternarSeleccion(siguiente);
     if (elegido?.tipo === 'vehiculo' || elegido?.tipo === 'almacen') setEnfoque({ tipo: elegido.tipo, id: elegido.id });
@@ -249,7 +249,7 @@ function Operacion({ contenedor }: { contenedor: RefObject<HTMLDivElement | null
             <IndicadoresGlobales
               vehiculos={vehiculos}
               almacenes={almacenes.datos ?? SIN_ALMACENES}
-              abrirIndicadores={() => setPestana('indicadores')}
+              abrirIndicadores={() => cambiarPestana('indicadores')}
             />
           )}
         </div>
@@ -279,7 +279,7 @@ function Operacion({ contenedor }: { contenedor: RefObject<HTMLDivElement | null
         )}
       </main>
 
-      <PanelOperacion pestana={pestana} alCambiar={setPestana}>
+      <PanelOperacion pestana={pestana} alCambiar={cambiarPestana}>
         {pestana === 'unidades' && (
           <ListaVehiculos
             vehiculos={vehiculosVisibles}
