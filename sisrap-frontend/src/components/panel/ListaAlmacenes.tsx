@@ -101,6 +101,9 @@ export function ListaAlmacenes({ almacenes, pedidos, relojSimulado, seleccion, a
             {HORIZONTES.map((h) => <option key={h} value={h}>{h} horas</option>)}
           </select>
         </label>
+        <p className="text-[11px] leading-snug text-texto2">
+          Horas del reloj simulado que abarcan los envíos por salir, hacia adelante, y los entregados, hacia atrás.
+        </p>
       </div>
 
       {oculto && (

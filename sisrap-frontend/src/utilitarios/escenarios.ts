@@ -8,6 +8,8 @@ export interface DescripcionEscenario {
   condicionTermino: string;
   /** Días totales conocidos de antemano; null si la duración no se conoce. */
   diasTotales: number | null;
+  /** Simula días completos: el back-end empieza a las 00:00 sin importar la hora pedida. */
+  desdeMedianoche: boolean;
 }
 
 export const ESCENARIOS: Record<EscenarioSimulacion, DescripcionEscenario> = {
@@ -19,6 +21,7 @@ export const ESCENARIOS: Record<EscenarioSimulacion, DescripcionEscenario> = {
       'Corrida de evaluación de 24 horas simuladas. Los pedidos se atienden según llegan y se conserva su estado al corte.',
     condicionTermino: 'Termina automáticamente después de 24 horas simuladas.',
     diasTotales: 1,
+    desdeMedianoche: false,
   },
   SIMULACION_CINCO_DIAS: {
     id: 'SIMULACION_CINCO_DIAS',
@@ -28,6 +31,7 @@ export const ESCENARIOS: Record<EscenarioSimulacion, DescripcionEscenario> = {
       'Simula cinco jornadas completas de operación desde la fecha de inicio elegida.',
     condicionTermino: 'Termina al completar 120 horas simuladas (5 días).',
     diasTotales: 5,
+    desdeMedianoche: true,
   },
   COLAPSO_LOGISTICO: {
     id: 'COLAPSO_LOGISTICO',
@@ -37,6 +41,7 @@ export const ESCENARIOS: Record<EscenarioSimulacion, DescripcionEscenario> = {
       'Prueba de estrés: la operación continúa hasta que un pedido no se entrega dentro de su plazo.',
     condicionTermino: 'Termina en el primer incumplimiento de un plazo.',
     diasTotales: null,
+    desdeMedianoche: true,
   },
 };
 

@@ -1,5 +1,5 @@
 import { COLOR_SEMAFORO, describirNivel, ORDEN_NIVELES, RANGOS_INICIALES, rangosValidos, type Medida, type RangosSemaforo } from '../utilitarios/semaforo';
-import { useEffect, useState, type ReactElement } from 'react';
+import { useEffect, useState, type ReactElement, type ReactNode } from 'react';
 import type { ConfiguracionOperativa, EscenarioSimulacion, CargaHistorica, TipoFlota } from '../types/api';
 import { useSimulacion } from '../estado/SimulacionContext';
 import { navegar } from '../estado/NavegacionApp';
@@ -11,7 +11,7 @@ import { Panel } from '../components/ui/Panel';
 import { Cargando, ErrorCarga } from '../components/ui/Avisos';
 import { IconoCalendario, IconoColapso, IconoCorrecto, IconoIniciar, IconoReloj, IconoOjo } from '../components/iconos';
 import { ESCENARIOS, ORDEN_ESCENARIOS, corridaActiva } from '../utilitarios/escenarios';
-import { diaSimulado, formatoDecimal, formatoFecha, formatoHora, hoyLocal } from '../utilitarios/formato';
+import { diaSimulado, formatoDecimal, formatoEntero, formatoFecha, formatoHora, hoyLocal } from '../utilitarios/formato';
 import { PARAMETROS_AVERIAS_INICIALES, reglaAveria, type ParametrosAverias } from '../utilitarios/averias';
 import { HistorialPedidos } from '../components/HistorialPedidos';
 import { CalendariosCaso } from '../components/CalendariosCaso';
@@ -178,6 +178,15 @@ function SemaforoEditable({ titulo, medida, clave, rangos, ediciones, cambiar, d
   );
 }
 
+function Plegable({ titulo, children }: { titulo: string; children: ReactNode }) {
+  return (
+    <details className="rounded-lg border border-borde bg-panel px-4 py-3 text-sm text-texto2">
+      <summary className="cursor-pointer font-medium text-texto">{titulo}</summary>
+      <div className="mt-2 leading-relaxed">{children}</div>
+    </details>
+  );
+}
+
 export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boolean }) {
   const { snapshot, sesion, iniciar, accionEnCurso, reintentarSesion } = useSimulacion();
   const [escenario, setEscenario] = useState<EscenarioSimulacion>('OPERACION_DIARIA');
@@ -299,7 +308,9 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
   }
 
   const fechaValida = /^\d{4}-\d{2}-\d{2}$/.test(fechaInicio);
-  const horaValida = /^([01]\d|2[0-3]):[0-5]\d$/.test(horaInicio);
+  const { desdeMedianoche } = ESCENARIOS[escenario];
+  const horaElegida = desdeMedianoche ? '00:00' : horaInicio;
+  const horaValida = /^([01]\d|2[0-3]):[0-5]\d$/.test(horaElegida);
   const motivoBloqueo =
     sesion.fase === 'CARGANDO' ? 'Preparando la sesión.' :
     sesion.fase === 'ERROR' ? 'No hay una sesión disponible para iniciar.' :
@@ -320,7 +331,7 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
     if (motivoBloqueo) { setErrorInicio(motivoBloqueo); return; }
     setErrorInicio(null);
     const semilla = crypto.getRandomValues(new Uint32Array(1))[0] & 0x7fffffff;
-    const resultado = await iniciar(escenario, fechaInicio, semilla, horaInicio);
+    const resultado = await iniciar(escenario, fechaInicio, semilla, horaElegida);
     if (resultado.ok || resultado.corridaEnCurso) navegar({ nombre: 'operacion' });
     else setErrorInicio(resultado.mensaje);
   }
@@ -329,11 +340,11 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
     <div className="flex-1 overflow-y-auto">
       <div className="max-w-6xl mx-auto w-full px-4 sm:px-8 py-6 space-y-6">
         <div>
-          <h1 className="text-2xl font-semibold text-texto">{datosDelCaso ? 'Parámetros del escenario' : 'Seleccione el escenario de operación'}</h1>
+          <h1 className="text-2xl font-semibold text-texto">{datosDelCaso ? 'Parámetros del escenario' : 'Iniciar una simulación'}</h1>
           <p className="text-sm text-texto2 mt-1 max-w-3xl leading-relaxed">
             {datosDelCaso
               ? 'Configura cada escenario y carga sus pedidos antes de iniciar una simulación.'
-              : 'Elige un escenario y la fecha de inicio de la simulación.'}
+              : 'Elige el escenario, la fecha y la hora desde las que se simula la operación.'}
           </p>
         </div>
 
@@ -365,18 +376,12 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
               return (
                 <button key={id} role="radio" aria-checked={elegido} disabled={guardando || calendarioOcupado || historicosOcupados || !!accionEnCurso}
                   onClick={() => { setEscenario(id); setMensajeGuardado(false); setErrorGuardar(null); setErrorInicio(null); }}
-                  className={`text-left p-5 rounded-xl border transition-colors flex flex-col gap-2 ${
+                  className={`flex items-center gap-3 rounded-xl border px-4 py-3 text-left transition-colors ${
                     elegido ? 'bg-panel2 border-mint ring-1 ring-mint' : 'bg-panel border-borde hover:border-texto2'
                   }`}>
-                  <div className="flex items-start justify-between">
-                    <span className={`p-2 rounded ${COLOR_ESCENARIO[id]}`}>{ICONO_ESCENARIO[id]}</span>
-                    {elegido && <span className="text-mint flex items-center gap-1 text-xs"><IconoCorrecto tamano={18} /> Elegido</span>}
-                  </div>
-                  <h3 className="text-base font-semibold text-texto">{e.titulo}</h3>
-                  <p className="text-sm text-texto2 leading-relaxed flex-1">{e.resumen}</p>
-                  <div className="border-t border-borde pt-2 text-sm text-texto2">
-                    <span className="text-texto font-semibold">Condición de término: </span>{e.condicionTermino}
-                  </div>
+                  <span className={`shrink-0 p-2 rounded ${COLOR_ESCENARIO[id]}`}>{ICONO_ESCENARIO[id]}</span>
+                  <span className="min-w-0 flex-1 font-semibold text-texto">{e.titulo}</span>
+                  {elegido && <span className="shrink-0 text-mint"><IconoCorrecto tamano={18} /><span className="sr-only">Elegido</span></span>}
                 </button>
               );
             })}
@@ -384,12 +389,12 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
         </section>
 
         <section className="space-y-4">
-          {!datosDelCaso && <Panel className="w-full [&_label]:text-sm [&_h3]:text-base [&_h3]:normal-case [&_h3]:tracking-normal [&_p]:text-sm" titulo="Inicio de la simulación" subtitulo="Fecha y hora desde las que se simulará la operación.">
+          {!datosDelCaso && <Panel className="w-full [&_label]:text-sm">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_auto] items-end gap-4">
               <Campo label="Fecha de inicio" type="date" value={fechaInicio} className="min-h-11 text-base"
                 onChange={e => { setFechaInicio(e.target.value); setErrorInicio(null); }} disabled={activa || !!accionEnCurso} required />
-              <Campo label="Hora de inicio" type="time" value={horaInicio} step={60} className="min-h-11 text-base"
-                onChange={e => { setHoraInicio(e.target.value); setErrorInicio(null); }} disabled={activa || !!accionEnCurso} required />
+              <Campo label="Hora de inicio" type="time" value={horaElegida} step={60} className="min-h-11 text-base"
+                onChange={e => { setHoraInicio(e.target.value); setErrorInicio(null); }} disabled={desdeMedianoche || activa || !!accionEnCurso} required />
               <Boton variant="primario" icono={<IconoIniciar tamano={18} />} onClick={alIniciar}
                 disabled={activa || !!accionEnCurso || guardando || calendarioOcupado || historicosOcupados}
                 disabledReason={activa ? 'Hay una simulación en curso.' : 'Espera a que termine la operación actual.'}
@@ -397,6 +402,9 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
                 {accionEnCurso === 'INICIAR' ? 'Iniciando…' : 'Iniciar simulación'}
               </Boton>
             </div>
+            <p className="mt-3 text-xs text-texto2">
+              La simulación de cinco días y la del colapso empiezan siempre a las 00:00, para simular días completos.
+            </p>
             {errorInicio && <div role="alert" className="mt-4 rounded-md border border-ambar/50 bg-ambar/10 p-4 text-sm">
               <p className="font-semibold text-texto">No se puede iniciar la simulación</p>
               <p className="mt-1 text-texto">{errorInicio}</p>
@@ -406,6 +414,28 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
               </button>
             </div>}
           </Panel>}
+
+          {!datosDelCaso && <>
+            <Plegable titulo="Sobre este escenario">
+              <p>{ESCENARIOS[escenario].resumen}</p>
+              <p className="mt-1"><span className="font-semibold text-texto">Condición de término: </span>{ESCENARIOS[escenario].condicionTermino}</p>
+            </Plegable>
+            <Plegable titulo="Configuración que se usará">
+              {!base ? <p>Cargando la configuración…</p> : (
+                <dl className="grid gap-x-4 gap-y-1 sm:grid-cols-[auto_1fr]">
+                  <dt className="font-semibold text-texto">Flota</dt>
+                  <dd>{ORDEN_FLOTA.map(t => `${base.flota.find(f => f.tipo === t)?.cantidad ?? 0} ${NOMBRES_FLOTA[t]}`).join(', ')}</dd>
+                  <dt className="font-semibold text-texto">Almacenes</dt>
+                  <dd>{base.almacenes.map(a => `${a.nombre} (${a.ubicacionX}, ${a.ubicacionY})`).join(', ')}</dd>
+                  <dt className="font-semibold text-texto">Política de flota</dt>
+                  <dd>Margen de {formatoDecimal(margenBase.margenMinimoHoras)} h o {porcentajeDe(margenBase.fraccionPlazo)} % del plazo, el mayor</dd>
+                  <dt className="font-semibold text-texto">Pedidos cargados</dt>
+                  <dd>{historicos.datos ? formatoEntero(historicos.datos.reduce((n, carga) => n + carga.filas, 0)) : 'Consultando…'}</dd>
+                </dl>
+              )}
+              <button type="button" className="mt-2 text-azul underline" onClick={() => navegar({ nombre: 'datos' })}>Cambiar en Parámetros del escenario</button>
+            </Plegable>
+          </>}
 
           <div hidden={!datosDelCaso}>
           <Panel key={escenario} titulo="Parámetros del escenario" subtitulo={`Configuración de ${ESCENARIOS[escenario].titulo.toLowerCase()}.`}>

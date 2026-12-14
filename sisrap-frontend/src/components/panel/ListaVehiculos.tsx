@@ -54,6 +54,17 @@ interface Busqueda {
   max: string;
 }
 
+const AYUDA_BUSQUEDA: Record<CriterioBusqueda, Record<ReferenciaDistancia, string>> = {
+  MINUTOS: {
+    DESTINO: 'Unidades a las que les faltan esos minutos para llegar a su destino.',
+    ORIGEN: 'Unidades que salieron de su almacén hace esos minutos.',
+  },
+  KM: {
+    DESTINO: 'Unidades a las que les faltan esos kilómetros para llegar a su destino.',
+    ORIGEN: 'Unidades que ya recorrieron esos kilómetros desde su salida.',
+  },
+};
+
 const ORDEN_INICIAL: Orden = { campo: 'horaLlegadaEstimada', sentido: 'asc' };
 const BUSQUEDA_INICIAL: Busqueda = { criterio: 'MINUTOS', referencia: 'DESTINO', min: '', max: '' };
 
@@ -210,11 +221,10 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
             </button>
           )}
         </div>
-        {busquedaActiva && (
-          <p className="text-[10px] text-texto2">
-            {filas.length} UT coinciden con la búsqueda.
-          </p>
-        )}
+        <p className="text-[10px] leading-snug text-texto2">
+          {busquedaActiva && <span className="font-semibold text-texto">{filas.length} UT coinciden. </span>}
+          {AYUDA_BUSQUEDA[busqueda.criterio][busqueda.referencia]} Un campo vacío no pone límite.
+        </p>
       </div>
 
       
