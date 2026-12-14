@@ -198,10 +198,29 @@ export interface EnvioSimulacion {
   asignaciones: AsignacionEnvio[];
 }
 
-/** PaginaEnvios: los totales cubren todas las páginas. */
+/** ProductoEnvio: un paquete de un pedido y la unidad que lo lleva o lo entregó. */
+export interface ProductoEnvio {
+  idProducto: string;
+  idPedido: number;
+  idCliente: string;
+  idVehiculo: string | null;
+  estado: EstadoAsignacion;
+  destino: PuntoSimulacion;
+  horaLlegada: FechaHoraLocal | null;
+  /** true si horaLlegada ya ocurrió; false si es una estimación. */
+  llegadaReal: boolean;
+  horaEntrega: FechaHoraLocal | null;
+  fechaLimite: FechaHoraLocal;
+}
+
+/** Qué es cada fila de la consulta de envíos. */
+export type VistaListado = 'PEDIDOS' | 'PRODUCTOS';
+
+/** PaginaEnvios: los totales cubren todas las páginas. Según la vista trae envíos o productos. */
 export interface PaginaEnvios {
   idSimulacion: number | null;
   relojSimulado: FechaHoraLocal | null;
+  vista: VistaListado;
   ventana: VentanaEnvios;
   horas: number;
   totalPedidos: number;
@@ -209,6 +228,7 @@ export interface PaginaEnvios {
   pagina: number;
   tamanio: number;
   envios: EnvioSimulacion[];
+  productos: ProductoEnvio[];
 }
 
 /** ResumenPedidosSimulacion */

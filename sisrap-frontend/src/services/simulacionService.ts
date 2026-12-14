@@ -9,6 +9,7 @@ import type {
   ResumenRecorridoVehiculo,
   DetalleRecorridoVehiculo,
   VentanaEnvios,
+  VistaListado,
 } from '../types/api';
 import { apiFetch } from './apiClient';
 
@@ -30,10 +31,11 @@ export const simulacionService = {
   },
 
   envios(
-    filtros: { ventana: VentanaEnvios; horas: number; buscar?: string; pagina: number; tamanio: number },
+    filtros: { vista?: VistaListado; ventana: VentanaEnvios; horas: number; buscar?: string; pagina: number; tamanio: number },
     senal?: AbortSignal
   ): Promise<PaginaEnvios> {
     const q = new URLSearchParams({
+      vista: filtros.vista ?? 'PEDIDOS',
       ventana: filtros.ventana,
       horas: String(filtros.horas),
       pagina: String(filtros.pagina),

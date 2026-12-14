@@ -26,6 +26,7 @@ import pe.edu.pucp.sisrap.simulacion.dominio.PaginaEnvios;
 import pe.edu.pucp.sisrap.simulacion.dominio.PaginaEventosSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.SnapshotSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.VentanaEnvios;
+import pe.edu.pucp.sisrap.simulacion.dominio.VistaListado;
 import pe.edu.pucp.sisrap.simulacion.dominio.ResultadoCorrida;
 import pe.edu.pucp.sisrap.simulacion.dominio.RecorridoVehiculo;
 import java.util.List;
@@ -79,9 +80,11 @@ public class SimulacionController {
     /**
      * Envíos de la corrida actual o de la última terminada, con una asignación
      * por unidad. Vive en memoria: no sobrevive a un reinicio del backend.
+     * Con {@code vista=PRODUCTOS} cada fila es un paquete.
      */
     @GetMapping("/envios")
     public PaginaEnvios envios(
+            @RequestParam(defaultValue = "PEDIDOS") VistaListado vista,
             @RequestParam(defaultValue = "TODOS") VentanaEnvios ventana,
             @RequestParam(defaultValue = "4") int horas,
             @RequestParam(required = false) String buscar,
@@ -90,7 +93,7 @@ public class SimulacionController {
             @RequestParam(defaultValue = "100") int tamanio) {
         try {
             if (idPedido != null) return servicio.envio(idPedido);
-            return servicio.envios(ventana, horas, buscar, pagina, tamanio);
+            return servicio.envios(vista, ventana, horas, buscar, pagina, tamanio);
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
         }

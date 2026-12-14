@@ -1,5 +1,5 @@
 import { memo, useEffect, useState, type ReactNode } from 'react';
-import type { AsignacionEnvio, EnvioSimulacion, PaginaEnvios, VentanaEnvios } from '../../types/api';
+import type { AsignacionEnvio, EnvioSimulacion, PaginaEnvios, VentanaEnvios, VistaListado } from '../../types/api';
 import { simulacionService } from '../../services/simulacionService';
 import { useConsulta } from '../../hooks/useConsulta';
 import { usePreferencia } from '../../hooks/usePreferencia';
@@ -13,6 +13,7 @@ import {
   rutaReal,
 } from '../../utilitarios/envios';
 import { colorDeVehiculo } from '../../utilitarios/vehiculos';
+import { TablaProductos } from './TablaProductos';
 
 interface Props {
   idSimulacion: number | null;
@@ -26,6 +27,8 @@ interface Props {
 }
 
 interface Filtros {
+  /** Falta en las preferencias guardadas antes de agregar la vista por productos. */
+  vista?: VistaListado;
   ventana: VentanaEnvios;
   horasEntregados: number;
   horasPorEntregar: number;
@@ -36,11 +39,18 @@ const HORAS_MAXIMAS = 720;
 // El backend admite hasta 2.000 registros por consulta. Se usa ese máximo
 // para mostrar la lista completa sin controles de paginación.
 const TAMANIO_PAGINA = 2_000;
+const PRODUCTOS_POR_PAGINA = 50;
 const REFRESCO_MS = 4_000;
+
+const VISTAS: Array<{ id: VistaListado; etiqueta: string }> = [
+  { id: 'PEDIDOS', etiqueta: 'Pedidos' },
+  { id: 'PRODUCTOS', etiqueta: 'Productos' },
+];
 
 const PAGINA_VACIA: PaginaEnvios = {
   idSimulacion: null,
   relojSimulado: null,
+  vista: 'PEDIDOS',
   ventana: 'TODOS',
   horas: 4,
   totalPedidos: 0,
@@ -48,6 +58,7 @@ const PAGINA_VACIA: PaginaEnvios = {
   pagina: 0,
   tamanio: 0,
   envios: [],
+  productos: [],
 };
 
 const horasValidas = (n: unknown) => Number.isInteger(n) && (n as number) >= 1 && (n as number) <= HORAS_MAXIMAS;
@@ -101,17 +112,21 @@ export const ListaEnvios = memo(function ListaEnvios({
   const [filtros, setFiltros] = usePreferencia<Filtros>('sisrap.lista-envios.filtros', FILTROS_INICIALES, filtrosValidos);
   const [textoBusqueda, setTextoBusqueda] = useState('');
   const [busqueda, setBusqueda] = useState('');
+  const [pagina, setPagina] = useState(0);
+  const vista = filtros.vista ?? 'PEDIDOS';
 
   // La búsqueda se aplica al dejar de escribir y es independiente de los filtros.
   useEffect(() => {
-    const id = setTimeout(() => setBusqueda(textoBusqueda.trim()), 300);
+    const id = setTimeout(() => { setBusqueda(textoBusqueda.trim()); setPagina(0); }, 300);
     return () => clearTimeout(id);
   }, [textoBusqueda]);
 
   const horas = filtros.ventana === 'POR_ENTREGAR' ? filtros.horasPorEntregar : filtros.horasEntregados;
   const consulta = useConsulta(
-    (s) => consultarTodosLosEnvios({ ventana: filtros.ventana, horas, buscar: busqueda }, s),
-    `envios-${idSimulacion}-${estadoCorrida}-${filtros.ventana}-${horas}-${busqueda}`,
+    (s) => vista === 'PRODUCTOS'
+      ? simulacionService.envios({ vista, ventana: filtros.ventana, horas, buscar: busqueda, pagina, tamanio: PRODUCTOS_POR_PAGINA }, s)
+      : consultarTodosLosEnvios({ ventana: filtros.ventana, horas, buscar: busqueda }, s),
+    `envios-${vista}-${idSimulacion}-${estadoCorrida}-${filtros.ventana}-${horas}-${busqueda}-${vista === 'PRODUCTOS' ? pagina : 0}`,
     activa ? REFRESCO_MS : null
   );
 
@@ -125,7 +140,13 @@ export const ListaEnvios = memo(function ListaEnvios({
     pedidoResaltado != null && activa ? REFRESCO_MS : null
   );
 
-  const datos = consulta.datos;
+  // Al cambiar de vista se espera la respuesta nueva: la anterior trae otra lista.
+  const datos = consulta.datos?.vista === vista ? consulta.datos : null;
+  // Los filtros de tiempo se mueven con el reloj: la última página puede dejar de existir.
+  const ultimaPagina = datos && vista === 'PRODUCTOS' ? Math.max(0, Math.ceil(datos.totalProductos / PRODUCTOS_POR_PAGINA) - 1) : null;
+  useEffect(() => {
+    if (ultimaPagina != null && pagina > ultimaPagina) setPagina(ultimaPagina);
+  }, [pagina, ultimaPagina]);
   const envioSeleccionado = pedidoResaltado == null
     ? null
     : consultaSeleccionado.datos?.envios.find((envio) => envio.idPedido === pedidoResaltado)
@@ -138,16 +159,35 @@ export const ListaEnvios = memo(function ListaEnvios({
     ? [envioSeleccionado, ...enviosLista.filter((envio) => envio.idPedido !== envioSeleccionado.idPedido)]
     : enviosLista;
 
-  const cambiarFiltros = (cambio: Partial<Filtros>) => setFiltros({ ...filtros, ...cambio });
+  const cambiarFiltros = (cambio: Partial<Filtros>) => {
+    setPagina(0);
+    setFiltros({ ...filtros, ...cambio });
+  };
 
   return (
     <div className="h-full min-h-0 flex flex-col gap-2 overflow-hidden">
+      <div role="radiogroup" aria-label="Ver envíos por" className="flex shrink-0 items-center gap-1.5 text-[11px] text-texto2">
+        Ver:
+        {VISTAS.map(({ id, etiqueta }) => (
+          <button
+            key={id}
+            type="button"
+            role="radio"
+            aria-checked={vista === id}
+            onClick={() => cambiarFiltros({ vista: id })}
+            className={`flex-1 rounded border px-2 py-1 font-semibold ${vista === id ? 'border-mint bg-mint/10 text-texto' : 'border-borde hover:border-texto2'}`}
+          >
+            {etiqueta}
+          </button>
+        ))}
+      </div>
+
       <fieldset className="shrink-0 space-y-1">
         <legend className="sr-only">Filtrar envíos por tiempo</legend>
         <OpcionFiltro
           activa={filtros.ventana === 'TODOS'}
           alElegir={() => cambiarFiltros({ ventana: 'TODOS' })}
-          texto="Todos los envíos"
+          texto={vista === 'PRODUCTOS' ? 'Todos los productos' : 'Todos los envíos'}
         />
         <OpcionFiltro
           activa={filtros.ventana === 'ENTREGADOS'}
@@ -159,18 +199,21 @@ export const ListaEnvios = memo(function ListaEnvios({
         <OpcionFiltro
           activa={filtros.ventana === 'POR_ENTREGAR'}
           alElegir={() => cambiarFiltros({ ventana: 'POR_ENTREGAR' })}
-          texto="Por entregar en las siguientes"
+          texto="Por entregar en las próximas"
           horas={filtros.horasPorEntregar}
           alCambiarHoras={(h) => cambiarFiltros({ ventana: 'POR_ENTREGAR', horasPorEntregar: h })}
         />
       </fieldset>
+      <p className="shrink-0 text-[10px] leading-snug text-texto2">
+        Horas del reloj simulado. Por entregar usa la llegada estimada y, si todavía no hay unidad, el plazo del pedido.
+      </p>
 
       <input
         type="search"
         value={textoBusqueda}
         onChange={(e) => setTextoBusqueda(e.target.value)}
-        placeholder="Buscar pedido, cliente o unidad"
-        aria-label="Buscar envíos por pedido, cliente o unidad"
+        placeholder={vista === 'PRODUCTOS' ? 'Buscar producto, pedido, cliente o unidad' : 'Buscar pedido, cliente o unidad'}
+        aria-label={vista === 'PRODUCTOS' ? 'Buscar productos por código, pedido, cliente o unidad' : 'Buscar envíos por pedido, cliente o unidad'}
         className="w-full shrink-0 rounded-md border border-borde bg-bg px-2 py-1 text-xs text-texto placeholder:text-texto2 focus:outline-none focus:border-mint"
       />
 
@@ -191,6 +234,9 @@ export const ListaEnvios = memo(function ListaEnvios({
         </span>
       </p>
 
+      {vista === 'PRODUCTOS' && datos ? (
+        <TablaProductos datos={datos} fechaReloj={fechaReloj} pedidoResaltado={pedidoResaltado} alResaltar={alResaltar} alCambiarPagina={setPagina} />
+      ) : (
       <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain rounded-md border border-borde p-1">
         {!datos ? (
           !consulta.error && <Cargando texto="Cargando envíos…" />
@@ -218,6 +264,7 @@ export const ListaEnvios = memo(function ListaEnvios({
           </ul>
         )}
       </div>
+      )}
     </div>
   );
 });

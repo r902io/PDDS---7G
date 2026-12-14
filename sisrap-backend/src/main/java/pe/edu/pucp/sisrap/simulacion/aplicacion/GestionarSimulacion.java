@@ -10,6 +10,7 @@ import pe.edu.pucp.sisrap.simulacion.dominio.PaginaEnvios;
 import pe.edu.pucp.sisrap.simulacion.dominio.PaginaEventosSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.SnapshotSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.VentanaEnvios;
+import pe.edu.pucp.sisrap.simulacion.dominio.VistaListado;
 import pe.edu.pucp.sisrap.simulacion.dominio.ResultadoCorrida;
 import pe.edu.pucp.sisrap.simulacion.dominio.RecorridoVehiculo;
 import java.util.List;
@@ -52,8 +53,9 @@ public class GestionarSimulacion {
         return repositorio.consultarRecorrido(idSimulacion, idVehiculo);
     }
 
-    public PaginaEnvios envios(VentanaEnvios ventana, int horas, String busqueda, int pagina, int tamanio) {
-        return ConsultaEnvios.consultar(motor.consultarEnvios(), ventana, horas, busqueda, pagina, tamanio);
+    public PaginaEnvios envios(VistaListado vista, VentanaEnvios ventana, int horas, String busqueda,
+                               int pagina, int tamanio) {
+        return ConsultaEnvios.consultar(motor.consultarEnvios(), vista, ventana, horas, busqueda, pagina, tamanio);
     }
 
     public PaginaEnvios envio(long idPedido) {

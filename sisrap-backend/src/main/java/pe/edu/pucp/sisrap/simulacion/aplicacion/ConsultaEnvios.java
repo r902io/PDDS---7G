@@ -3,15 +3,19 @@ package pe.edu.pucp.sisrap.simulacion.aplicacion;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 import pe.edu.pucp.sisrap.simulacion.dominio.EnvioSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.EnvioSimulacion.Asignacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.EnvioSimulacion.EstadoAsignacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.PaginaEnvios;
+import pe.edu.pucp.sisrap.simulacion.dominio.ProductoEnvio;
 import pe.edu.pucp.sisrap.simulacion.dominio.VentanaEnvios;
 import pe.edu.pucp.sisrap.simulacion.dominio.VistaEnvios;
+import pe.edu.pucp.sisrap.simulacion.dominio.VistaListado;
 
 /** Filtra y pagina una vista de envíos: los filtros de tiempo usan el reloj simulado. */
 final class ConsultaEnvios {
@@ -22,8 +26,9 @@ final class ConsultaEnvios {
 
     private ConsultaEnvios() { }
 
-    static PaginaEnvios consultar(VistaEnvios vista, VentanaEnvios ventana, int horas,
+    static PaginaEnvios consultar(VistaEnvios vista, VistaListado listado, VentanaEnvios ventana, int horas,
                                   String busqueda, int pagina, int tamanio) {
+        if (listado == null) throw new IllegalArgumentException("La vista es obligatoria");
         if (ventana == null) throw new IllegalArgumentException("La ventana es obligatoria");
         if (pagina < 0) throw new IllegalArgumentException("La página no puede ser negativa");
         if (tamanio <= 0 || tamanio > TAMANIO_MAXIMO) {
@@ -35,6 +40,9 @@ final class ConsultaEnvios {
 
         List<EnvioSimulacion> filtrados = filtrarPorVentana(vista, ventana, horas);
         String texto = busqueda == null ? "" : busqueda.trim().toLowerCase(Locale.ROOT);
+        if (listado == VistaListado.PRODUCTOS) {
+            return paginarProductos(vista, filtrados, ventana, horas, texto, pagina, tamanio);
+        }
         if (!texto.isEmpty()) {
             filtrados = filtrados.stream().filter(e -> coincide(e, texto)).toList();
         }
@@ -42,11 +50,49 @@ final class ConsultaEnvios {
         int totalProductos = 0;
         for (EnvioSimulacion envio : filtrados) totalProductos += productos(envio, ventana);
 
-        long inicio = Math.min((long) pagina * tamanio, filtrados.size());
-        long fin = Math.min(inicio + tamanio, filtrados.size());
-        return new PaginaEnvios(vista.idSimulacion(), vista.relojSimulado(), ventana, horas,
+        return new PaginaEnvios(vista.idSimulacion(), vista.relojSimulado(), listado, ventana, horas,
                 filtrados.size(), totalProductos, pagina, tamanio,
-                filtrados.subList((int) inicio, (int) fin));
+                recortar(filtrados, pagina, tamanio), List.of());
+    }
+
+    private static <T> List<T> recortar(List<T> filas, int pagina, int tamanio) {
+        long inicio = Math.min((long) pagina * tamanio, filas.size());
+        long fin = Math.min(inicio + tamanio, filas.size());
+        return filas.subList((int) inicio, (int) fin);
+    }
+
+    /**
+     * Una fila por paquete. Lo entregado va de lo más reciente a lo más antiguo y lo
+     * pendiente por hora de llegada, aunque un pedido viaje repartido en varias unidades.
+     */
+    private static PaginaEnvios paginarProductos(VistaEnvios vista, List<EnvioSimulacion> envios,
+                                                 VentanaEnvios ventana, int horas, String texto,
+                                                 int pagina, int tamanio) {
+        List<ProductoEnvio> productos = new ArrayList<>();
+        Set<Long> pedidos = new HashSet<>();
+        for (EnvioSimulacion envio : envios) {
+            boolean todoElPedido = texto.isEmpty() || coincideElPedido(envio, texto);
+            for (Asignacion a : envio.asignaciones()) {
+                // El paquete figura una sola vez, en la unidad que lo tiene ahora.
+                if (a.estado() == EstadoAsignacion.REASIGNADA || a.estado() == EstadoAsignacion.TRASVASADA) continue;
+                boolean todaLaLinea = todoElPedido || coincideLaUnidad(a, texto);
+                for (String producto : a.productos()) {
+                    if (!todaLaLinea && !producto.contains(texto)) continue;
+                    pedidos.add(envio.idPedido());
+                    productos.add(new ProductoEnvio(producto, envio.idPedido(), envio.idCliente(), a.idVehiculo(),
+                            a.estado(), envio.destino(), a.horaLlegada(), a.llegadaReal(), a.horaEntrega(),
+                            envio.fechaLimite()));
+                }
+            }
+        }
+        // El orden es estable: los paquetes de una misma parada siguen juntos y numerados.
+        if (ventana == VentanaEnvios.ENTREGADOS) {
+            productos.sort(Comparator.comparing(ProductoEnvio::horaEntrega).reversed());
+        } else if (ventana == VentanaEnvios.POR_ENTREGAR) {
+            productos.sort(Comparator.comparing(p -> p.horaLlegada() != null ? p.horaLlegada() : p.fechaLimite()));
+        }
+        return new PaginaEnvios(vista.idSimulacion(), vista.relojSimulado(), VistaListado.PRODUCTOS, ventana, horas,
+                pedidos.size(), productos.size(), pagina, tamanio, List.of(), recortar(productos, pagina, tamanio));
     }
 
     /** Un envío completo, con todas sus unidades, aunque no esté en la página actual. */
@@ -54,8 +100,8 @@ final class ConsultaEnvios {
         List<EnvioSimulacion> envio = vista.envios().stream()
                 .filter(e -> e.idPedido() == idPedido).toList();
         int productos = envio.stream().mapToInt(EnvioSimulacion::cantidad).sum();
-        return new PaginaEnvios(vista.idSimulacion(), vista.relojSimulado(), VentanaEnvios.TODOS,
-                HORAS_POR_DEFECTO, envio.size(), productos, 0, 1, envio);
+        return new PaginaEnvios(vista.idSimulacion(), vista.relojSimulado(), VistaListado.PEDIDOS,
+                VentanaEnvios.TODOS, HORAS_POR_DEFECTO, envio.size(), productos, 0, 1, envio, List.of());
     }
 
     private static List<EnvioSimulacion> filtrarPorVentana(VistaEnvios vista, VentanaEnvios ventana, int horas) {
@@ -119,9 +165,16 @@ final class ConsultaEnvios {
     }
 
     private static boolean coincide(EnvioSimulacion envio, String texto) {
-        if (Long.toString(envio.idPedido()).contains(texto)) return true;
-        if (envio.idCliente() != null && envio.idCliente().toLowerCase(Locale.ROOT).contains(texto)) return true;
-        return envio.asignaciones().stream().anyMatch(a -> a.idVehiculo() != null
-                && a.idVehiculo().toLowerCase(Locale.ROOT).contains(texto));
+        return coincideElPedido(envio, texto)
+                || envio.asignaciones().stream().anyMatch(a -> coincideLaUnidad(a, texto));
+    }
+
+    private static boolean coincideElPedido(EnvioSimulacion envio, String texto) {
+        return Long.toString(envio.idPedido()).contains(texto)
+                || envio.idCliente() != null && envio.idCliente().toLowerCase(Locale.ROOT).contains(texto);
+    }
+
+    private static boolean coincideLaUnidad(Asignacion a, String texto) {
+        return a.idVehiculo() != null && a.idVehiculo().toLowerCase(Locale.ROOT).contains(texto);
     }
 }

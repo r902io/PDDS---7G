@@ -2,12 +2,15 @@ package pe.edu.pucp.sisrap.simulacion.aplicacion;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.IntStream;
+import java.util.stream.LongStream;
 
 import org.junit.jupiter.api.Test;
 
@@ -16,9 +19,11 @@ import pe.edu.pucp.sisrap.simulacion.dominio.EnvioSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.EnvioSimulacion.Asignacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.EnvioSimulacion.EstadoAsignacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.PaginaEnvios;
+import pe.edu.pucp.sisrap.simulacion.dominio.ProductoEnvio;
 import pe.edu.pucp.sisrap.simulacion.dominio.PuntoSimulacion;
 import pe.edu.pucp.sisrap.simulacion.dominio.VentanaEnvios;
 import pe.edu.pucp.sisrap.simulacion.dominio.VistaEnvios;
+import pe.edu.pucp.sisrap.simulacion.dominio.VistaListado;
 
 class ConsultaEnviosTest {
 
@@ -38,7 +43,8 @@ class ConsultaEnviosTest {
     }
 
     private static PaginaEnvios consultar(VentanaEnvios ventana, int horas, EnvioSimulacion... envios) {
-        return ConsultaEnvios.consultar(new VistaEnvios(1L, RELOJ, List.of(envios)), ventana, horas, null, 0, 100);
+        return ConsultaEnvios.consultar(new VistaEnvios(1L, RELOJ, List.of(envios)), VistaListado.PEDIDOS,
+                ventana, horas, null, 0, 100);
     }
 
     private static List<Long> ids(PaginaEnvios pagina) {
@@ -131,9 +137,9 @@ class ConsultaEnviosTest {
                 envio(10, 2, RELOJ, linea("TA01", EstadoAsignacion.EN_RUTA, 2, RELOJ.plusHours(1), null)),
                 envio(25, 3, RELOJ, linea("TM07", EstadoAsignacion.EN_RUTA, 3, RELOJ.plusHours(1), null))));
 
-        assertEquals(List.of(25L), ids(ConsultaEnvios.consultar(vista, VentanaEnvios.POR_ENTREGAR, 4, " tm07 ", 0, 100)));
-        assertEquals(List.of(10L), ids(ConsultaEnvios.consultar(vista, VentanaEnvios.TODOS, 4, "c10", 0, 100)));
-        assertEquals(3, ConsultaEnvios.consultar(vista, VentanaEnvios.TODOS, 4, "25", 0, 100).totalProductos());
+        assertEquals(List.of(25L), ids(ConsultaEnvios.consultar(vista, VistaListado.PEDIDOS, VentanaEnvios.POR_ENTREGAR, 4, " tm07 ", 0, 100)));
+        assertEquals(List.of(10L), ids(ConsultaEnvios.consultar(vista, VistaListado.PEDIDOS, VentanaEnvios.TODOS, 4, "c10", 0, 100)));
+        assertEquals(3, ConsultaEnvios.consultar(vista, VistaListado.PEDIDOS, VentanaEnvios.TODOS, 4, "25", 0, 100).totalProductos());
     }
 
     @Test
@@ -144,11 +150,11 @@ class ConsultaEnviosTest {
         }
         VistaEnvios vista = new VistaEnvios(1L, RELOJ, envios);
 
-        PaginaEnvios ultima = ConsultaEnvios.consultar(vista, VentanaEnvios.TODOS, 4, null, 8, 100);
+        PaginaEnvios ultima = ConsultaEnvios.consultar(vista, VistaListado.PEDIDOS, VentanaEnvios.TODOS, 4, null, 8, 100);
         assertEquals(870, ultima.totalPedidos());
         assertEquals(70, ultima.envios().size());
-        assertTrue(ConsultaEnvios.consultar(vista, VentanaEnvios.TODOS, 4, null, 9, 100).envios().isEmpty());
-        assertEquals(870, ConsultaEnvios.consultar(vista, VentanaEnvios.TODOS, 4, null, 0, 2000).envios().size());
+        assertTrue(ConsultaEnvios.consultar(vista, VistaListado.PEDIDOS, VentanaEnvios.TODOS, 4, null, 9, 100).envios().isEmpty());
+        assertEquals(870, ConsultaEnvios.consultar(vista, VistaListado.PEDIDOS, VentanaEnvios.TODOS, 4, null, 0, 2000).envios().size());
     }
 
     @Test
@@ -170,18 +176,116 @@ class ConsultaEnviosTest {
     @Test
     void sinCorridaLasVentanasQuedanVacias() {
         VistaEnvios vacia = new VistaEnvios(null, null, List.of());
-        assertEquals(0, ConsultaEnvios.consultar(vacia, VentanaEnvios.ENTREGADOS, 4, null, 0, 10).totalPedidos());
-        assertEquals(0, ConsultaEnvios.consultar(vacia, VentanaEnvios.TODOS, 4, null, 0, 10).totalPedidos());
+        assertEquals(0, ConsultaEnvios.consultar(vacia, VistaListado.PEDIDOS, VentanaEnvios.ENTREGADOS, 4, null, 0, 10).totalPedidos());
+        assertEquals(0, ConsultaEnvios.consultar(vacia, VistaListado.PEDIDOS, VentanaEnvios.TODOS, 4, null, 0, 10).totalPedidos());
     }
 
     @Test
     void rechazaParametrosInvalidos() {
         VistaEnvios vista = new VistaEnvios(1L, RELOJ, List.of());
         assertThrows(IllegalArgumentException.class,
-                () -> ConsultaEnvios.consultar(vista, VentanaEnvios.ENTREGADOS, 0, null, 0, 10));
+                () -> ConsultaEnvios.consultar(vista, VistaListado.PEDIDOS, VentanaEnvios.ENTREGADOS, 0, null, 0, 10));
         assertThrows(IllegalArgumentException.class,
-                () -> ConsultaEnvios.consultar(vista, VentanaEnvios.ENTREGADOS, 4, null, -1, 10));
+                () -> ConsultaEnvios.consultar(vista, VistaListado.PEDIDOS, VentanaEnvios.ENTREGADOS, 4, null, -1, 10));
         assertThrows(IllegalArgumentException.class,
-                () -> ConsultaEnvios.consultar(vista, VentanaEnvios.ENTREGADOS, 4, null, 0, 2001));
+                () -> ConsultaEnvios.consultar(vista, VistaListado.PEDIDOS, VentanaEnvios.ENTREGADOS, 4, null, 0, 2001));
+    }
+
+    // ------------------------------------------------------------------
+    // Vista por productos
+    // ------------------------------------------------------------------
+
+    /** Línea con los productos idPedido-desde a idPedido-hasta. */
+    private static Asignacion paquetes(long idPedido, int desde, int hasta, String unidad, EstadoAsignacion estado,
+                                       LocalDateTime llegada, LocalDateTime entrega) {
+        List<String> productos = IntStream.rangeClosed(desde, hasta).mapToObj(n -> idPedido + "-" + n).toList();
+        return new Asignacion(unidad, estado, productos.size(), productos, List.of(), List.of(), List.of(),
+                null, llegada, entrega != null, entrega);
+    }
+
+    private static PaginaEnvios productos(VentanaEnvios ventana, String buscar, int pagina, int tamanio,
+                                          EnvioSimulacion... envios) {
+        return ConsultaEnvios.consultar(new VistaEnvios(1L, RELOJ, List.of(envios)), VistaListado.PRODUCTOS,
+                ventana, 4, buscar, pagina, tamanio);
+    }
+
+    private static List<String> idsProductos(PaginaEnvios pagina) {
+        return pagina.productos().stream().map(ProductoEnvio::idProducto).toList();
+    }
+
+    @Test
+    void cadaProductoTraeSuPedidoSuUnidadSuDestinoYSuHora() {
+        PaginaEnvios pagina = productos(VentanaEnvios.TODOS, null, 0, 100, envio(7, 3, RELOJ.plusHours(9),
+                paquetes(7, 1, 2, "TA01", EstadoAsignacion.ENTREGADA, RELOJ.minusHours(2), RELOJ.minusHours(1)),
+                paquetes(7, 3, 3, "TM02", EstadoAsignacion.EN_RUTA, RELOJ.plusHours(1), null)));
+
+        assertTrue(pagina.envios().isEmpty());
+        assertEquals(List.of("7-1", "7-2", "7-3"), idsProductos(pagina));
+        ProductoEnvio entregado = pagina.productos().get(0), enCamino = pagina.productos().get(2);
+        assertEquals(7L, entregado.idPedido());
+        assertEquals("TA01", entregado.idVehiculo());
+        assertEquals(new PuntoSimulacion(1, 1), entregado.destino());
+        assertEquals(RELOJ.minusHours(1), entregado.horaEntrega());
+        assertEquals("TM02", enCamino.idVehiculo());
+        assertEquals(RELOJ.plusHours(1), enCamino.horaLlegada());
+        assertNull(enCamino.horaEntrega());
+        assertFalse(enCamino.llegadaReal());
+    }
+
+    @Test
+    void losProductosRespetanLaVentanaYSeOrdenanPorHora() {
+        EnvioSimulacion repartido = envio(1, 4, RELOJ.plusHours(30),
+                paquetes(1, 1, 1, "TA01", EstadoAsignacion.ENTREGADA, null, RELOJ.minusHours(3)),
+                paquetes(1, 2, 2, "TM01", EstadoAsignacion.EN_RUTA, RELOJ.plusHours(3), null),
+                paquetes(1, 3, 4, "TB01", EstadoAsignacion.EN_RUTA, RELOJ.plusHours(9), null));
+        EnvioSimulacion otro = envio(2, 2, RELOJ.plusHours(2),
+                paquetes(2, 1, 1, "TA02", EstadoAsignacion.ENTREGADA, null, RELOJ.minusHours(1)),
+                paquetes(2, 2, 2, null, EstadoAsignacion.SIN_ASIGNAR, null, null));
+
+        PaginaEnvios entregados = productos(VentanaEnvios.ENTREGADOS, null, 0, 100, repartido, otro);
+        assertEquals(List.of("2-1", "1-1"), idsProductos(entregados));
+        assertEquals(2, entregados.totalPedidos());
+        assertEquals(2, entregados.totalProductos());
+
+        PaginaEnvios porEntregar = productos(VentanaEnvios.POR_ENTREGAR, null, 0, 100, repartido, otro);
+        assertEquals(List.of("2-2", "1-2"), idsProductos(porEntregar));
+        assertNull(porEntregar.productos().get(0).idVehiculo());
+    }
+
+    @Test
+    void unProductoReasignadoOTrasvasadoFiguraUnaSolaVez() {
+        PaginaEnvios pagina = productos(VentanaEnvios.TODOS, null, 0, 100, envio(5, 2, RELOJ.plusHours(9),
+                paquetes(5, 1, 2, "TA01", EstadoAsignacion.REASIGNADA, null, null),
+                paquetes(5, 1, 2, "TA02", EstadoAsignacion.TRASVASADA, null, null),
+                paquetes(5, 1, 2, "TA03", EstadoAsignacion.EN_RUTA, RELOJ.plusHours(1), null)));
+
+        assertEquals(List.of("5-1", "5-2"), idsProductos(pagina));
+        assertTrue(pagina.productos().stream().allMatch(p -> "TA03".equals(p.idVehiculo())));
+        assertEquals(2, pagina.totalProductos());
+    }
+
+    @Test
+    void laBusquedaDeProductosSeparaPorUnidadYPorCodigo() {
+        EnvioSimulacion envio = envio(30, 4, RELOJ.plusHours(9),
+                paquetes(30, 1, 3, "TA01", EstadoAsignacion.EN_RUTA, RELOJ.plusHours(1), null),
+                paquetes(30, 4, 4, "TM09", EstadoAsignacion.EN_RUTA, RELOJ.plusHours(1), null));
+
+        assertEquals(List.of("30-4"), idsProductos(productos(VentanaEnvios.TODOS, "tm09", 0, 100, envio)));
+        assertEquals(List.of("30-2"), idsProductos(productos(VentanaEnvios.TODOS, "30-2", 0, 100, envio)));
+        assertEquals(4, productos(VentanaEnvios.TODOS, "c30", 0, 100, envio).totalProductos());
+    }
+
+    @Test
+    void losProductosSePaginanSinPerderElTotal() {
+        EnvioSimulacion[] envios = LongStream.rangeClosed(1, 30).mapToObj(id -> envio(id, 10, RELOJ.plusHours(9),
+                paquetes(id, 1, 10, "TA01", EstadoAsignacion.EN_RUTA, RELOJ.plusHours(1), null)))
+                .toArray(EnvioSimulacion[]::new);
+
+        PaginaEnvios ultima = productos(VentanaEnvios.TODOS, null, 5, 55, envios);
+        assertEquals(300, ultima.totalProductos());
+        assertEquals(30, ultima.totalPedidos());
+        assertEquals(25, ultima.productos().size());
+        assertEquals("30-10", idsProductos(ultima).get(24));
+        assertTrue(productos(VentanaEnvios.TODOS, null, 6, 55, envios).productos().isEmpty());
     }
 }
