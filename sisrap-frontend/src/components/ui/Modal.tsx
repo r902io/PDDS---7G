@@ -54,7 +54,7 @@ export const Modal: React.FC<ModalProps> = ({
             className="text-texto2 hover:text-texto p-1 rounded hover:bg-panel transition-colors"
             aria-label="Cerrar"
           >
-            <IconoCerrar tamano={20} />
+            <IconoCerrar tamano={24} />
           </button>
         </div>
         <div className="p-4 overflow-y-auto space-y-4">{children}</div>

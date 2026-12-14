@@ -33,7 +33,7 @@ export function IndicadoresGlobales({ vehiculos, almacenes, abrirIndicadores }: 
     <button
       type="button"
       onClick={abrirIndicadores}
-      className="w-[264px] space-y-0.5 rounded-lg border border-borde bg-panel/90 px-3 py-2 text-left text-sm shadow-lg hover:border-texto2"
+      className="w-[300px] space-y-0.5 rounded-lg border border-borde bg-panel/90 px-3 py-2 text-left text-sm shadow-lg hover:border-texto2"
     >
       <span className="flex items-baseline justify-between gap-3" title={texto(ayudaFlota)}>
         <span className="text-texto">Flota</span>

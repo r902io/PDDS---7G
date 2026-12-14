@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import type { AlmacenOperativo, PedidoOperativo, VehiculoSnapshot } from '../types/api';
 import { SemaforoProvider, useRangosAlmacenes, useRangosSemaforo, clasificarVehiculo } from '../estado/SemaforoVehiculos';
 import { useSimulacion } from '../estado/SimulacionContext';
@@ -216,7 +216,12 @@ function Operacion({ contenedor }: { contenedor: RefObject<HTMLDivElement | null
 
   return (
     <>
-      <main className="@container relative min-w-0 flex-1 overflow-clip" aria-label="Mapa de la operación">
+      <main
+        className="@container relative min-w-0 flex-1 overflow-clip"
+        // Las ventanas y los avisos del mapa dejan libre el ancho que ocupa el detalle.
+        style={{ '--ancho-detalle': seleccion ? '364px' : '0px' } as CSSProperties}
+        aria-label="Mapa de la operación"
+      >
         <MapaCiudad
           dimensiones={dimensiones}
           almacenes={almacenesVisibles}
@@ -345,7 +350,7 @@ function Operacion({ contenedor }: { contenedor: RefObject<HTMLDivElement | null
           </Boton>
           <Boton
             variant="peligro"
-            icono={<IconoDetener tamano={14} />}
+            icono={<IconoDetener tamano={17} />}
             disabled={accionEnCurso === 'DETENER'}
             disabledReason="Solicitud de detención en curso."
             onClick={async () => {

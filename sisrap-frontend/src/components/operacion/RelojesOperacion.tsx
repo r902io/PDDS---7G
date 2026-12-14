@@ -119,14 +119,14 @@ export function RelojesOperacion({
       >
         <span className="sr-only">Momento simulado</span>
         <span ref={simulado as Ref<HTMLSpanElement>} />
-        <IconoChevronAbajo tamano={14} />
+        <IconoChevronAbajo tamano={17} />
       </button>
     );
   }
 
   const { texto, clase } = ESTADO[estado];
   return (
-    <section aria-label="Relojes y control de la corrida" className="relative w-[264px] rounded-lg border border-borde bg-panel/90 text-xs shadow-lg">
+    <section aria-label="Relojes y control de la corrida" className="relative w-[300px] rounded-lg border border-borde bg-panel/90 text-xs shadow-lg">
       <header className="flex items-center gap-2 px-3 pt-2.5">
         <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-texto" title={escenario.titulo}>{escenario.tituloCorto}</h2>
         {rol === 'CONTROLADOR' && (
@@ -136,7 +136,7 @@ export function RelojesOperacion({
             disabled={accionEnCurso === 'DETENER'}
             className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-rojo bg-rojo/15 px-2 py-1 font-medium text-rojo enabled:hover:bg-rojo/25 disabled:opacity-60"
           >
-            <IconoDetener tamano={12} /> Detener
+            <IconoDetener tamano={15} /> Detener
           </button>
         )}
         <button
@@ -145,9 +145,9 @@ export function RelojesOperacion({
           aria-expanded
           aria-label="Contraer los relojes"
           title="Contraer: deja solo el momento simulado"
-          className="-mr-1 flex h-[26px] w-6 shrink-0 items-center justify-center rounded-md text-texto2 hover:bg-panel2 hover:text-texto"
+          className="-mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-texto2 hover:bg-panel2 hover:text-texto"
         >
-          <IconoChevronArriba tamano={15} />
+          <IconoChevronArriba tamano={18} />
         </button>
       </header>
       <p className="px-3 pb-2 pt-0.5 text-texto2">
@@ -178,7 +178,7 @@ export function RelojesOperacion({
 function Tiempo({ etiqueta, children }: { etiqueta: string; children: ReactNode }) {
   return (
     <div>
-      <dt className="whitespace-nowrap text-[10.5px] text-texto2">{etiqueta}</dt>
+      <dt className="whitespace-nowrap text-2xs text-texto2">{etiqueta}</dt>
       <dd className="whitespace-nowrap text-sm font-semibold tabular-nums text-texto">{children}</dd>
     </div>
   );

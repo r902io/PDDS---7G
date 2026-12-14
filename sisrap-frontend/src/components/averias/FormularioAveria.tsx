@@ -58,10 +58,10 @@ export function FormularioAveria({ idVehiculo, estadoUnidad, alRegistrar, cancel
               className={`flex cursor-pointer items-start gap-2 rounded-md border px-2 py-1.5 ${elegida ? 'border-mint bg-mint/10' : 'border-borde bg-bg hover:border-texto2'}`}
             >
               <input type="radio" name={`averia-${idVehiculo}`} checked={elegida} onChange={() => setTipo(opcion)} className="mt-1.5 accent-mint" />
-              <IconoMapaSvg forma={forma} tamano={24} />
+              <IconoMapaSvg forma={forma} tamano={28} />
               <span className="min-w-0">
-                <span className="block text-[13px] font-semibold text-texto">{nombre}, {gravedad}</span>
-                <span className="block text-[11px] leading-snug text-texto2">{reglaAveria(opcion, parametros)}</span>
+                <span className="block text-xs font-semibold text-texto">{nombre}, {gravedad}</span>
+                <span className="block text-2xs leading-snug text-texto2">{reglaAveria(opcion, parametros)}</span>
               </span>
             </label>
           );

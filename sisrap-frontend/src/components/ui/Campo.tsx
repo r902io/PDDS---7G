@@ -25,7 +25,7 @@ export const Campo: React.FC<CampoProps> = ({
         <label htmlFor={inputId} className="text-xs font-normal text-texto2">
           {label}
         </label>
-        {nota && <span className="text-[11px] text-texto2">{nota}</span>}
+        {nota && <span className="text-2xs text-texto2">{nota}</span>}
       </div>
 
       <div className="relative flex items-center">

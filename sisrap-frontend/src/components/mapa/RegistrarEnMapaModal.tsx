@@ -265,7 +265,7 @@ export function RegistrarEnMapaModal({
                   <input className={CAMPO} type="number" min="0" max={dimensiones.altoKm} step="1" value={y} onChange={e => { setY(e.target.value); alLimpiarCoordenadaPedido(); }} placeholder="47" required />
                 </label>
               </div>
-              <p className="text-[11px] text-texto2">Puedes escribir las coordenadas o cerrar este formulario temporalmente y seleccionar un nodo del mapa.</p>
+              <p className="text-2xs text-texto2">Puedes escribir las coordenadas o cerrar este formulario temporalmente y seleccionar un nodo del mapa.</p>
             </div>
           </>
         )}
@@ -325,7 +325,7 @@ export function RegistrarEnMapaModal({
             <p
               role="status"
               aria-live="polite"
-              className={`text-[11px] ${bloqueoFechasValidas ? 'text-mint' : 'text-ambar'}`}
+              className={`text-2xs ${bloqueoFechasValidas ? 'text-mint' : 'text-ambar'}`}
             >
               {bloqueoFechasValidas ? 'Fechas válidas.' : motivoFechasBloqueo}
             </p>

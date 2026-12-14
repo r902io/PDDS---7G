@@ -46,7 +46,7 @@ export const Boton: React.FC<BotonProps> = ({
         className={`${base} ${variante} ${className}`}
         {...props}
       >
-        {icono && <span className="w-4 h-4 shrink-0 flex items-center justify-center">{icono}</span>}
+        {icono && <span className="flex shrink-0 items-center justify-center">{icono}</span>}
         {children}
       </button>
 

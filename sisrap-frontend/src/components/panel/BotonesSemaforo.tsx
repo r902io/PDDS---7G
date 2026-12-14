@@ -48,7 +48,7 @@ export function BotonesTipoUnidad({ activos, alternar }: { activos: TipoFlota[];
             titulo={`${activo ? 'Ocultar' : 'Mostrar'} ${ETIQUETA_TIPO_PLURAL[tipo].toLowerCase()}`}
             alPulsar={() => alternar(tipo)}
           >
-            <IconoMapaSvg forma={FORMA_TIPO[tipo]} color={COLOR_TIPO[tipo]} tamano={20} />
+            <IconoMapaSvg forma={FORMA_TIPO[tipo]} color={COLOR_TIPO[tipo]} tamano={24} />
             {ETIQUETA_TIPO_PLURAL[tipo]}
           </Alternable>
         );

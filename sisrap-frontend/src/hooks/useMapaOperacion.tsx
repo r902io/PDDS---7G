@@ -77,17 +77,28 @@ const MARGEN = 14;
 const GROSOR_RUTA = 1.6;
 /** Las rutas acompañan sin competir con las unidades; la que se mira va a pleno color. */
 const ALFA_RUTA = 0.55;
-const RADIO_MARCA = 8.0;
-const RADIO_ALMACEN = 10;
-/** El triángulo del tipo 2 mide unos 26 px; los otros, un poco menos y un poco más. */
-const ESCALA_AVERIA = 1.18;
-const RADIO_AVERIA = 17;
+// Tamaños de lo que se dibuja sobre la ciudad, en píxeles o como escala de su forma.
+// Una unidad mide unos 21 px: se reconoce su tipo a simple vista y proyectada.
+const RADIO_MARCA = 11.5;
+const ESCALA_UNIDAD = 1.1;
+/** Apenas mayor que una unidad: el almacén se distingue por su forma y su nombre. */
+const RADIO_ALMACEN = 13;
+const ESCALA_ALMACEN = 1.04;
+/** El triángulo del tipo 2 mide unos 32 px; los otros, un poco menos y un poco más. */
+const ESCALA_AVERIA = 1.45;
+const RADIO_AVERIA = 21;
+/** Marcas en la esquina de una unidad: la taza del refrigerio y la llave del mantenimiento. */
+const ESCALA_MARCA_ESQUINA = 1.05;
+const DISTANCIA_ESQUINA = 11;
+const FUENTE_EJES = '11.5px system-ui, "Segoe UI", sans-serif';
+const FUENTE_ETIQUETA = '600 13px system-ui, "Segoe UI", sans-serif';
+const FUENTE_CANTIDAD = 'bold 12px ui-monospace, Consolas, monospace';
 const PERIODO_HALO_MS = 1_600;
 /** Más cerca del borde que esto, lo elegido en una lista se trae al centro. */
 const MARGEN_ENFOQUE = 36;
 const DURACION_ENFOQUE_MS = 350;
-const RADIO_INTERACCION = 15;
-const RADIO_INTERACCION_ALMACEN = 12;
+const RADIO_INTERACCION = 18;
+const RADIO_INTERACCION_ALMACEN = 15;
 const ZOOM_MINIMO = 1;
 export const ZOOM_MAXIMO = 8;
 const PASO_ZOOM_RUEDA = 1.15;
@@ -158,19 +169,16 @@ export function useMapCanvas(op: Opciones) {
     return () => ro.disconnect();
   }, []);
 
-  const proy: Proyeccion & { ox: number; oy: number; desfase: number } = useMemo(() => {
+  const proy: Proyeccion & { ox: number; oy: number } = useMemo(() => {
     const base = Math.max(
         0.1,
         Math.min((tamano.w - 2 * MARGEN) / anchoKm, (tamano.h - 2 * MARGEN) / altoKm)
     );
     const escala = base * vista.zoom;
-    // El ancho que sobra queda a la izquierda, detrás de los relojes: así no tapan la ciudad.
-    const desfase = Math.max(0, (tamano.w - 2 * MARGEN - base * anchoKm) / 2);
-    const ox = (tamano.w - escala * anchoKm) / 2 + desfase + vista.x;
+    const ox = (tamano.w - escala * anchoKm) / 2 + vista.x;
     const oy = (tamano.h - escala * altoKm) / 2 + vista.y;
     return {
       escala,
-      desfase,
       ox,
       oy,
       px: (x: number) => ox + x * escala,
@@ -273,14 +281,14 @@ export function useMapCanvas(op: Opciones) {
     ctx.lineWidth = 1.5;
     ctx.strokeRect(px(0), py(altoKm), anchoKm * escala, altoKm * escala);
 
-    ctx.font = '9px ui-monospace, Consolas, monospace';
+    ctx.font = FUENTE_EJES;
     ctx.fillStyle = '#a7b6c9';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    for (let x = 0; x <= anchoKm; x += 10) ctx.fillText(String(x), px(x), py(0) + 3);
+    for (let x = 0; x <= anchoKm; x += 10) ctx.fillText(String(x), px(x), py(0) + 2);
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
-    for (let y = 0; y <= altoKm; y += 10) ctx.fillText(String(y), px(0) - 3, py(y));
+    for (let y = 0; y <= altoKm; y += 10) ctx.fillText(String(y), px(0) - 2, py(y));
 
     const alfaBase = 1;
 
@@ -294,14 +302,14 @@ export function useMapCanvas(op: Opciones) {
       ctx.strokeStyle = '#101827';
       ctx.lineWidth = 1.2;
       ctx.beginPath();
-      ctx.arc(x, y, 4.5, 0, Math.PI * 2);
+      ctx.arc(x, y, 5.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
       if (op.seleccion?.tipo === 'pedido' && op.seleccion.id === p.idPedido) {
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.arc(x, y, 8, 0, Math.PI * 2);
+        ctx.arc(x, y, 10, 0, Math.PI * 2);
         ctx.stroke();
       }
       ctx.restore();
@@ -568,7 +576,7 @@ export function useMapCanvas(op: Opciones) {
         ctx.stroke();
         const a = bloqueo.vertices[0];
         const z = bloqueo.vertices[1];
-        dibujarForma(ctx, 'bloqueo', (px(a.x) + px(z.x)) / 2, (py(a.y) + py(z.y)) / 2);
+        dibujarForma(ctx, 'bloqueo', (px(a.x) + px(z.x)) / 2, (py(a.y) + py(z.y)) / 2, undefined, 1.25);
         ctx.restore();
       }
 
@@ -616,9 +624,9 @@ export function useMapCanvas(op: Opciones) {
       ctx.arc(x, y, RADIO_ALMACEN, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      dibujarForma(ctx, central ? 'almacenCentral' : 'almacenIntermedio', x, y, colorSem, 0.8);
+      dibujarForma(ctx, central ? 'almacenCentral' : 'almacenIntermedio', x, y, colorSem, ESCALA_ALMACEN);
       if (op.seleccion?.tipo === 'almacen' && op.seleccion.id === almacen.idAlmacen) anillo(ctx, x, y, RADIO_ALMACEN + 3.5);
-      etiqueta(ctx, almacen.nombre, x, y + RADIO_ALMACEN + 7, colorSem);
+      etiqueta(ctx, almacen.nombre, x, y + RADIO_ALMACEN + 9, colorSem);
       ctx.restore();
     }
   }, [op.almacenes, op.seleccion, tamano, proy, rangosAlmacenes]);
@@ -722,10 +730,10 @@ export function useMapCanvas(op: Opciones) {
         ctx.save();
         ctx.globalAlpha = !hayResalte || contieneEnfocado || contieneDestacada ? 1 : conAveria ? 0.75 : 0.35;
         if (grupo.idAlmacen) {
-          insignia(ctx, x + RADIO_ALMACEN + 1, y - 7, String(grupo.ids.length), contieneEnfocado);
+          insignia(ctx, x + RADIO_ALMACEN + 1, y - 9, String(grupo.ids.length), contieneEnfocado);
           if (conAveria) {
             const cantidad = grupo.ids.filter((id) => estaAveriado(vehiculoPorId.get(id)?.estado)).length;
-            insigniaAveria(ctx, x + RADIO_ALMACEN + 1, y + 8, cantidad, conAveria);
+            insigniaAveria(ctx, x + RADIO_ALMACEN + 2, y + 10, cantidad, conAveria);
           }
           ctx.restore();
           continue;
@@ -734,7 +742,7 @@ export function useMapCanvas(op: Opciones) {
         if (conAveria) {
           dibujarAveria(ctx, conAveria, x, y, ahora, hora);
           if (contieneEnfocado) anillo(ctx, x, y, RADIO_AVERIA);
-          if (grupo.ids.length > 1) insignia(ctx, x + 9, y - 13, String(grupo.ids.length), contieneEnfocado);
+          if (grupo.ids.length > 1) insignia(ctx, x + 12, y - 16, String(grupo.ids.length), contieneEnfocado);
           ctx.restore();
           continue;
         }
@@ -747,7 +755,7 @@ export function useMapCanvas(op: Opciones) {
         if (grupo.ids.length === 1) {
           const unidad = vehiculoPorId.get(grupo.ids[0]);
           if (unidad) dibujarUnidad(ctx, unidad, x, y, rangos, grupo.direccion ?? 'E');
-          if (unidad?.enRefrigerio) dibujarForma(ctx, 'refrigerio', x + 8, y - 8, undefined, 0.8);
+          if (unidad?.enRefrigerio) marcaEsquina(ctx, 'refrigerio', x, y);
         } else {
           ctx.fillStyle = '#16233a';
           ctx.strokeStyle = '#e8eef7';
@@ -757,14 +765,14 @@ export function useMapCanvas(op: Opciones) {
           ctx.fill();
           ctx.stroke();
           ctx.fillStyle = '#e8eef7';
-          ctx.font = 'bold 9px ui-monospace, Consolas, monospace';
+          ctx.font = FUENTE_CANTIDAD;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText(String(grupo.ids.length), x, y + 0.5);
           if (grupo.ids.some((id) => estaEnMantenimiento(vehiculoPorId.get(id)?.estado))) {
-            dibujarForma(ctx, 'mantenimiento', x + 8, y - 8, undefined, 0.73);
+            marcaEsquina(ctx, 'mantenimiento', x, y);
           } else if (grupo.ids.some((id) => vehiculoPorId.get(id)?.enRefrigerio)) {
-            dibujarForma(ctx, 'refrigerio', x + 8, y - 8, undefined, 0.8);
+            marcaEsquina(ctx, 'refrigerio', x, y);
           }
         }
         ctx.restore();
@@ -924,12 +932,12 @@ export function useMapCanvas(op: Opciones) {
           const zoom = Math.max(ZOOM_MINIMO, Math.min(ZOOM_MAXIMO, v.zoom * factor));
           if (zoom === ZOOM_MINIMO) return { zoom: ZOOM_MINIMO, x: 0, y: 0 };
           const k = zoom / v.zoom;
-          const cx = tamano.w / 2 + proy.desfase + v.x;
+          const cx = tamano.w / 2 + v.x;
           const cy = tamano.h / 2 + v.y;
           return { zoom, x: v.x + (mx - cx) * (1 - k), y: v.y + (my - cy) * (1 - k) };
         });
       },
-      [tamano, proy.desfase]
+      [tamano]
   );
 
   useEffect(() => {
@@ -948,8 +956,8 @@ export function useMapCanvas(op: Opciones) {
     setVista({ zoom: ZOOM_MINIMO, x: 0, y: 0 });
   }, []);
 
-  const acercar = () => aplicarZoom(PASO_ZOOM_BOTON, tamano.w / 2 + proy.desfase, tamano.h / 2);
-  const alejar = () => aplicarZoom(1 / PASO_ZOOM_BOTON, tamano.w / 2 + proy.desfase, tamano.h / 2);
+  const acercar = () => aplicarZoom(PASO_ZOOM_BOTON, tamano.w / 2, tamano.h / 2);
+  const alejar = () => aplicarZoom(1 / PASO_ZOOM_BOTON, tamano.w / 2, tamano.h / 2);
 
   return {
     canvasRef,
@@ -962,6 +970,8 @@ export function useMapCanvas(op: Opciones) {
     /** De kilómetros de la ciudad a píxeles del lienzo, con el zoom y el desplazamiento actuales. */
     proyectarPunto: (p: PuntoSimulacion) => ({ x: proy.px(p.x), y: proy.py(p.y) }),
     zoom: vista.zoom,
+    /** La ciudad se ve completa y centrada: ni se acercó ni se arrastró. */
+    encuadrado: vista.zoom === ZOOM_MINIMO && vista.x === 0 && vista.y === 0,
     encuadrar,
     acercar,
     alejar,
@@ -1070,7 +1080,7 @@ function dibujarRutaDestacada(
     trazar(ctx, ruta.estimada.map(aPixeles));
     ctx.setLineDash([]);
   }
-  dibujarForma(ctx, 'destinoCliente', proy.px(ruta.destino.x), proy.py(ruta.destino.y), color);
+  dibujarForma(ctx, 'destinoCliente', proy.px(ruta.destino.x), proy.py(ruta.destino.y), color, 1.15);
   ctx.restore();
 }
 
@@ -1132,18 +1142,23 @@ function dibujarAveria(ctx: CanvasRenderingContext2D, v: VehiculoSnapshot, x: nu
   ctx.strokeStyle = color;
   ctx.lineWidth = 2.5;
   ctx.beginPath();
-  ctx.arc(x, y, 13 + 12 * fase, 0, Math.PI * 2);
+  ctx.arc(x, y, 16 + 14 * fase, 0, Math.PI * 2);
   ctx.stroke();
   ctx.restore();
   dibujarForma(ctx, forma, x, y, undefined, ESCALA_AVERIA);
   const hasta = v.averia ? ` hasta ${horaEnContexto(v.averia.finInmovilizacion, hora?.slice(0, 10) ?? null)}` : '';
-  etiqueta(ctx, `${v.idVehiculo}${hasta}`, x, y + 19, '#e8eef7');
+  etiqueta(ctx, `${v.idVehiculo}${hasta}`, x, y + 24, '#e8eef7');
 }
 
 /** Unidades averiadas dentro de un almacén: triángulo pequeño y cuántas son. */
 function insigniaAveria(ctx: CanvasRenderingContext2D, x: number, y: number, cantidad: number, peor: VehiculoSnapshot) {
-  dibujarForma(ctx, AVERIAS[peor.averia?.tipo ?? 'TIPO1_MENOR'].forma, x, y, undefined, 0.62);
-  if (cantidad > 1) insignia(ctx, x + 14, y, String(cantidad), false);
+  dibujarForma(ctx, AVERIAS[peor.averia?.tipo ?? 'TIPO1_MENOR'].forma, x, y, undefined, 0.78);
+  if (cantidad > 1) insignia(ctx, x + 18, y, String(cantidad), false);
+}
+
+/** Taza o llave en la esquina de arriba a la derecha, sin tapar el icono de la unidad. */
+function marcaEsquina(ctx: CanvasRenderingContext2D, forma: 'refrigerio' | 'mantenimiento', x: number, y: number) {
+  dibujarForma(ctx, forma, x + DISTANCIA_ESQUINA, y - DISTANCIA_ESQUINA, undefined, ESCALA_MARCA_ESQUINA);
 }
 
 function anillo(ctx: CanvasRenderingContext2D, x: number, y: number, radio: number) {
@@ -1164,32 +1179,30 @@ function dibujarUnidad(ctx: CanvasRenderingContext2D, v: VehiculoSnapshot, x: nu
   ctx.restore();
 
   if (estaEnMantenimiento(v.estado)) {
-    dibujarForma(ctx, 'mantenimiento', x, y, undefined, 0.73);
+    dibujarForma(ctx, 'mantenimiento', x, y, undefined, ESCALA_UNIDAD);
     return;
   }
 
   const tipo = tipoDesdeCodigo(v.idVehiculo) ?? 'AUTO';
   const color = COLOR_SEMAFORO[clasificarVehiculo(v, rangos)];
-  // La retícula representa kilómetros. Se aumenta ligeramente el icono sin
-  // permitir que invada de forma excesiva los nodos contiguos.
-  if (tipo === 'AUTO') dibujarForma(ctx, 'auto', x, y, color, 0.75, GIRO[direccion]);
-  else if (tipo === 'MOTO') dibujarForma(ctx, 'moto', x, y, color, 0.75, GIRO[direccion]);
-  else if (tipo === 'BICICLETA') dibujarForma(ctx, 'bicicleta', x, y, color, 0.75, GIRO[direccion]);
+  if (tipo === 'AUTO') dibujarForma(ctx, 'auto', x, y, color, ESCALA_UNIDAD, GIRO[direccion]);
+  else if (tipo === 'MOTO') dibujarForma(ctx, 'moto', x, y, color, ESCALA_UNIDAD, GIRO[direccion]);
+  else if (tipo === 'BICICLETA') dibujarForma(ctx, 'bicicleta', x, y, color, ESCALA_UNIDAD, GIRO[direccion]);
   else {
     ctx.fillStyle = color;
     ctx.strokeStyle = BORDE;
     ctx.beginPath();
-    ctx.arc(x, y, 3.5, 0, Math.PI * 2);
+    ctx.arc(x, y, 5, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
   }
 }
 
 function etiqueta(ctx: CanvasRenderingContext2D, texto: string, x: number, y: number, color: string) {
-  ctx.font = '600 10px system-ui, "Segoe UI", sans-serif';
+  ctx.font = FUENTE_ETIQUETA;
   const w = ctx.measureText(texto).width;
   ctx.fillStyle = 'rgba(8,14,25,0.98)';
-  ctx.fillRect(x - w / 2 - 3, y - 6, w + 6, 12);
+  ctx.fillRect(x - w / 2 - 4, y - 8, w + 8, 16);
   ctx.fillStyle = color;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -1197,13 +1210,13 @@ function etiqueta(ctx: CanvasRenderingContext2D, texto: string, x: number, y: nu
 }
 
 function insignia(ctx: CanvasRenderingContext2D, x: number, y: number, texto: string, resaltada: boolean) {
-  ctx.font = 'bold 9px ui-monospace, Consolas, monospace';
-  const w = Math.max(14, ctx.measureText(texto).width + 7);
+  ctx.font = FUENTE_CANTIDAD;
+  const w = Math.max(18, ctx.measureText(texto).width + 9);
   ctx.fillStyle = resaltada ? '#ffffff' : '#e8eef7';
   ctx.strokeStyle = BORDE;
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.roundRect(x - w / 2, y - 7, w, 14, 7);
+  ctx.roundRect(x - w / 2, y - 9, w, 18, 9);
   ctx.fill();
   ctx.stroke();
   ctx.fillStyle = '#0a111e';

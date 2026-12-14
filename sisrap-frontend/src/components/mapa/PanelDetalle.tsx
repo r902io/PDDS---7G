@@ -48,7 +48,7 @@ export function PanelDetalle({ seleccion, vehiculos, pedidos, catalogo, almacene
 
   return (
       <aside
-          className="absolute top-3 right-3 z-20 w-[320px] max-w-[calc(100%-24px)] max-h-[calc(100%-64px)] overflow-y-auto rounded-xl bg-panel border border-mint/60 shadow-2xl flex flex-col"
+          className="absolute top-3 right-3 z-20 w-[352px] max-w-[calc(100%-24px)] max-h-[calc(100%-64px)] overflow-y-auto rounded-xl bg-panel border border-mint/60 shadow-2xl flex flex-col"
           aria-label="Detalle de la selección"
       >
         {seleccion.tipo === 'pedido' ? (
@@ -123,7 +123,7 @@ function Cabecera({ titulo, sub, icono, cerrar }: { titulo: string; sub?: string
       <div className="flex items-center gap-2.5 px-4 py-3 border-b border-borde">
         {icono}
         <div className="min-w-0">
-          <h2 className="text-[15px] font-semibold text-texto truncate">{titulo}</h2>
+          <h2 className="text-base font-semibold text-texto truncate">{titulo}</h2>
           {sub && <p className="text-xs text-texto2">{sub}</p>}
         </div>
         <button
@@ -132,7 +132,7 @@ function Cabecera({ titulo, sub, icono, cerrar }: { titulo: string; sub?: string
             aria-label="Cancelar selección"
             title="Cancelar selección (Esc)"
         >
-          <IconoCerrar tamano={16} />
+          <IconoCerrar tamano={19} />
         </button>
       </div>
   );
@@ -140,8 +140,8 @@ function Cabecera({ titulo, sub, icono, cerrar }: { titulo: string; sub?: string
 
 function Dato({ k, v, mono = false }: { k: string; v: ReactNode; mono?: boolean }) {
   return (
-      <div className="flex gap-3 py-1 text-[13px] items-center">
-        <span className="w-28 shrink-0 text-texto2">{k}</span>
+      <div className="flex gap-3 py-1 text-xs items-center">
+        <span className="w-36 shrink-0 text-texto2">{k}</span>
         <span className={`min-w-0 break-words text-texto ${mono ? 'font-mono' : ''} ${v === NO_DISPONIBLE ? 'text-texto2 italic' : ''}`}>{v}</span>
       </div>
   );
@@ -198,13 +198,13 @@ function DetalleVehiculo({
         <Cabecera
             titulo={id}
             sub={tipo ? ETIQUETA_TIPO[tipo] : 'Tipo no deducible del código'}
-            icono={<IconoMapaSvg forma={forma} color={colorDeVehiculo(id)} tamano={28} />}
+            icono={<IconoMapaSvg forma={forma} color={colorDeVehiculo(id)} tamano={33} />}
             cerrar={cerrar}
         />
         <div className="flex-1 overflow-y-auto px-4 py-3">
           {v.averia ? <SeccionAveria averia={v.averia} reloj={reloj} /> : <Incidencias id={id} estado={v.estado} />}
 
-          <h3 className="text-[11px] uppercase tracking-wider text-texto2 font-semibold mb-1">Estado actual</h3>
+          <h3 className="text-2xs uppercase tracking-wider text-texto2 font-semibold mb-1">Estado actual</h3>
           <Dato k="Código" v={id} mono />
           <Dato k="Tipo" v={tipo ? ETIQUETA_TIPO[tipo] : NO_DISPONIBLE} />
           <Dato
@@ -247,14 +247,14 @@ function DetalleVehiculo({
           <Dato k="Pedidos a bordo" v={formatoEntero(v.cargaActualPaquetes > 0 ? v.entregasPendientes : 0)} mono />
           {v.cargaPorRecogerPaquetes > 0 && <Dato k="Pendiente de recoger" v={`${formatoEntero(v.cargaPorRecogerPaquetes)} paquetes`} mono />}
 
-          <h3 className="text-[11px] uppercase tracking-wider text-texto2 font-semibold mt-4 mb-1">Ficha de la unidad</h3>
+          <h3 className="text-2xs uppercase tracking-wider text-texto2 font-semibold mt-4 mb-1">Ficha de la unidad</h3>
           {!catalogoCargado && <p className="text-xs text-texto2">Cargando datos del vehículo…</p>}
           <Dato k="Capacidad" v={catalogo ? `${formatoEntero(catalogo.capacidadPaquetes)} paquetes` : NO_DISPONIBLE} mono={!!catalogo} />
           <Dato k="Velocidad" v={catalogo ? `${formatoDecimal(catalogo.velocidadKmh)} km/h` : NO_DISPONIBLE} mono={!!catalogo} />
           <Dato k="Tarifa" v={catalogo ? `${formatoSoles(catalogo.costoPorKm)} por km` : NO_DISPONIBLE} mono={!!catalogo} />
           <Dato k="Conductor" v={catalogo?.idConductorActual ?? NO_DISPONIBLE} mono={!!catalogo?.idConductorActual} />
 
-          <h3 className="text-[11px] uppercase tracking-wider text-texto2 font-semibold mt-4 mb-1">
+          <h3 className="text-2xs uppercase tracking-wider text-texto2 font-semibold mt-4 mb-1">
             Camino completo pendiente
           </h3>
           {v.caminoActual.length === 0 ? (
@@ -307,7 +307,7 @@ function Incidencias({ id, estado }: { id: string; estado: string }) {
             type="button"
             variant="secundario"
             className="w-full py-1.5 text-xs"
-            icono={<IconoAlerta tamano={15} />}
+            icono={<IconoAlerta tamano={18} />}
             onClick={() => setFormulario('averia')}
             disabled={bloqueo != null}
             disabledReason={bloqueo ?? undefined}
@@ -318,7 +318,7 @@ function Incidencias({ id, estado }: { id: string; estado: string }) {
             type="button"
             variant="secundario"
             className="w-full py-1.5 text-xs"
-            icono={<IconoCalendario tamano={15} />}
+            icono={<IconoCalendario tamano={18} />}
             onClick={() => setFormulario('mantenimiento')}
             disabled={bloqueo != null}
             disabledReason={bloqueo ?? undefined}
@@ -369,7 +369,7 @@ function DetalleNodo({
         <Cabecera
             titulo={almacen ? `Almacén ${almacen.nombre}` : 'Unidades en el nodo'}
             sub={`Nodo ${formatoCoordenada(x, y)} · ${ordenados.length} unidades ${almacen ? 'dentro' : ''}`}
-            icono={almacen ? <IconoMapaSvg forma={almacen.tipo === 'CENTRAL' ? 'almacenCentral' : 'almacenIntermedio'} tamano={28} /> : undefined}
+            icono={almacen ? <IconoMapaSvg forma={almacen.tipo === 'CENTRAL' ? 'almacenCentral' : 'almacenIntermedio'} tamano={33} /> : undefined}
             cerrar={cerrar}
         />
         <div className="flex-1 overflow-y-auto px-4 py-3">
@@ -402,11 +402,11 @@ function DetalleNodo({
                       <IconoMapaSvg
                           forma={formaNodo}
                           color={colorDeVehiculo(v.idVehiculo)}
-                          tamano={20}
+                          tamano={24}
                       />
                       <div className="flex flex-col flex-1 min-w-0 text-left">
                         <span className="font-mono text-xs text-texto">{v.idVehiculo}</span>
-                        <span className="text-[11px] text-texto2 truncate">{v.averia?.enTaller ? 'En taller' : etiquetaEstadoVehiculo(v.estado)}</span>
+                        <span className="text-2xs text-texto2 truncate">{v.averia?.enTaller ? 'En taller' : etiquetaEstadoVehiculo(v.estado)}</span>
                       </div>
                       {(() => {
                         const stock = v.cargaActualPaquetes ?? 0;
@@ -415,7 +415,7 @@ function DetalleNodo({
                         const colorTexto = COLOR_SEMAFORO[clasificarCarga(stock, max, rangos)];
 
                         return (
-                            <span className="text-[11px] font-bold whitespace-nowrap" style={{ color: colorTexto }}>
+                            <span className="text-2xs font-bold whitespace-nowrap" style={{ color: colorTexto }}>
                         {`${stock} / ${max}`}
                       </span>
                         );

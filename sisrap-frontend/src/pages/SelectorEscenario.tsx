@@ -17,9 +17,9 @@ import { HistorialPedidos } from '../components/HistorialPedidos';
 import { CalendariosCaso } from '../components/CalendariosCaso';
 
 const ICONO_ESCENARIO: Record<EscenarioSimulacion, ReactElement> = {
-  OPERACION_DIARIA: <IconoReloj tamano={24} />,
-  SIMULACION_CINCO_DIAS: <IconoCalendario tamano={24} />,
-  COLAPSO_LOGISTICO: <IconoColapso tamano={24} />,
+  OPERACION_DIARIA: <IconoReloj tamano={28} />,
+  SIMULACION_CINCO_DIAS: <IconoCalendario tamano={28} />,
+  COLAPSO_LOGISTICO: <IconoColapso tamano={28} />,
 };
 
 const COLOR_ESCENARIO: Record<EscenarioSimulacion, string> = {
@@ -350,7 +350,7 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
 
         {activa && snapshot?.escenario && (
           <div className="flex flex-wrap items-center gap-3 border border-azul/60 bg-azul/10 rounded-lg px-4 py-3">
-            <span className="text-azul"><IconoOjo tamano={20} /></span>
+            <span className="text-azul"><IconoOjo tamano={24} /></span>
             <div className="text-sm flex-1 min-w-[240px]">
               <p className="text-texto font-semibold">Hay una corrida en curso: {ESCENARIOS[snapshot.escenario].titulo}</p>
               <p className="text-texto2">
@@ -381,7 +381,7 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
                   }`}>
                   <span className={`shrink-0 p-2 rounded ${COLOR_ESCENARIO[id]}`}>{ICONO_ESCENARIO[id]}</span>
                   <span className="min-w-0 flex-1 font-semibold text-texto">{e.titulo}</span>
-                  {elegido && <span className="shrink-0 text-mint"><IconoCorrecto tamano={18} /><span className="sr-only">Elegido</span></span>}
+                  {elegido && <span className="shrink-0 text-mint"><IconoCorrecto tamano={21} /><span className="sr-only">Elegido</span></span>}
                 </button>
               );
             })}
@@ -395,7 +395,7 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
                 onChange={e => { setFechaInicio(e.target.value); setErrorInicio(null); }} disabled={activa || !!accionEnCurso} required />
               <Campo label="Hora de inicio" type="time" value={horaElegida} step={60} className="min-h-11 text-base"
                 onChange={e => { setHoraInicio(e.target.value); setErrorInicio(null); }} disabled={desdeMedianoche || activa || !!accionEnCurso} required />
-              <Boton variant="primario" icono={<IconoIniciar tamano={18} />} onClick={alIniciar}
+              <Boton variant="primario" icono={<IconoIniciar tamano={21} />} onClick={alIniciar}
                 disabled={activa || !!accionEnCurso || guardando || calendarioOcupado || historicosOcupados}
                 disabledReason={activa ? 'Hay una simulación en curso.' : 'Espera a que termine la operación actual.'}
                 className="min-h-11 px-6 py-2.5 text-base w-full sm:col-span-2 lg:col-span-1">
@@ -457,7 +457,7 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
                     <label className="flex items-center justify-between gap-2 text-xs text-texto2">En el lugar (horas)
                       <EntradaNumero etiqueta="Horas en el lugar de la avería tipo 1" valor={leer('averias.tipo1.horas', averiasBase.horasTipo1)} cambiar={v => cambiar('averias.tipo1.horas', v)} disabled={!editables} minimo={0.1} maximo={720} paso={0.1} ancho="w-24" />
                     </label>
-                    <p className="text-[11px] leading-snug text-texto2">{reglaAveria('TIPO1_MENOR', parametrosAverias)}</p>
+                    <p className="text-2xs leading-snug text-texto2">{reglaAveria('TIPO1_MENOR', parametrosAverias)}</p>
                   </div>
                   <div className="rounded-md border border-borde bg-bg p-3 space-y-2">
                     <h5 className="font-semibold text-orange-500">Tipo 2 - Moderada</h5>
@@ -467,7 +467,7 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
                     <label className="flex items-center justify-between gap-2 text-xs text-texto2">Retorno después del fin del turno (horas)
                       <EntradaNumero etiqueta="Horas después del fin del turno en que retorna la avería tipo 2" valor={leer('averias.tipo2.horas', averiasBase.horasDespuesFinTurnoTipo2)} cambiar={v => cambiar('averias.tipo2.horas', v)} disabled={!editables} minimo={0} maximo={720} paso={0.5} ancho="w-24" />
                     </label>
-                    <p className="text-[11px] leading-snug text-texto2">{reglaAveria('TIPO2_INTERMEDIA', parametrosAverias)}</p>
+                    <p className="text-2xs leading-snug text-texto2">{reglaAveria('TIPO2_INTERMEDIA', parametrosAverias)}</p>
                   </div>
                   <div className="rounded-md border border-borde bg-bg p-3 space-y-2">
                     <h5 className="font-semibold text-rose-600">Tipo 3 - Grave</h5>
@@ -480,7 +480,7 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
                     <label className="flex items-center justify-between gap-2 text-xs text-texto2">Hora de retorno
                       <input type="time" aria-label="Hora de retorno de la avería tipo 3" value={parametrosAverias.horaRetornoTipo3} onChange={e => cambiar('averias.tipo3.hora', e.target.value)} disabled={!editables} className={`${inputNumero} w-28`} />
                     </label>
-                    <p className="text-[11px] leading-snug text-texto2">{reglaAveria('TIPO3_MAYOR', parametrosAverias)}</p>
+                    <p className="text-2xs leading-snug text-texto2">{reglaAveria('TIPO3_MAYOR', parametrosAverias)}</p>
                   </div>
                 </div>
                 <div className="pt-1">
@@ -592,7 +592,7 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
                   </label>
                 </div>
                 {!validarMargen(margenSeguridad) && (
-                  <p className="text-[11px] leading-snug text-texto2">
+                  <p className="text-2xs leading-snug text-texto2">
                     Se exige el mayor de los dos: {margenPara(margenSeguridad, 4)} h para un plazo de 4 h, {margenPara(margenSeguridad, 12)} h
                     para 12 h y {margenPara(margenSeguridad, 36)} h para 36 h.
                   </p>

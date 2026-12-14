@@ -19,7 +19,7 @@ export function VentanaFiltros({ filtros, alternar, restablecer, activos }: Retu
         <BotonesSemaforo medida="almacenes" rangos={rangosAlmacenes} activos={filtros.semaforoAlmacenes} alternar={(n) => alternar('semaforoAlmacenes', n)} />
       </Grupo>
       <div className="flex items-center justify-between gap-3 border-t border-borde pt-2">
-        <p className="text-[11px] leading-snug text-texto2">Valen para el mapa y para las listas del panel.</p>
+        <p className="text-2xs leading-snug text-texto2">Valen para el mapa y para las listas del panel.</p>
         <button
           type="button"
           onClick={restablecer}

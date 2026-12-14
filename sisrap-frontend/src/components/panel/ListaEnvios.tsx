@@ -166,7 +166,7 @@ export const ListaEnvios = memo(function ListaEnvios({
 
   return (
     <div className="h-full min-h-0 flex flex-col gap-2 overflow-hidden">
-      <div role="radiogroup" aria-label="Ver envíos por" className="flex shrink-0 items-center gap-1.5 text-[11px] text-texto2">
+      <div role="radiogroup" aria-label="Ver envíos por" className="flex shrink-0 items-center gap-1.5 text-2xs text-texto2">
         Ver:
         {VISTAS.map(({ id, etiqueta }) => (
           <button
@@ -204,7 +204,7 @@ export const ListaEnvios = memo(function ListaEnvios({
           alCambiarHoras={(h) => cambiarFiltros({ ventana: 'POR_ENTREGAR', horasPorEntregar: h })}
         />
       </fieldset>
-      <p className="shrink-0 text-[10px] leading-snug text-texto2">
+      <p className="shrink-0 text-2xs leading-snug text-texto2">
         Horas del reloj simulado. Por entregar usa la llegada estimada y, si todavía no hay unidad, el plazo del pedido.
       </p>
 
@@ -223,7 +223,7 @@ export const ListaEnvios = memo(function ListaEnvios({
         </div>
       )}
 
-      <p className="h-4 shrink-0 flex justify-between gap-2 text-[11px] text-texto2" role="status">
+      <p className="shrink-0 flex justify-between gap-2 text-2xs text-texto2" role="status">
         <span>
           <span className="font-mono text-texto">{formatoEntero(datos?.totalPedidos ?? 0)}</span>{' '}
           {(datos?.totalPedidos ?? 0) === 1 ? 'pedido' : 'pedidos'}
@@ -241,13 +241,13 @@ export const ListaEnvios = memo(function ListaEnvios({
         {!datos ? (
           !consulta.error && <Cargando texto="Cargando envíos…" />
         ) : enviosOrdenados.length === 0 && pedidoResaltado == null ? (
-          <p className="px-2 py-3 text-center text-[11px] text-texto2">
+          <p className="px-2 py-3 text-center text-2xs text-texto2">
             No hay envíos que cumplan el filtro.
           </p>
         ) : (
           <ul className="space-y-1.5">
             {pedidoResaltado != null && !envioSeleccionado && (
-              <li className="sticky top-0 z-10 rounded-md border border-mint/60 bg-panel2 px-2 py-2 text-[11px] text-texto2">
+              <li className="sticky top-0 z-10 rounded-md border border-mint/60 bg-panel2 px-2 py-2 text-2xs text-texto2">
                 <Cargando texto={`Actualizando pedido #${pedidoResaltado}…`} />
               </li>
             )}
@@ -284,7 +284,7 @@ function OpcionFiltro({
 }) {
   return (
     <div className={`min-h-[30px] flex items-center gap-1.5 rounded border px-1.5 py-1 ${activa ? 'border-mint bg-mint/10' : 'border-borde'}`}>
-      <label className="min-w-0 flex items-center gap-1.5 cursor-pointer whitespace-nowrap text-[11px] text-texto">
+      <label className="min-w-0 flex items-center gap-1.5 cursor-pointer whitespace-nowrap text-2xs text-texto">
         <input type="radio" name="ventana-envios" checked={activa} onChange={alElegir} className="accent-mint" />
         {texto}
       </label>
@@ -327,7 +327,7 @@ function CampoHoras({
         if (horasValidas(n)) alCambiar(n);
       }}
       onBlur={() => setTexto(String(valor))}
-      className="w-11 rounded border border-borde bg-bg px-1 py-0.5 font-mono text-xs text-texto text-right focus:outline-none focus:border-mint"
+      className="w-14 rounded border border-borde bg-bg px-1 py-0.5 font-mono text-xs text-texto text-right focus:outline-none focus:border-mint"
     />
   );
 }
@@ -358,10 +358,10 @@ function TarjetaEnvio({
       >
         <span className="flex items-baseline gap-1.5">
           <span className="font-mono font-semibold text-texto">#{envio.idPedido}</span>
-          <span className="font-mono text-[11px] text-texto2 truncate">{envio.idCliente}</span>
-          <span className="ml-auto font-mono text-[11px] text-texto2 whitespace-nowrap">{envio.cantidad} paq</span>
+          <span className="font-mono text-2xs text-texto2 truncate">{envio.idCliente}</span>
+          <span className="ml-auto font-mono text-2xs text-texto2 whitespace-nowrap">{envio.cantidad} paq</span>
         </span>
-        <span className="block text-[11px] text-texto2">
+        <span className="block text-2xs text-texto2">
           Destino <span className="font-mono text-texto">{formatoCoordenada(envio.destino.x, envio.destino.y)}</span>,{' '}
           plazo <span className="font-mono text-texto">{horaEnContexto(envio.fechaLimite, fechaReloj)}</span>
         </span>
@@ -380,7 +380,7 @@ function TarjetaEnvio({
 }
 
 function Marca({ clase, children }: { clase: string; children: ReactNode }) {
-  return <span className={`inline-block mt-0.5 mr-1 rounded border px-1 text-[10px] font-semibold ${clase}`}>{children}</span>;
+  return <span className={`inline-block mt-0.5 mr-1 rounded border px-1 text-2xs font-semibold ${clase}`}>{children}</span>;
 }
 
 function LineaAsignacion({
@@ -395,7 +395,7 @@ function LineaAsignacion({
   const real = rutaReal(a);
   const vigente = esVigente(a);
   return (
-    <span className={`block mt-1 border-t border-borde/60 pt-1 text-[11px] ${vigente ? 'text-texto' : 'text-texto2'}`}>
+    <span className={`block mt-1 border-t border-borde/60 pt-1 text-2xs ${vigente ? 'text-texto' : 'text-texto2'}`}>
       <span className="flex items-center gap-1.5">
         <span
           className="font-mono font-semibold"

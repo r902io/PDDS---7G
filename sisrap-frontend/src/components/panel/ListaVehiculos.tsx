@@ -169,11 +169,11 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
   return (
     <div className="h-full min-h-0 flex flex-col gap-2">
       <div className="shrink-0 bg-panel2/70 border border-borde rounded-md p-2 space-y-1.5">
-        <span className="text-[10px] font-bold text-texto2 block">BUSCAR POR DISTANCIA</span>
+        <span className="text-2xs font-bold text-texto2 block">BUSCAR POR DISTANCIA</span>
         <div className="flex flex-wrap gap-1">
           <select
             aria-label="Criterio de búsqueda"
-            className="flex-1 min-w-[72px] bg-panel border border-borde rounded px-1 py-1 text-[11px] text-texto"
+            className="flex-1 min-w-[72px] bg-panel border border-borde rounded px-1 py-1 text-2xs text-texto"
             value={busqueda.criterio}
             onChange={(e) => setBusqueda({ ...busqueda, criterio: e.target.value as CriterioBusqueda })}
           >
@@ -182,7 +182,7 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
           </select>
           <select
             aria-label="Referencia de la distancia"
-            className="flex-1 min-w-[90px] bg-panel border border-borde rounded px-1 py-1 text-[11px] text-texto"
+            className="flex-1 min-w-[90px] bg-panel border border-borde rounded px-1 py-1 text-2xs text-texto"
             value={busqueda.referencia}
             onChange={(e) => setBusqueda({ ...busqueda, referencia: e.target.value as ReferenciaDistancia })}
           >
@@ -190,7 +190,7 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
             <option value="ORIGEN">Al origen (salida)</option>
           </select>
         </div>
-        <div className="flex items-center gap-1 text-[11px]">
+        <div className="flex items-center gap-1 text-2xs">
           <input
             type="number"
             inputMode="numeric"
@@ -221,7 +221,7 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
             </button>
           )}
         </div>
-        <p className="text-[10px] leading-snug text-texto2">
+        <p className="text-2xs leading-snug text-texto2">
           {busquedaActiva && <span className="font-semibold text-texto">{filas.length} UT coinciden. </span>}
           {AYUDA_BUSQUEDA[busqueda.criterio][busqueda.referencia]} Un campo vacío no pone límite.
         </p>
@@ -233,7 +233,7 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
           type="button"
           onClick={() => setMostrarFiltros((v) => !v)}
           aria-expanded={mostrarFiltros}
-          className="w-full flex items-center justify-between px-2 py-1.5 text-[10px] font-bold text-texto2"
+          className="w-full flex items-center justify-between px-2 py-1.5 text-2xs font-bold text-texto2"
         >
           <span>FILTROS PERMANENTES · {filas.length}/{vehiculos.length} UT</span>
           <span className="font-normal">{mostrarFiltros ? 'Ocultar ▲' : 'Mostrar ▼'}</span>
@@ -242,21 +242,21 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
           <div className="px-2 pb-2 space-y-2">
             
             <div>
-              <span className="text-[11px] text-texto2 block mb-1">Tipo de unidad</span>
+              <span className="text-2xs text-texto2 block mb-1">Tipo de unidad</span>
               <BotonesTipoUnidad activos={filtros.tipos} alternar={alternarTipo} />
             </div>
 
             <div>
-              <span className="text-[11px] text-texto2 block mb-1">Carga</span>
+              <span className="text-2xs text-texto2 block mb-1">Carga</span>
               <BotonesSemaforo medida="unidades" rangos={rangos} activos={filtros.semaforos} alternar={alternarSemaforo} />
             </div>
             
             <div>
               <div className="flex items-center justify-between mb-1">
-                <span className="text-[10px] text-texto2">Rango de distancia</span>
+                <span className="text-2xs text-texto2">Rango de distancia</span>
                 <select
                   aria-label="Referencia del rango de distancia"
-                  className="bg-panel border border-borde rounded px-1 py-0.5 text-[10px] text-texto"
+                  className="bg-panel border border-borde rounded px-1 py-0.5 text-2xs text-texto"
                   value={filtros.referenciaKm}
                   onChange={(e) => setFiltros({ ...filtros, referenciaKm: e.target.value as ReferenciaDistancia })}
                 >
@@ -273,7 +273,7 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
                       type="button"
                       onClick={() => alternarRango(r.id)}
                       aria-pressed={activo}
-                      className={`py-1 rounded text-[10px] font-semibold border transition-colors ${
+                      className={`py-1 rounded text-2xs font-semibold border transition-colors ${
                         activo ? 'bg-azul/20 border-azul text-texto' : 'border-borde text-texto2 opacity-60'
                       }`}
                     >
@@ -282,7 +282,7 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
                   );
                 })}
               </div>
-              <p className="text-[9px] text-texto2 mt-1">Sin rango seleccionado = sin filtro de distancia.</p>
+              <p className="text-2xs text-texto2 mt-1">Sin rango seleccionado = sin filtro de distancia.</p>
             </div>
           </div>
         )}
@@ -294,7 +294,7 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
       )}
       {/* Sin anclaje: al reordenarse las filas, el navegador movería la lista detrás de una de ellas. */}
       <div ref={tabla} className="flex-1 min-h-0 overflow-y-auto overscroll-contain [overflow-anchor:none] border border-borde rounded-md">
-        <table className="w-full table-fixed text-[11px] border-collapse">
+        <table className="w-full table-fixed text-xs border-collapse">
           <thead>
             <tr>
               <th className="sticky top-0 z-10 w-[19%] bg-panel text-left font-semibold text-texto2 px-1 py-1 border-b border-borde">UT</th>
@@ -304,7 +304,7 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
                   <th
                     key={c.campo}
                     aria-sort={activa ? (orden.sentido === 'asc' ? 'ascending' : 'descending') : 'none'}
-                    className="sticky top-0 z-10 bg-panel text-right text-[10px] font-semibold px-0.5 py-1 border-b border-borde"
+                    className="sticky top-0 z-10 bg-panel text-right text-2xs font-semibold px-0.5 py-1 border-b border-borde"
                   >
                     <button
                       type="button"
@@ -313,7 +313,7 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
                       className={`whitespace-nowrap hover:text-texto ${activa ? 'text-mint' : 'text-texto2'}`}
                     >
                       {c.etiqueta}
-                      {activa && <span aria-hidden className="text-[8px]"> {orden.sentido === 'asc' ? '▲' : '▼'}</span>}
+                      {activa && <span aria-hidden className="text-[0.7em]"> {orden.sentido === 'asc' ? '▲' : '▼'}</span>}
                     </button>
                   </th>
                 );
@@ -323,7 +323,7 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
           <tbody>
             {filas.length === 0 ? (
               <tr>
-                <td colSpan={COLUMNAS.length + 1} className="px-2 py-3 text-center text-[11px] text-texto2 italic">
+                <td colSpan={COLUMNAS.length + 1} className="px-2 py-3 text-center text-2xs text-texto2 italic">
                   Ninguna UT pasa los filtros actuales.
                 </td>
               </tr>
@@ -351,11 +351,11 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
                       >
                         {v.idVehiculo}
                       </button>
-                      <div className="font-mono text-[10px] text-texto2 whitespace-nowrap" title="Paquetes a bordo y capacidad">
+                      <div className="font-mono text-2xs text-texto2 whitespace-nowrap" title="Paquetes a bordo y capacidad">
                         {formatoEntero(v.cargaActualPaquetes ?? 0)}/{formatoEntero(v.capacidadPaquetes ?? 0)}
                       </div>
                       {v.averia && <InsigniaAveria averia={v.averia} titulo={etiquetaAveria(v.averia, reloj)} />}
-                      {estaEnMantenimiento(v.estado) && <div className="whitespace-nowrap text-[10px] text-[#38bdf8]">En mantenim.</div>}
+                      {estaEnMantenimiento(v.estado) && <div className="whitespace-nowrap text-2xs text-[#38bdf8]">En mantenim.</div>}
                     </td>
                     <CeldaOcupacion v={v} />
                     <CeldaHora iso={v.horaSalida} fechaReloj={fechaReloj} />
@@ -373,7 +373,7 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
   );
 });
 
-const SinDato = () => <span className="text-[10px] text-texto2 italic">Sin dato</span>;
+const SinDato = () => <span className="text-2xs text-texto2 italic">Sin dato</span>;
 
 function CeldaOcupacion({ v }: { v: VehiculoSnapshot }) {
   const rangos = useRangosSemaforo();
@@ -400,7 +400,7 @@ function CeldaHora({ iso, fechaReloj }: { iso?: string | null; fechaReloj: strin
         <>
           <div className="font-mono text-texto">{formatoHora(iso)}</div>
           {iso?.slice(0, 10) !== fechaReloj && (
-            <div className="font-mono text-[10px] text-texto2">
+            <div className="font-mono text-2xs text-texto2">
               {String(p.dia).padStart(2, '0')}/{String(p.mes).padStart(2, '0')}
             </div>
           )}

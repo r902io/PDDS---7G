@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* Pantallas en las que una ventana del mapa no cabe debajo de la tarjeta de relojes. */
+@custom-variant pantalla-baja (@media (max-height: 899px));
+
 /* Tokens del estándar de GUI (sin cambios). Contraste sobre --color-bg:
    texto ≥ 12:1, texto2 ≥ 7:1; los acentos superan 4.5:1. */
 @theme {
@@ -21,6 +24,18 @@
 
   /* Fuentes del sistema: ninguna fuente externa. */
   --font-sans: "Segoe UI", system-ui, -apple-system, Roboto, Ubuntu, sans-serif;
+  /* Escala de texto. Nada baja de 12.5 px: la aplicación también se muestra proyectada.
+     2xs: ayudas, encabezados de columna y datos secundarios. xs: datos y botones de los
+     paneles. sm: valores destacados y títulos. Se usa esta escala, no tamaños en px. */
+  --text-2xs: 0.78125rem;
+  --text-2xs--line-height: 1.36;
+  --text-xs: 0.875rem;
+  --text-xs--line-height: 1.42;
+  --text-sm: 0.9375rem;
+  --text-sm--line-height: 1.45;
+  --text-base: 1.0625rem;
+  --text-base--line-height: 1.5;
+
   /* Monoespaciada solo para reloj, cifras, coordenadas e identificadores. */
   --font-mono: Consolas, "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, "Liberation Mono", monospace;
 }

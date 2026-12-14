@@ -12,14 +12,14 @@ export function LeyendaMapa() {
   const rangosAlmacenes = useRangosAlmacenes();
   const averias = useParametrosAverias();
   return (
-    <div className="space-y-3">
+    <div className="space-y-2">
       <Seccion titulo="Unidades y almacenes">
         <Simbolo forma="auto" texto="Auto (TA)" />
         <Simbolo forma="moto" texto="Moto (TM)" />
         <Simbolo forma="bicicleta" texto="Bicicleta (TB)" />
         <Simbolo forma="almacenCentral" texto="Almacén central" />
         <Simbolo forma="almacenIntermedio" texto="Almacén intermedio" />
-        <Elemento icono={<span className="flex h-[18px] w-[18px] items-center justify-center rounded-full border border-texto bg-panel2 font-mono text-[10px] text-texto">3</span>} texto="Varias unidades juntas" />
+        <Elemento icono={<span className="flex h-[18px] w-[18px] items-center justify-center rounded-full border border-texto bg-panel2 font-mono text-2xs text-texto">3</span>} texto="Varias unidades juntas" />
         <Simbolo forma="refrigerio" texto="Unidad en refrigerio" />
       </Seccion>
       <section>
@@ -34,11 +34,11 @@ export function LeyendaMapa() {
       <Seccion titulo="Incidencias">
         <Simbolo forma="mantenimiento" texto="En mantenimiento" />
         <Simbolo forma="bloqueo" texto="Tramo bloqueado" />
-        <Elemento icono={<IconoMapaSvg forma="averiaTipo2" tamano={15} />} texto="Averiadas en el almacén" />
+        <Elemento icono={<IconoMapaSvg forma="averiaTipo2" tamano={18} />} texto="Averiadas en el almacén" />
         {ORDEN_AVERIAS.map((tipo) => (
           <div key={tipo} className="col-span-full">
             <Elemento
-              icono={<IconoMapaSvg forma={AVERIAS[tipo].forma} tamano={24} />}
+              icono={<IconoMapaSvg forma={AVERIAS[tipo].forma} tamano={28} />}
               texto={<><span className="text-texto">{AVERIAS[tipo].nombre}:</span> {reglaCortaAveria(tipo, averias)}</>}
             />
           </div>
@@ -63,7 +63,7 @@ function Seccion({ titulo, children }: { titulo: string; children: ReactNode }) 
   return (
     <section>
       <h3 className="mb-1 font-semibold text-texto">{titulo}</h3>
-      <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 @min-[460px]:grid-cols-3">{children}</div>
+      <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 @min-[460px]:grid-cols-3 @min-[700px]:grid-cols-4">{children}</div>
     </section>
   );
 }
@@ -78,7 +78,7 @@ function Elemento({ icono, texto }: { icono: ReactNode; texto: ReactNode }) {
 }
 
 function Simbolo({ forma, color, texto }: { forma: NombreForma; color?: string; texto: string }) {
-  return <Elemento icono={<IconoMapaSvg forma={forma} color={color} tamano={22} />} texto={texto} />;
+  return <Elemento icono={<IconoMapaSvg forma={forma} color={color} tamano={26} />} texto={texto} />;
 }
 
 const Punto = ({ clase }: { clase: string }) => <span className={`h-2.5 w-2.5 rounded-full ${clase}`} />;

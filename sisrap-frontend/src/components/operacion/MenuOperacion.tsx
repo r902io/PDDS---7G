@@ -25,7 +25,7 @@ export function MenuOperacion() {
         aria-controls="menu-operacion"
         className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-borde bg-panel/90 px-3 text-sm font-medium text-texto shadow-lg hover:border-texto2"
       >
-        <IconoMenu tamano={16} /> Menú
+        <IconoMenu tamano={19} /> Menú
       </button>
       {abierto && (
         <nav

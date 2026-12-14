@@ -101,7 +101,7 @@ export function ListaAlmacenes({ almacenes, pedidos, relojSimulado, seleccion, a
             {HORIZONTES.map((h) => <option key={h} value={h}>{h} horas</option>)}
           </select>
         </label>
-        <p className="text-[11px] leading-snug text-texto2">
+        <p className="text-2xs leading-snug text-texto2">
           Horas del reloj simulado que abarcan los envíos por salir, hacia adelante, y los entregados, hacia atrás.
         </p>
       </div>
@@ -216,7 +216,7 @@ function TarjetaAlmacen({ almacen, color, nivel, metricas, horas, seleccionado, 
               type="button"
               onClick={() => alElegirCategoria(abierta ? null : c.id)}
               aria-expanded={abierta}
-              className={`rounded-md border px-1 py-1.5 text-center text-[11px] text-texto2 ${abierta ? 'border-texto2 bg-panel' : 'border-borde bg-bg hover:border-texto2'}`}
+              className={`rounded-md border px-1 py-1.5 text-center text-2xs text-texto2 ${abierta ? 'border-texto2 bg-panel' : 'border-borde bg-bg hover:border-texto2'}`}
             >
               <span className="block whitespace-nowrap">{c.corto(horas)}</span>
               <span className={`block text-xs font-bold ${c.clase}`}>{formatoEntero(grupo.pedidos.length)} envíos</span>
@@ -247,10 +247,10 @@ function DetalleEnvios({ titulo, grupo, alElegirPedido }: { titulo: string; grup
     <div className="space-y-2 border-t border-borde px-3 py-2.5">
       <p className="flex items-baseline justify-between gap-2">
         <span className="font-semibold text-texto">{titulo}</span>
-        <span className="font-mono text-[11px] text-texto2">{formatoEntero(grupo.pedidos.length)} envíos, {formatoEntero(grupo.paquetes)} paq</span>
+        <span className="font-mono text-2xs text-texto2">{formatoEntero(grupo.pedidos.length)} envíos, {formatoEntero(grupo.paquetes)} paq</span>
       </p>
       {grupo.pedidos.length === 0 ? (
-        <p className="py-1 text-center text-[11px] text-texto2">No hay envíos en este rango de tiempo.</p>
+        <p className="py-1 text-center text-2xs text-texto2">No hay envíos en este rango de tiempo.</p>
       ) : (
         <ul className="max-h-48 space-y-1 overflow-y-auto overscroll-contain pr-1">
           {grupo.pedidos.slice(inicio, inicio + TAMANO_PAGINA_DETALLE).map((p) => (
@@ -258,7 +258,7 @@ function DetalleEnvios({ titulo, grupo, alElegirPedido }: { titulo: string; grup
               <button
                 type="button"
                 onClick={() => alElegirPedido(p.idPedido)}
-                className="flex w-full items-baseline justify-between gap-2 rounded-md border border-borde bg-bg px-2 py-1 text-left text-[11px] hover:border-texto2"
+                className="flex w-full items-baseline justify-between gap-2 rounded-md border border-borde bg-bg px-2 py-1 text-left text-2xs hover:border-texto2"
               >
                 <span className="min-w-0 truncate"><span className="font-mono font-semibold text-texto">#{p.idPedido}</span> <span className="text-texto2">{p.idCliente}</span></span>
                 <span className="shrink-0 font-mono text-texto">{formatoEntero(p.cantidadQq)} paq</span>
@@ -268,7 +268,7 @@ function DetalleEnvios({ titulo, grupo, alElegirPedido }: { titulo: string; grup
         </ul>
       )}
       {paginas > 1 && (
-        <div className="flex items-center justify-between text-[11px] text-texto2">
+        <div className="flex items-center justify-between text-2xs text-texto2">
           <button type="button" disabled={actual === 0} onClick={() => setPagina(actual - 1)} className="rounded border border-borde px-2 py-1 disabled:opacity-40">Anterior</button>
           <span>Página {actual + 1} de {paginas}</span>
           <button type="button" disabled={actual + 1 >= paginas} onClick={() => setPagina(actual + 1)} className="rounded border border-borde px-2 py-1 disabled:opacity-40">Siguiente</button>

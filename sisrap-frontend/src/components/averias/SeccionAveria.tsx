@@ -17,7 +17,7 @@ export function SeccionAveria({ averia, reloj }: { averia: AveriaUnidad; reloj: 
   return (
     <section className="mb-3 rounded-lg border bg-bg p-3" style={{ borderColor: aspecto.color }} aria-label="Avería">
       <div className="mb-1.5 flex items-center gap-2">
-        <IconoMapaSvg forma={aspecto.forma} tamano={30} />
+        <IconoMapaSvg forma={aspecto.forma} tamano={35} />
         <div className="min-w-0">
           <h3 className="text-sm font-semibold text-texto">{aspecto.nombre}, {aspecto.gravedad}</h3>
           <p className="text-xs text-texto first-letter:uppercase">{situacionAveria(averia, reloj)}</p>
@@ -42,8 +42,8 @@ export function SeccionAveria({ averia, reloj }: { averia: AveriaUnidad; reloj: 
 
 function Fila({ k, v }: { k: string; v: ReactNode }) {
   return (
-    <p className="flex gap-3 py-0.5 text-[13px]">
-      <span className="w-28 shrink-0 text-texto2">{k}</span>
+    <p className="flex gap-3 py-0.5 text-xs">
+      <span className="w-36 shrink-0 text-texto2">{k}</span>
       <span className="min-w-0 font-mono text-texto">{v}</span>
     </p>
   );

@@ -7,7 +7,7 @@ export function InsigniaAveria({ averia, titulo }: { averia: AveriaUnidad; titul
   return (
     <span
       title={titulo}
-      className="inline-block whitespace-nowrap rounded px-1 text-[10px] font-bold leading-4"
+      className="inline-block whitespace-nowrap rounded px-1 text-2xs font-bold leading-4"
       style={{ backgroundColor: color, color: colorNumero }}
     >
       Avería T{numero}

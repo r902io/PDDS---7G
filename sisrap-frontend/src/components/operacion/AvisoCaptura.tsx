@@ -18,7 +18,7 @@ export function AvisoCaptura({ registro }: { registro: RegistroEnMapa }) {
       <div ref={contenedor}>
         <Aviso
           tono="info"
-          icono={<IconoRegistrar tamano={18} />}
+          icono={<IconoRegistrar tamano={21} />}
           titulo="Selecciona la ubicación del pedido"
           accion={<Boton variant="secundario" className={boton} onClick={registro.volverAlFormulario}>Cancelar</Boton>}
         >
@@ -32,7 +32,7 @@ export function AvisoCaptura({ registro }: { registro: RegistroEnMapa }) {
     <div ref={contenedor}>
       <Aviso
         tono="info"
-        icono={<IconoRegistrar tamano={18} />}
+        icono={<IconoRegistrar tamano={21} />}
         titulo={`Selecciona los puntos del bloqueo (${puntos.length})`}
         pie={
           <div className="flex flex-wrap gap-2">

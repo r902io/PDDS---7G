@@ -62,7 +62,7 @@ export function Mantenimiento({ pestana }: { pestana: PestanaMantenimiento }) {
   return (
     <div className="flex-1 flex flex-col min-h-0">
       <nav className="flex flex-wrap items-center gap-2 px-4 sm:px-6 py-2 bg-panel border-b border-borde" aria-label="Gestión operativa">
-        <span className="text-[11px] uppercase tracking-wider text-texto2 mr-1">Gestión</span>
+        <span className="text-2xs uppercase tracking-wider text-texto2 mr-1">Gestión</span>
         {PESTANAS.map((p) => (
           <button
             key={p.id}
@@ -117,7 +117,7 @@ function MarcoTabla({
           title={cargando ? 'Actualización en curso' : 'Actualizar información'}
           className="flex items-center gap-1 text-xs border border-borde rounded px-2 py-1 text-texto hover:border-texto2 disabled:text-texto2 disabled:cursor-not-allowed"
         >
-          <IconoRecargar tamano={13} /> {cargando ? 'Actualizando…' : 'Actualizar'}
+          <IconoRecargar tamano={16} /> {cargando ? 'Actualizando…' : 'Actualizar'}
         </button>
       </div>
       <div className="overflow-x-auto max-h-[calc(100vh-260px)]">{children}</div>
@@ -128,7 +128,7 @@ function MarcoTabla({
 function Th({ children, derecha = false }: { children: ReactNode; derecha?: boolean }) {
   return (
     <th
-      className={`sticky top-0 bg-panel2 text-texto2 font-semibold text-[11px] uppercase tracking-wide px-3 py-2 border-b border-borde whitespace-nowrap ${
+      className={`sticky top-0 bg-panel2 text-texto2 font-semibold text-2xs uppercase tracking-wide px-3 py-2 border-b border-borde whitespace-nowrap ${
         derecha ? 'text-right' : 'text-left'
       }`}
     >
@@ -157,7 +157,7 @@ function Insignia({ texto, tono }: { texto: string; tono: 'ok' | 'aviso' | 'crit
     neutro: 'text-texto2 bg-panel2',
     info: 'text-[#38bdf8] bg-[#38bdf8]/10',
   }[tono];
-  return <span className={`text-[11px] font-semibold rounded px-1.5 py-0.5 ${clase}`}>{texto}</span>;
+  return <span className={`text-2xs font-semibold rounded px-1.5 py-0.5 ${clase}`}>{texto}</span>;
 }
 
 function EstadoConsulta({ error, cargando, vacio, recargar }: { error: string | null; cargando: boolean; vacio: boolean; recargar: () => void }) {
@@ -196,7 +196,7 @@ function VistaVehiculos() {
         >
           <EstadoConsulta error={c.error} cargando={c.cargando} vacio={lista.length === 0} recargar={c.recargar} />
           {lista.length > 0 && (
-            <table className="w-full text-[13px] border-collapse">
+            <table className="w-full text-xs border-collapse">
               <thead>
                 <tr>
                   <Th>Código</Th>
@@ -220,7 +220,7 @@ function VistaVehiculos() {
                     >
                       <Td mono>
                         <span className="inline-flex items-center gap-1.5">
-                          {t && <IconoMapaSvg forma={t === 'AUTO' ? 'auto' : t === 'MOTO' ? 'moto' : 'bicicleta'} color={COLOR_TIPO[t]} tamano={18} />}
+                          {t && <IconoMapaSvg forma={t === 'AUTO' ? 'auto' : t === 'MOTO' ? 'moto' : 'bicicleta'} color={COLOR_TIPO[t]} tamano={21} />}
                           {v.idVehiculo}
                         </span>
                       </Td>
@@ -306,7 +306,7 @@ function FichaVehiculo({ id, cerrar, alCambiar }: { id: string; cerrar: () => vo
       <aside className="w-full xl:w-[410px] shrink-0 bg-panel border border-borde rounded-lg overflow-hidden">
         <div className="flex items-start gap-3 p-4 border-b border-borde bg-panel2">
           <div className="min-w-0 flex-1">
-            <p className="text-[11px] uppercase tracking-wider text-texto2">Detalle del vehículo</p>
+            <p className="text-2xs uppercase tracking-wider text-texto2">Detalle del vehículo</p>
             <h3 className="font-mono text-lg text-texto font-semibold mt-0.5">{id}</h3>
             {vehiculo && (
               <div className="flex items-center gap-2 mt-1">
@@ -316,7 +316,7 @@ function FichaVehiculo({ id, cerrar, alCambiar }: { id: string; cerrar: () => vo
             )}
           </div>
           <button onClick={cerrar} className="text-texto2 hover:text-texto p-1" aria-label="Cerrar ficha">
-            <IconoCerrar tamano={17} />
+            <IconoCerrar tamano={20} />
           </button>
         </div>
 
@@ -338,8 +338,8 @@ function FichaVehiculo({ id, cerrar, alCambiar }: { id: string; cerrar: () => vo
           <section>
             <div className="flex items-center gap-2 mb-2">
               <div>
-                <h4 className="text-[11px] uppercase tracking-wider text-texto2 font-semibold">Mantenimientos</h4>
-                <p className="text-[11px] text-texto2">Programa periodos en los que la unidad no estará disponible.</p>
+                <h4 className="text-2xs uppercase tracking-wider text-texto2 font-semibold">Mantenimientos</h4>
+                <p className="text-2xs text-texto2">Programa periodos en los que la unidad no estará disponible.</p>
               </div>
               <Boton
                 type="button"
@@ -363,7 +363,7 @@ function FichaVehiculo({ id, cerrar, alCambiar }: { id: string; cerrar: () => vo
                 {mants.datos.map((m) => (
                   <li key={m.idMantenimiento} className="bg-bg border border-borde rounded-md px-3 py-2 text-xs">
                     <div className="flex items-center gap-2">
-                      <IconoMapaSvg forma="mantenimiento" tamano={18} />
+                      <IconoMapaSvg forma="mantenimiento" tamano={21} />
                       <span className="text-texto font-semibold">{m.tipo === 'PREVENTIVO' ? 'Preventivo' : 'Correctivo'}</span>
                       <span className="ml-auto"><Insignia texto={m.activo ? 'Vigente' : 'Cancelado'} tono={m.activo ? 'info' : 'neutro'} /></span>
                     </div>
@@ -387,8 +387,8 @@ function FichaVehiculo({ id, cerrar, alCambiar }: { id: string; cerrar: () => vo
           <section>
             <div className="flex items-center gap-2 mb-2">
               <div>
-                <h4 className="text-[11px] uppercase tracking-wider text-texto2 font-semibold">Averías</h4>
-                <p className="text-[11px] text-texto2">Registra una incidencia y resuélvela cuando la unidad vuelva a operar.</p>
+                <h4 className="text-2xs uppercase tracking-wider text-texto2 font-semibold">Averías</h4>
+                <p className="text-2xs text-texto2">Registra una incidencia y resuélvela cuando la unidad vuelva a operar.</p>
               </div>
               <Boton
                 type="button"
@@ -412,7 +412,7 @@ function FichaVehiculo({ id, cerrar, alCambiar }: { id: string; cerrar: () => vo
                 {averias.datos.map((a) => (
                   <li key={a.idIncidencia} className="bg-bg border border-borde rounded-md px-3 py-2 text-xs">
                     <div className="flex items-center gap-2">
-                      <IconoMapaSvg forma={obtenerFormaAveria(a.tipoAveria)} tamano={24} />
+                      <IconoMapaSvg forma={obtenerFormaAveria(a.tipoAveria)} tamano={28} />
                       <span className="text-texto font-semibold">{AVERIAS[a.tipoAveria].nombre}, {AVERIAS[a.tipoAveria].gravedad}</span>
                       <span className="ml-auto"><Insignia texto={a.activa ? 'Activa' : 'Resuelta'} tono={a.activa ? 'aviso' : 'ok'} /></span>
                     </div>
@@ -473,7 +473,7 @@ function FichaVehiculo({ id, cerrar, alCambiar }: { id: string; cerrar: () => vo
 function DatoVehiculo({ etiqueta, valor }: { etiqueta: string; valor: string }) {
   return (
     <div className="bg-bg border border-borde rounded-md px-2.5 py-2">
-      <div className="text-[10px] uppercase tracking-wide text-texto2">{etiqueta}</div>
+      <div className="text-2xs uppercase tracking-wide text-texto2">{etiqueta}</div>
       <div className="font-mono text-texto mt-0.5">{valor}</div>
     </div>
   );
@@ -490,7 +490,7 @@ function VistaAlmacenes() {
     <MarcoTabla titulo="Almacenes" cantidad={c.datos ? `${lista.length} almacenes` : null} recargar={c.recargar} cargando={c.cargando}>
       <EstadoConsulta error={c.error} cargando={c.cargando} vacio={lista.length === 0} recargar={c.recargar} />
       {lista.length > 0 && (
-        <table className="w-full text-[13px] border-collapse">
+        <table className="w-full text-xs border-collapse">
           <thead>
             <tr>
               <Th>Código</Th>
@@ -508,7 +508,7 @@ function VistaAlmacenes() {
                 <Td mono>{a.idAlmacen}</Td>
                 <Td>
                   <span className="inline-flex items-center gap-1.5">
-                    <IconoMapaSvg forma={a.tipo === 'CENTRAL' ? 'almacenCentral' : 'almacenIntermedio'} tamano={18} />
+                    <IconoMapaSvg forma={a.tipo === 'CENTRAL' ? 'almacenCentral' : 'almacenIntermedio'} tamano={21} />
                     {a.nombre}
                   </span>
                 </Td>
@@ -560,7 +560,7 @@ function VistaPedidos() {
       <EstadoConsulta error={consulta.error} cargando={consulta.cargando} vacio={lista.length === 0} recargar={consulta.recargar} />
       {lista.length > 0 && (
         <>
-          <table className="w-full text-[13px] border-collapse">
+          <table className="w-full text-xs border-collapse">
             <thead>
               <tr>
                 <Th>Pedido</Th>
@@ -707,7 +707,7 @@ function VistaBloqueos() {
         <EstadoConsulta error={c.error} cargando={c.cargando} vacio={visibles.length === 0} recargar={c.recargar} />
         {visibles.length > 0 && (
           <>
-            <table className="w-full text-[13px] border-collapse">
+            <table className="w-full text-xs border-collapse">
               <thead>
                 <tr>
                   <Th>Incidencia</Th>
@@ -858,7 +858,7 @@ function FormularioBloqueo({
         <div className="flex flex-wrap items-center gap-3 px-3 py-2.5 bg-panel border-b border-borde">
           <div className="min-w-0">
             <h3 className="text-sm font-semibold text-texto">Señala el tramo en el mapa</h3>
-            <p className="text-[11px] text-texto2 mt-0.5">
+            <p className="text-2xs text-texto2 mt-0.5">
               Haz clic en el punto inicial y continúa marcando el recorrido. Los siguientes puntos se ajustan automáticamente al eje horizontal o vertical más cercano.
             </p>
           </div>
@@ -893,7 +893,7 @@ function FormularioBloqueo({
           />
 
           <div className="flex flex-wrap items-center gap-2 mt-3 min-h-7">
-            <span className="text-[11px] uppercase tracking-wide text-texto2">Recorrido</span>
+            <span className="text-2xs uppercase tracking-wide text-texto2">Recorrido</span>
             {vertices.length === 0 ? (
               <span className="text-xs text-texto2">Aún no has marcado ningún punto.</span>
             ) : (
@@ -1088,7 +1088,7 @@ function MapaSeleccionBloqueo({
         )}
       </svg>
 
-      <div className="absolute left-2 top-2 pointer-events-none rounded bg-panel/95 border border-borde px-2 py-1 text-[11px] text-texto2 shadow">
+      <div className="absolute left-2 top-2 pointer-events-none rounded bg-panel/95 border border-borde px-2 py-1 text-2xs text-texto2 shadow">
         <span className="inline-flex items-center gap-1.5 mr-3"><span className="w-3 h-1 rounded bg-rojo" /> Existente</span>
         <span className="inline-flex items-center gap-1.5"><span className="w-3 h-1 rounded bg-mint" /> Nuevo</span>
       </div>

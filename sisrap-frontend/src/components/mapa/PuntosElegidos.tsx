@@ -26,8 +26,8 @@ export function PuntosElegidos({ puntos, unidos, valido }: {
       )}
       {puntos.map((p, i) => (
         <g key={i}>
-          <circle cx={p.x} cy={p.y} r={9} strokeWidth={2} className="fill-bg stroke-texto" />
-          <text x={p.x} y={p.y + 3.5} textAnchor="middle" fontSize={10} fontWeight={700} className="fill-texto">{i + 1}</text>
+          <circle cx={p.x} cy={p.y} r={11} strokeWidth={2} className="fill-bg stroke-texto" />
+          <text x={p.x} y={p.y + 4.5} textAnchor="middle" fontSize={13} fontWeight={700} className="fill-texto">{i + 1}</text>
         </g>
       ))}
     </svg>

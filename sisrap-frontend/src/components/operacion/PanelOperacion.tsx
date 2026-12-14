@@ -11,8 +11,8 @@ const PESTANAS: Array<{ id: PestanaPanel; titulo: string; Icono: ComponentType<{
   { id: 'indicadores', titulo: 'Indicadores', Icono: IconoIndicadores },
 ];
 
-const ANCHO_INICIAL = 372;
-const ANCHO_MINIMO = 320;
+const ANCHO_INICIAL = 440;
+const ANCHO_MINIMO = 360;
 const ANCHO_MAXIMO_VW = 45;
 
 const anchoValido = (valor: unknown) => typeof valor === 'number' && valor >= ANCHO_MINIMO;
@@ -42,8 +42,8 @@ export function PanelOperacion({
           id="contenido-panel-operacion"
           role="tabpanel"
           aria-label={abierta.titulo}
-          className="absolute inset-y-0 right-11 flex min-h-0 flex-col border-l border-borde bg-panel shadow-2xl lg:relative lg:right-auto lg:border-l-0 lg:shadow-none"
-          style={{ width: ancho, maxWidth: `min(calc(100vw - 44px), max(${ANCHO_MINIMO}px, ${ANCHO_MAXIMO_VW}vw))` }}
+          className="absolute inset-y-0 right-12 flex min-h-0 flex-col border-l border-borde bg-panel shadow-2xl lg:relative lg:right-auto lg:border-l-0 lg:shadow-none"
+          style={{ width: ancho, maxWidth: `min(calc(100vw - 48px), max(${ANCHO_MINIMO}px, ${ANCHO_MAXIMO_VW}vw))` }}
         >
           <BordeRedimensionable ancho={ancho} alCambiar={setAncho} />
           <header className="flex shrink-0 items-center justify-between border-b border-borde py-1.5 pl-3 pr-2">
@@ -55,7 +55,7 @@ export function PanelOperacion({
               title="Cerrar el panel"
               className="flex h-7 w-7 items-center justify-center rounded-md text-texto2 hover:bg-panel2 hover:text-texto"
             >
-              <IconoCerrar tamano={16} />
+              <IconoCerrar tamano={19} />
             </button>
           </header>
           {/* "relative": lo que se posiciona dentro se queda dentro y no agranda la página. */}
@@ -63,7 +63,7 @@ export function PanelOperacion({
         </section>
       )}
 
-      <div role="tablist" aria-orientation="vertical" aria-label="Secciones del panel" className="flex w-11 shrink-0 flex-col items-center gap-1 border-l border-borde py-2">
+      <div role="tablist" aria-orientation="vertical" aria-label="Secciones del panel" className="flex w-12 shrink-0 flex-col items-center gap-1 border-l border-borde py-2">
         {PESTANAS.map(({ id, titulo, Icono }) => {
           const activa = id === pestana;
           return (
@@ -76,11 +76,11 @@ export function PanelOperacion({
               aria-label={titulo}
               title={activa ? `Cerrar ${titulo.toLowerCase()}` : titulo}
               onClick={() => alCambiar(activa ? null : id)}
-              className={`flex h-9 w-9 items-center justify-center rounded-md border transition-colors ${
+              className={`flex h-10 w-10 items-center justify-center rounded-md border transition-colors ${
                 activa ? 'border-mint bg-mint/10 text-mint' : 'border-transparent text-texto2 hover:bg-panel2 hover:text-texto'
               }`}
             >
-              <Icono tamano={19} />
+              <Icono tamano={23} />
             </button>
           );
         })}

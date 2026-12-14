@@ -64,7 +64,7 @@ function Incumplimientos({ snapshot }: { snapshot: SnapshotSimulacion }) {
   const colapso = snapshot.escenario === 'COLAPSO_LOGISTICO';
   return (
     <section className="flex items-start gap-2 rounded-lg border border-rojo bg-rojo/10 p-3 text-rojo" aria-live="polite">
-      <IconoColapso tamano={22} />
+      <IconoColapso tamano={26} />
       <div>
         <h3 className="text-sm font-bold">{colapso ? 'Colapso logístico' : 'Incumplimiento de plazo registrado'}</h3>
         <p className="text-xs text-texto">
@@ -142,7 +142,7 @@ function RepartoFlota({ snapshot }: { snapshot: SnapshotSimulacion }) {
   return (
     <Bloque titulo="Trabajo por tipo de unidad">
       <RepartoPorTipo uso={uso} />
-      <p className="mt-1.5 text-[11px] leading-snug text-texto2">
+      <p className="mt-1.5 text-2xs leading-snug text-texto2">
         Desde el inicio de la corrida. Usadas: salieron al menos una vez.
       </p>
     </Bloque>
@@ -170,7 +170,7 @@ function UsoFlota({ snapshot }: { snapshot: SnapshotSimulacion }) {
           );
         })}
       </Tabla>
-      <p className="mt-1.5 text-[11px] leading-snug text-texto2">
+      <p className="mt-1.5 text-2xs leading-snug text-texto2">
         Uso acumulado: tiempo en ruta sobre el tiempo simulado de todas las unidades del tipo.
       </p>
     </Bloque>
@@ -216,7 +216,7 @@ function ComposicionFlota({ flota }: { flota: Consulta<VehiculoOperativo[]> }) {
               <tr key={tipo} className="text-right font-mono text-texto">
                 <td className="py-0.5 text-left font-sans">
                   <span className="inline-flex items-center gap-1">
-                    <IconoMapaSvg forma={tipo === 'AUTO' ? 'auto' : tipo === 'MOTO' ? 'moto' : 'bicicleta'} color={COLOR_TIPO[tipo]} tamano={18} />
+                    <IconoMapaSvg forma={tipo === 'AUTO' ? 'auto' : tipo === 'MOTO' ? 'moto' : 'bicicleta'} color={COLOR_TIPO[tipo]} tamano={21} />
                     {ETIQUETA_TIPO_PLURAL[tipo]}
                   </span>
                 </td>
@@ -239,7 +239,7 @@ function Incidencias({ snapshot, bloqueosCargados }: { snapshot: SnapshotSimulac
   return (
     <Bloque titulo="Incidencias">
       <Fila k="Bloqueos activos" v={formatoEntero(snapshot.bloqueosActivos)} />
-      {!bloqueosCargados && hayCorrida(snapshot) && <p className="text-[11px] text-texto2">Cargando el trazado de los bloqueos…</p>}
+      {!bloqueosCargados && hayCorrida(snapshot) && <p className="text-2xs text-texto2">Cargando el trazado de los bloqueos…</p>}
       {ORDEN_AVERIAS.map((tipo) => {
         const cantidad = averias.filter((a) => a.tipo === tipo).length;
         return <Fila key={tipo} k={`Averías tipo ${AVERIAS[tipo].numero}`} v={formatoEntero(cantidad)} claseValor={cantidad ? 'font-bold' : ''} />;
@@ -271,7 +271,7 @@ function Fila({ k, v, mono = true, claseValor = '' }: { k: string; v: string; mo
   return (
     <div className="flex items-baseline justify-between gap-3 py-0.5">
       <span className="text-texto2">{k}</span>
-      <span className={`text-right text-[13px] ${sinDato ? 'italic text-texto2' : `text-texto ${mono ? 'font-mono' : ''}`} ${claseValor}`}>{v}</span>
+      <span className={`text-right text-xs ${sinDato ? 'italic text-texto2' : `text-texto ${mono ? 'font-mono' : ''}`} ${claseValor}`}>{v}</span>
     </div>
   );
 }
@@ -303,7 +303,7 @@ function Enlace({ alPulsar, children }: { alPulsar: () => void; children: ReactN
 function Cifra({ etiqueta, valor, clase }: { etiqueta: string; valor: number; clase: string }) {
   return (
     <div className="rounded-md border border-borde bg-bg px-2 py-1.5">
-      <div className="text-[11px] text-texto2">{etiqueta}</div>
+      <div className="text-2xs text-texto2">{etiqueta}</div>
       <div className={`font-mono text-2xl font-bold ${clase}`}>{formatoEntero(valor)}</div>
     </div>
   );

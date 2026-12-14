@@ -121,7 +121,7 @@ export function RecorridosCorrida({ idSimulacion, almacenes }: { idSimulacion: n
                 <text x="1" y="49" fontSize="1.3" fill="#a7b6c9">0,0</text>
                 <text x="59" y="49" fontSize="1.3" fill="#a7b6c9">70 km →</text>
               </svg>
-              <p className="text-[11px] text-texto2 pt-2">Verde: inicio y almacenes · Línea gris: recorrido completo · Línea de color: hasta el instante seleccionado.</p>
+              <p className="text-2xs text-texto2 pt-2">Verde: inicio y almacenes · Línea gris: recorrido completo · Línea de color: hasta el instante seleccionado.</p>
             </div>
             <div className="rounded-lg bg-panel2 border border-borde p-3 space-y-2">
               <label htmlFor={`instante-${idSimulacion}`} className="flex flex-wrap justify-between gap-2 text-xs text-texto">

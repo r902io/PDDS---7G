@@ -30,7 +30,7 @@ function BotonNav({ activo, onClick, children }: { activo: boolean; onClick: () 
     <button
       onClick={onClick}
       aria-current={activo ? 'page' : undefined}
-      className={`min-h-8 rounded-md px-2.5 py-1.5 text-xs sm:text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-mint ${activo ? 'bg-mint/10 text-mint' : 'text-texto2 hover:bg-panel2 hover:text-texto'}`}
+      className={`min-h-8 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-mint ${activo ? 'bg-mint/10 text-mint' : 'text-texto2 hover:bg-panel2 hover:text-texto'}`}
     >
       {children}
     </button>

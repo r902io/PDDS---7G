@@ -22,7 +22,7 @@ export function RepartoPorTipo({ uso }: { uso: UsoTipo[] }) {
           <tr key={u.tipo} className="text-right font-mono text-texto">
             <td className="py-0.5 text-left font-sans">
               <span className="inline-flex items-center gap-1">
-                <IconoMapaSvg forma={FORMA[u.tipo]} color={COLOR_TIPO[u.tipo]} tamano={18} />
+                <IconoMapaSvg forma={FORMA[u.tipo]} color={COLOR_TIPO[u.tipo]} tamano={21} />
                 {ETIQUETA_TIPO_PLURAL[u.tipo]}
               </span>
             </td>

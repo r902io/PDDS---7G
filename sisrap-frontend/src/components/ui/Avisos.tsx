@@ -16,7 +16,7 @@ export function ErrorCarga({
   return (
     <div role="alert" className={`flex items-start gap-2 border border-rojo/60 bg-rojo/10 rounded-md px-3 py-2 text-xs ${className}`}>
       <span className="text-rojo mt-0.5 shrink-0">
-        <IconoAlerta tamano={16} />
+        <IconoAlerta tamano={19} />
       </span>
       <div className="flex-1 min-w-0">
         <p className="font-semibold text-rojo">{titulo}</p>
@@ -27,7 +27,7 @@ export function ErrorCarga({
           onClick={reintentar}
           className="shrink-0 flex items-center gap-1 border border-borde rounded px-2 py-1 text-texto hover:border-texto2"
         >
-          <IconoRecargar tamano={13} /> Reintentar
+          <IconoRecargar tamano={16} /> Reintentar
         </button>
       )}
     </div>
@@ -39,7 +39,7 @@ export function Nota({ children, tono = 'info', className = '' }: { children: Re
   const clase = tono === 'aviso' ? 'border-ambar text-ambar' : 'border-azul text-texto2';
   return (
     <div className={`flex items-start gap-2 border-l-2 pl-2.5 py-0.5 text-xs leading-relaxed ${clase} ${className}`}>
-      <span className="mt-0.5 shrink-0">{tono === 'aviso' ? <IconoAlerta tamano={14} /> : <IconoInfo tamano={14} />}</span>
+      <span className="mt-0.5 shrink-0">{tono === 'aviso' ? <IconoAlerta tamano={17} /> : <IconoInfo tamano={17} />}</span>
       <div>{children}</div>
     </div>
   );

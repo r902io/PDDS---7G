@@ -57,7 +57,7 @@ export const MapaCiudad = memo(function MapaCiudad(props: Props) {
 
 function MapaCiudadCanvas(props: Props) {
     const { registro } = props;
-    const { canvasRef, rutasCanvasRef, vehiculosCanvasRef, almacenesCanvasRef, hover, cursorKm, zoom, proyectarPunto, encuadrar, acercar, alejar, manejadores } = useMapCanvas({
+    const { canvasRef, rutasCanvasRef, vehiculosCanvasRef, almacenesCanvasRef, hover, cursorKm, zoom, encuadrado, proyectarPunto, encuadrar, acercar, alejar, manejadores } = useMapCanvas({
         ...props,
         rutasDestacadas: props.rutasDestacadas ?? SIN_RUTAS,
         modoCapturaCoordenada: registro.capturando,
@@ -82,6 +82,7 @@ function MapaCiudadCanvas(props: Props) {
 
             <ControlesMapa
                 zoom={zoom}
+                encuadrado={encuadrado}
                 encuadrar={encuadrar}
                 acercar={acercar}
                 alejar={alejar}
@@ -130,7 +131,7 @@ function Tooltip({
     const reloj = useSimulacion().snapshot?.relojSimulado ?? null;
     const estilo = { left: x + 14, top: y + 14 };
     const clase =
-        'absolute z-30 pointer-events-none max-w-[300px] bg-[#0d1729] border border-mint rounded-lg px-3 py-2 text-xs shadow-2xl';
+        'absolute z-30 pointer-events-none max-w-[350px] bg-[#0d1729] border border-mint rounded-lg px-3 py-2 text-xs shadow-2xl';
 
     if (objetivo.tipo === 'vehiculo') {
         const v = vehiculos.find((u) => u.idVehiculo === objetivo.id);

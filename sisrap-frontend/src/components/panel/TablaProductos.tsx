@@ -17,11 +17,11 @@ export function TablaProductos({ datos, fechaReloj, pedidoResaltado, alResaltar,
     <>
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-md border border-borde">
         {datos.totalProductos === 0 ? (
-          <p className="px-2 py-3 text-center text-[11px] text-texto2">No hay productos que cumplan el filtro.</p>
+          <p className="px-2 py-3 text-center text-2xs text-texto2">No hay productos que cumplan el filtro.</p>
         ) : (
-          <table className="w-full border-collapse text-[11px]">
+          <table className="w-full border-collapse text-xs">
             <thead>
-              <tr className="text-left text-[10px] text-texto2">
+              <tr className="text-left text-2xs text-texto2">
                 {['Producto', 'Pedido', 'Unidad', 'Destino'].map((t) => (
                   <th key={t} className="sticky top-0 border-b border-borde bg-panel px-1.5 py-1 font-semibold">{t}</th>
                 ))}
@@ -55,7 +55,7 @@ export function TablaProductos({ datos, fechaReloj, pedidoResaltado, alResaltar,
         )}
       </div>
       {paginas > 1 && (
-        <nav aria-label="Páginas de productos" className="flex shrink-0 items-center justify-between text-[11px] text-texto2">
+        <nav aria-label="Páginas de productos" className="flex shrink-0 items-center justify-between text-2xs text-texto2">
           <BotonPagina disabled={pagina === 0} onClick={() => alCambiarPagina(pagina - 1)}>Anterior</BotonPagina>
           <span>Página {formatoEntero(pagina + 1)} de {formatoEntero(paginas)}</span>
           <BotonPagina disabled={pagina + 1 >= paginas} onClick={() => alCambiarPagina(pagina + 1)}>Siguiente</BotonPagina>

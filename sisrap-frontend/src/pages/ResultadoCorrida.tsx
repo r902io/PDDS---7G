@@ -22,33 +22,33 @@ const PRESENTACION: Record<
   COMPLETADA: {
     titulo: 'Corrida completada',
     clase: 'border-mint bg-mint/10 text-mint',
-    icono: <IconoCorrecto tamano={34} />,
+    icono: <IconoCorrecto tamano={37} />,
     descripcion: 'El escenario alcanzó su condición de término sin ningún pedido fuera de plazo.',
   },
   COMPLETADA_CON_INCIDENCIAS: {
     titulo: 'Período completado con incumplimientos',
     clase: 'border-rojo bg-rojo/10 text-rojo',
-    icono: <IconoColapso tamano={34} />,
+    icono: <IconoColapso tamano={37} />,
     descripcion: 'La corrida terminó por alcanzar su período programado. Se registró al menos un incumplimiento durante la operación.',
   },
   COLAPSO: {
     titulo: 'Colapso logístico',
     clase: 'border-rojo bg-rojo/10 text-rojo',
-    icono: <IconoColapso tamano={34} />,
+    icono: <IconoColapso tamano={37} />,
     descripcion:
       'Se detectó el primer pedido que no se entregó dentro de su plazo. Según las reglas del caso, ese primer incumplimiento es el colapso logístico.',
   },
   ERROR: {
     titulo: 'Detenida por error o falta de datos',
     clase: 'border-ambar bg-ambar/10 text-ambar',
-    icono: <IconoAlerta tamano={34} />,
+    icono: <IconoAlerta tamano={37} />,
     descripcion:
       'La corrida no pudo continuar. No es un colapso logístico: ocurrió un error o faltan datos necesarios para continuar.',
   },
   DETENIDA_MANUAL: {
     titulo: 'Corrida detenida manualmente',
     clase: 'border-texto2 bg-panel2 text-texto',
-    icono: <IconoDetener tamano={30} />,
+    icono: <IconoDetener tamano={35} />,
     descripcion: 'La sesión controladora detuvo la corrida antes de su condición de término.',
   },
 };
@@ -71,7 +71,7 @@ export function ResultadoCorrida() {
   if (!hayCorrida(snapshot)) {
     return (
       <Centro>
-        <IconoInfo tamano={30} />
+        <IconoInfo tamano={35} />
         <h1 className="text-xl font-semibold text-texto">Aún no hay resultados</h1>
         <p className="text-sm text-texto2">Todavía no se ha registrado una corrida.</p>
         <Boton onClick={() => navegar({ nombre: 'selector' })}>Elegir escenario</Boton>
@@ -83,7 +83,7 @@ export function ResultadoCorrida() {
     return (
       <Centro>
         <span className="text-azul">
-          <IconoInfo tamano={30} />
+          <IconoInfo tamano={35} />
         </span>
         <h1 className="text-xl font-semibold text-texto">La corrida sigue en curso</h1>
         <p className="text-sm text-texto2">El resultado estará disponible cuando termine.</p>
@@ -105,7 +105,7 @@ export function ResultadoCorrida() {
         <div className={`border-2 rounded-xl p-5 flex items-start gap-4 ${pres.clase}`} role="status">
           <span className="shrink-0">{pres.icono}</span>
           <div>
-            <p className="text-[11px] uppercase tracking-wider text-texto2">Resultado de la corrida</p>
+            <p className="text-2xs uppercase tracking-wider text-texto2">Resultado de la corrida</p>
             <h1 className="text-2xl font-bold">{pres.titulo}</h1>
             <p className="text-sm text-texto mt-1 leading-relaxed">{pres.descripcion}</p>
             {snapshot.mensaje && (
