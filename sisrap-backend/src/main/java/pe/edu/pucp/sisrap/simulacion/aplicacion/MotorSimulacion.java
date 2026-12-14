@@ -1630,9 +1630,9 @@ public class MotorSimulacion {
             mensajeEstado = solucion.getPedidosNoAsignados().isEmpty()
                     ? "No hubo rutas nuevas"
                     : "Hay pedidos pendientes sin vehículo/ruta físicamente factible";
-            // No fijar la firma de un ciclo vacío: permite volver a intentar
-            // cuando el reloj avance y cambie la disponibilidad/plazo.
-            firmaUltimaPlanificacion = null;
+            // La firma se conserva: cambia sola cada 2 minutos simulados y cuando varían
+            // los pedidos, la flota o las vías. Sin ella, un pedido que nadie puede atender
+            // repetiría el mismo cálculo en cada evento y atrasaría el reloj.
             proximaPlanificacionVirtual = reloj.plusMinutes(INTERVALO_REINTENTO_PENDIENTES_MIN);
             return;
         }
@@ -2344,7 +2344,9 @@ public class MotorSimulacion {
                 plan.posicion = siguiente;
                 registrarAvanceDesdeSalida(plan);
                 if (plan.reoptimizarEnSiguienteNodo) {
-                    plan.reoptimizarEnSiguienteNodo = false; programarPlanificacionInmediata();
+                    // Solo se reordena esta ruta: para los pedidos pendientes no cambió nada.
+                    plan.reoptimizarEnSiguienteNodo = false;
+                    proximaPlanificacionVirtual = reloj;
                 }
                 indicadores.registrarTramo(plan.idVehiculo, plan.distanciaNodoKm);
                 LocalDateTime finMovimiento = instanteEvento(plan);
