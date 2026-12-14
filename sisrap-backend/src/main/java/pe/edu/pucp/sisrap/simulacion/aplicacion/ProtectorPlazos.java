@@ -28,13 +28,20 @@ import pe.edu.pucp.sisrap.pedido.dominio.Pedido;
  */
 public final class ProtectorPlazos {
     private static final Logger LOG = LoggerFactory.getLogger(ProtectorPlazos.class);
-    /** Presupuesto acotado para aprovechar vehículos que el GA no alcanzó a explorar. */
-    private static final long PRESUPUESTO_COBERTURA_NS = 180_000_000L;
+    /** Presupuesto por defecto para conservar compatibilidad con los llamadores existentes. */
+    private static final long PRESUPUESTO_COBERTURA_MS = 180L;
 
     private ProtectorPlazos() { }
 
     public static Solucion proteger(ContextoPlanificacion contexto, Solucion solucion,
                                     FuncionObjetivo objetivo, long semilla) {
+        return proteger(contexto, solucion, objetivo, semilla, PRESUPUESTO_COBERTURA_MS);
+    }
+
+    /** Permite repartir un presupuesto adaptativo entre GA y cobertura determinista. */
+    public static Solucion proteger(ContextoPlanificacion contexto, Solucion solucion,
+                                    FuncionObjetivo objetivo, long semilla,
+                                    long presupuestoCoberturaMs) {
         objetivo.actualizarContexto(contexto);
 
         ArrayList<Ruta> rutas = new ArrayList<>(solucion.getRutas().stream()
@@ -88,13 +95,15 @@ public final class ProtectorPlazos {
         // El GA trabaja con un presupuesto deliberadamente corto para no frenar
         // el reloj. Esta segunda pasada determinista intenta completar la cobertura
         // puntual con vehículos que aún no fueron utilizados, sin relajar el SLA.
-        protegida = completarCoberturaPuntual(contexto, protegida, objetivo);
+        protegida = completarCoberturaPuntual(contexto, protegida, objetivo,
+                Math.max(20L, Math.min(400L, presupuestoCoberturaMs)));
         objetivo.calcular(protegida);
         return protegida;
     }
 
     private static Solucion completarCoberturaPuntual(
-            ContextoPlanificacion contexto, Solucion base, FuncionObjetivo objetivo) {
+            ContextoPlanificacion contexto, Solucion base, FuncionObjetivo objetivo,
+            long presupuestoCoberturaMs) {
         Set<Long> pedidosCubiertos = new HashSet<>();
         Set<String> vehiculosUsados = new HashSet<>();
         Map<String, Integer> consumoPorAlmacen = new HashMap<>();
@@ -137,7 +146,7 @@ public final class ProtectorPlazos {
 
         List<Ruta> rutasAdicionales = ConstructorVoraz.crearRutasVacias(contextoCobertura);
         List<Pedido> noAsignados = new ArrayList<>();
-        long finBusqueda = System.nanoTime() + PRESUPUESTO_COBERTURA_NS;
+        long finBusqueda = System.nanoTime() + presupuestoCoberturaMs * 1_000_000L;
         ConstructorVoraz.insertarPedidos(
                 rutasAdicionales,
                 ConstructorVoraz.ordenarPorUrgencia(contextoCobertura),

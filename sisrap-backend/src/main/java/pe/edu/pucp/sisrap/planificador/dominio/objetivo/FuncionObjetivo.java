@@ -27,6 +27,7 @@ import pe.edu.pucp.sisrap.planificador.dominio.modelo.Solucion;
  */
 public final class FuncionObjetivo {
     private static final double EPSILON = 1e-9;
+    private static final double MARGEN_PREVENTIVO_HORAS = 15.0 / 60.0;
     // solucion.valor_funcion_objetivo se almacena como DECIMAL(14,4):
     // el máximo positivo es 9,999,999,999.9999. Mantener el indicador
     // penalizado por debajo de ese límite evita que un plan no factible
@@ -343,7 +344,21 @@ public final class FuncionObjetivo {
         c = Double.compare(a.getValorR(), b.getValorR());
         if (c != 0) return c;
 
+        // Entre planes con la misma cobertura puntual, primero evita que la
+        // holgura mínima quede en zona de riesgo. Superado el margen preventivo,
+        // la decisión vuelve al costo de transporte.
+        c = Double.compare(deficitMargenPreventivo(a), deficitMargenPreventivo(b));
+        if (c != 0) return c;
+
         return Double.compare(a.getCostoTransporte(), b.getCostoTransporte());
+    }
+
+
+    private static double deficitMargenPreventivo(Solucion solucion) {
+        double margen = solucion.getHolguraMinimaHoras();
+        if (margen == Double.POSITIVE_INFINITY) return 0.0;
+        if (!Double.isFinite(margen)) return MAX_DELAY_SCORE;
+        return Math.max(0.0, MARGEN_PREVENTIVO_HORAS - margen);
     }
 
     /** Energía local para recocido simulado respetando el orden lexicográfico. */

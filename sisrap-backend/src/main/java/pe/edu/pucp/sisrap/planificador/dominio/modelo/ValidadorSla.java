@@ -7,6 +7,10 @@ package pe.edu.pucp.sisrap.planificador.dominio.modelo;
  */
 public final class ValidadorSla {
     private static final double TOLERANCIA_HORAS = 1.0e-9;
+    /** Margen preventivo antes de solicitar una replanificación. */
+    public static final double MARGEN_PREVENTIVO_HORAS = 15.0 / 60.0;
+    /** Umbral de atención urgente para pedidos comprometidos. */
+    public static final double MARGEN_CRITICO_HORAS = 5.0 / 60.0;
 
     private ValidadorSla() { }
 
@@ -45,6 +49,17 @@ public final class ValidadorSla {
 
     public static boolean cumplePlazos(Ruta ruta) {
         return evaluar(ruta).cumpleTodos();
+    }
+
+    public static double holguraMinimaHoras(Ruta ruta) {
+        return evaluar(ruta).holguraMinimaHoras();
+    }
+
+    /** Solo indica necesidad de prevención; una holgura pequeña no es incumplimiento. */
+    public static boolean requierePrevencion(Ruta ruta) {
+        Resultado resultado = evaluar(ruta);
+        return resultado.pedidosTardios() > 0
+                || resultado.holguraMinimaHoras() <= MARGEN_PREVENTIVO_HORAS;
     }
 
     public static boolean cumpleRutaOperativa(Ruta ruta) {
