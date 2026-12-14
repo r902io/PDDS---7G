@@ -9,7 +9,7 @@ import { useConsulta } from '../hooks/useConsulta';
 import { usePantallaCompleta } from '../hooks/usePantallaCompleta';
 import { useRegistroEnMapa } from '../hooks/useRegistroEnMapa';
 import { useRutasEnvio } from '../hooks/useRutasEnvio';
-import type { Seleccion } from '../hooks/useMapaOperacion';
+import { mismaSeleccion, type Enfoque, type Seleccion } from '../hooks/useMapaOperacion';
 import { MapaCiudad } from '../components/mapa/MapaCiudad';
 import { PanelDetalle } from '../components/mapa/PanelDetalle';
 import { RegistrarEnMapaModal, type TipoRegistro } from '../components/mapa/RegistrarEnMapaModal';
@@ -75,16 +75,31 @@ function Operacion({ contenedor }: { contenedor: RefObject<HTMLDivElement | null
   const [canalReloj] = useState(crearCanalReloj);
 
   const [seleccion, setSeleccion] = useState<Seleccion>(null);
-  const alternarSeleccion = useCallback((siguiente: Seleccion) => {
-    setSeleccion((actual) => {
-      if (!actual || !siguiente || actual.tipo !== siguiente.tipo) return siguiente;
-      const igual = actual.tipo === 'nodo' && siguiente.tipo === 'nodo'
-        ? actual.x === siguiente.x && actual.y === siguiente.y
-        : 'id' in actual && 'id' in siguiente && actual.id === siguiente.id;
-      return igual ? null : siguiente;
-    });
+  const seleccionActual = useRef<Seleccion>(null);
+  seleccionActual.current = seleccion;
+  /** Lo último elegido en una lista: el mapa lo trae a la vista. */
+  const [enfoque, setEnfoque] = useState<Enfoque | null>(null);
+  /** Cuenta las selecciones hechas en el mapa: la lista va hasta esa fila. */
+  const [seleccionDelMapa, setSeleccionDelMapa] = useState(0);
+
+  /** Elegir lo que ya estaba seleccionado lo suelta. */
+  const alternarSeleccion = useCallback((siguiente: Seleccion): Seleccion => {
+    const resultado = mismaSeleccion(seleccionActual.current, siguiente) ? null : siguiente;
+    setSeleccion(resultado);
+    return resultado;
   }, []);
-  const seleccionarVehiculo = useCallback((id: string) => alternarSeleccion({ tipo: 'vehiculo', id }), [alternarSeleccion]);
+  const seleccionarEnMapa = useCallback((siguiente: Seleccion) => {
+    const elegido = alternarSeleccion(siguiente);
+    if (elegido?.tipo !== 'vehiculo' && elegido?.tipo !== 'almacen') return;
+    // Con el panel cerrado basta el detalle sobre el mapa.
+    setPestana((abierta) => abierta && (elegido.tipo === 'vehiculo' ? 'unidades' : 'almacenes'));
+    setSeleccionDelMapa((n) => n + 1);
+  }, [alternarSeleccion]);
+  const seleccionarEnLista = useCallback((siguiente: Seleccion) => {
+    const elegido = alternarSeleccion(siguiente);
+    if (elegido?.tipo === 'vehiculo' || elegido?.tipo === 'almacen') setEnfoque({ tipo: elegido.tipo, id: elegido.id });
+  }, [alternarSeleccion]);
+  const seleccionarVehiculo = useCallback((id: string) => seleccionarEnLista({ tipo: 'vehiculo', id }), [seleccionarEnLista]);
   // Al elegir puntos el detalle taparía parte del mapa.
   const registro = useRegistroEnMapa(() => setSeleccion(null));
 
@@ -109,8 +124,6 @@ function Operacion({ contenedor }: { contenedor: RefObject<HTMLDivElement | null
 
   const controlFiltros = useFiltrosOperacion();
   const { filtros } = controlFiltros;
-  // Lo seleccionado puede quedar oculto por el filtro: el detalle se cierra con él.
-  useEffect(() => setSeleccion(null), [filtros]);
   const vehiculoVisible = useCallback((v: VehiculoSnapshot) => {
     const tipo = tipoDesdeCodigo(v.idVehiculo);
     return (!tipo || filtros.tiposVehiculo.includes(tipo))
@@ -165,6 +178,15 @@ function Operacion({ contenedor }: { contenedor: RefObject<HTMLDivElement | null
     () => (almacenes.datos ?? SIN_ALMACENES).filter((a) => esAlmacenVisible(a, filtros.semaforoAlmacenes, rangosAlmacenes)),
     [almacenes.datos, filtros.semaforoAlmacenes, rangosAlmacenes]
   );
+  // Si el filtro del mapa oculta lo seleccionado, el detalle se cierra con él.
+  const visibles = useRef({ vehiculosVisibles, almacenesVisibles });
+  visibles.current = { vehiculosVisibles, almacenesVisibles };
+  useEffect(() => setSeleccion((actual) => {
+    if (actual?.tipo === 'vehiculo') return visibles.current.vehiculosVisibles.some((v) => v.idVehiculo === actual.id) ? actual : null;
+    if (actual?.tipo === 'almacen') return visibles.current.almacenesVisibles.some((a) => a.idAlmacen === actual.id) ? actual : null;
+    return actual?.tipo === 'pedido' ? actual : null;
+  }), [filtros]);
+
   const anchoKm = mapa.datos?.anchoKm ?? CIUDAD_ENUNCIADO.anchoKm;
   const altoKm = mapa.datos?.altoKm ?? CIUDAD_ENUNCIADO.altoKm;
   const dimensiones = useMemo(() => ({ anchoKm, altoKm }), [anchoKm, altoKm]);
@@ -204,7 +226,8 @@ function Operacion({ contenedor }: { contenedor: RefObject<HTMLDivElement | null
           pedidos={pedidos.datos ?? SIN_PEDIDOS}
           bloqueos={bloqueosActivos}
           seleccion={seleccion}
-          alSeleccionar={alternarSeleccion}
+          alSeleccionar={seleccionarEnMapa}
+          enfoque={enfoque}
           atenuado={corrida && !datosVigentes}
           animar={snapshot.estado === 'EJECUTANDO'}
           rutasDestacadas={rutasDestacadas}
@@ -246,7 +269,7 @@ function Operacion({ contenedor }: { contenedor: RefObject<HTMLDivElement | null
             pedidos={pedidos.datos ?? SIN_PEDIDOS}
             catalogo={flota.datos}
             almacenes={almacenes.datos ?? SIN_ALMACENES}
-            alSeleccionar={alternarSeleccion}
+            alSeleccionar={seleccionarEnMapa}
           />
         )}
       </main>
@@ -259,6 +282,7 @@ function Operacion({ contenedor }: { contenedor: RefObject<HTMLDivElement | null
             reloj={snapshot.relojSimulado}
             idSeleccionado={seleccion?.tipo === 'vehiculo' ? seleccion.id : null}
             alSeleccionar={seleccionarVehiculo}
+            seleccionDelMapa={seleccionDelMapa}
           />
         )}
         {pestana === 'almacenes' && (
@@ -268,7 +292,8 @@ function Operacion({ contenedor }: { contenedor: RefObject<HTMLDivElement | null
               pedidos={pedidos.datos ?? SIN_PEDIDOS}
               relojSimulado={snapshot.relojSimulado}
               seleccion={seleccion}
-              alSeleccionar={alternarSeleccion}
+              alSeleccionar={seleccionarEnLista}
+              seleccionDelMapa={seleccionDelMapa}
               niveles={filtros.semaforoAlmacenes}
               alternarNivel={(nivel) => controlFiltros.alternar('semaforoAlmacenes', nivel)}
             />

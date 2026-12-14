@@ -1,12 +1,14 @@
 import { useRangosSemaforo, clasificarVehiculo, filtrarPorRangos } from '../../estado/SemaforoVehiculos';
-import { memo, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { VehiculoSnapshot } from '../../types/api';
 import { etiquetaAveria } from '../../utilitarios/averias';
 import { InsigniaAveria } from '../averias/InsigniaAveria';
+import { AvisoOculto } from './AvisoOculto';
 import { BotonesSemaforo, BotonesTipoUnidad } from './BotonesSemaforo';
 import type { SemaforoFiltro } from '../../types/api';
 import { usePreferencia } from '../../hooks/usePreferencia';
 import { formatoDecimal, formatoEntero, formatoHora, partesFechaHora } from '../../utilitarios/formato';
+import { desplazarEnLista } from '../../utilitarios/desplazar';
 import { COLOR_SEMAFORO, describirNivel } from '../../utilitarios/semaforo';
 import {
   CAMPOS_ORDEN_UNIDADES,
@@ -17,6 +19,7 @@ import {
   ocupacionVehiculo,
   valorBusqueda,
   RANGOS_DISTANCIA_KM,
+  tipoDesdeCodigo,
   FILTROS_LISTA_UT_INICIAL,
   type CampoOrdenUnidad,
   type SentidoOrden,
@@ -35,6 +38,8 @@ interface Props {
   reloj: string | null;
   idSeleccionado: string | null;
   alSeleccionar: (id: string) => void;
+  /** Cambia con cada selección hecha en el mapa: la lista va hasta la fila de esa unidad. */
+  seleccionDelMapa: number;
 }
 
 interface Orden {
@@ -72,7 +77,7 @@ function filtrosValidos(valor: unknown): boolean {
 }
 
 
-export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaReloj, reloj, idSeleccionado, alSeleccionar }: Props) {
+export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaReloj, reloj, idSeleccionado, alSeleccionar, seleccionDelMapa }: Props) {
   const rangos = useRangosSemaforo();
   const [orden, setOrden] = usePreferencia<Orden>('sisrap.lista-unidades.orden', ORDEN_INICIAL, ordenValido);
   const [filtros, setFiltros] = usePreferencia<FiltrosListaUT>('sisrap.lista-unidades.filtros', FILTROS_LISTA_UT_INICIAL, filtrosValidos);
@@ -89,23 +94,40 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
   // Los filtros permanentes y la búsqueda por distancia/minutos reducen la lista.
   // La tabla conserva un contenedor con scroll para no desbordar el panel izquierdo.
   const filas = useMemo(() => {
-    let resultado = filtrarPorRangos(vehiculos, filtros, rangos);
-
-    if (busquedaActiva) {
-      resultado = resultado.filter((v) => {
-        const valor = valorBusqueda(v, busqueda.criterio, busqueda.referencia, reloj);
-        if (valor == null) return false;
-        if (minValido && valor < min!) return false;
-        if (maxValido && valor > max!) return false;
-        return true;
-      });
-    }
-
-    return ordenarUnidades(resultado, orden.campo, orden.sentido);
+    const coincide = (v: VehiculoSnapshot) => {
+      const valor = valorBusqueda(v, busqueda.criterio, busqueda.referencia, reloj);
+      return valor != null && (!minValido || valor >= min!) && (!maxValido || valor <= max!);
+    };
+    const filtradas = filtrarPorRangos(vehiculos, filtros, rangos);
+    return ordenarUnidades(busquedaActiva ? filtradas.filter(coincide) : filtradas, orden.campo, orden.sentido);
   }, [
     vehiculos, filtros, rangos, orden.campo, orden.sentido,
     busqueda.criterio, busqueda.referencia, reloj, min, max, minValido, maxValido, busquedaActiva,
   ]);
+
+  const tabla = useRef<HTMLDivElement | null>(null);
+  const filaSeleccionada = useRef<HTMLTableRowElement | null>(null);
+  const [vecesMostrada, setVecesMostrada] = useState(0);
+  // Solo al elegir en el mapa, al abrir la pestaña o al pedir mostrarla: las filas
+  // cambian de orden con la corrida y la lista no debe moverse sola.
+  useEffect(() => desplazarEnLista(tabla.current, filaSeleccionada.current), [seleccionDelMapa, vecesMostrada]);
+
+  const oculta = idSeleccionado != null && !filas.some((v) => v.idVehiculo === idSeleccionado)
+    ? vehiculos.find((v) => v.idVehiculo === idSeleccionado) : undefined;
+  /** Cambia solo los filtros que la excluyen; los demás se conservan. */
+  const mostrarOculta = (v: VehiculoSnapshot) => {
+    const tipo = tipoDesdeCodigo(v.idVehiculo);
+    const nivel = clasificarVehiculo(v, rangos);
+    const nuevos: FiltrosListaUT = {
+      ...filtros,
+      tipos: tipo && !filtros.tipos.includes(tipo) ? [...filtros.tipos, tipo] : filtros.tipos,
+      semaforos: filtros.semaforos.includes(nivel) ? filtros.semaforos : [...filtros.semaforos, nivel],
+    };
+    if (filtrarPorRangos([v], nuevos, rangos).length === 0) nuevos.rangosKm = [];
+    setFiltros(nuevos);
+    if (busquedaActiva) setBusqueda({ ...busqueda, min: '', max: '' });
+    setVecesMostrada((n) => n + 1);
+  };
 
   const alOrdenar = (campo: CampoOrdenUnidad) => {
     const invertir = orden.campo === campo && orden.sentido === 'asc';
@@ -113,21 +135,18 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
   };
 
   const alternarTipo = (tipo: TipoVehiculo) => {
-    if (idSeleccionado) alSeleccionar(idSeleccionado);
     setFiltros({
       ...filtros,
       tipos: filtros.tipos.includes(tipo) ? filtros.tipos.filter((t) => t !== tipo) : [...filtros.tipos, tipo],
     });
   };
   const alternarSemaforo = (s: SemaforoFiltro) => {
-    if (idSeleccionado) alSeleccionar(idSeleccionado);
     setFiltros({
       ...filtros,
       semaforos: filtros.semaforos.includes(s) ? filtros.semaforos.filter((x) => x !== s) : [...filtros.semaforos, s],
     });
   };
   const alternarRango = (id: RangoDistanciaId) => {
-    if (idSeleccionado) alSeleccionar(idSeleccionado);
     setFiltros({
       ...filtros,
       rangosKm: filtros.rangosKm.includes(id) ? filtros.rangosKm.filter((x) => x !== id) : [...filtros.rangosKm, id],
@@ -137,7 +156,7 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
   const unidadMin = busqueda.criterio === 'MINUTOS' ? 'min' : 'km';
 
   return (
-    <div className="h-full min-h-0 flex flex-col gap-2" onChangeCapture={() => { if (idSeleccionado) alSeleccionar(idSeleccionado); }}> 
+    <div className="h-full min-h-0 flex flex-col gap-2">
       <div className="shrink-0 bg-panel2/70 border border-borde rounded-md p-2 space-y-1.5">
         <span className="text-[10px] font-bold text-texto2 block">BUSCAR POR DISTANCIA</span>
         <div className="flex flex-wrap gap-1">
@@ -202,7 +221,7 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
       <div className="shrink-0 bg-panel2/70 border border-borde rounded-md">
         <button
           type="button"
-          onClick={() => { setMostrarFiltros((v) => !v); if (idSeleccionado) alSeleccionar(idSeleccionado); }}
+          onClick={() => setMostrarFiltros((v) => !v)}
           aria-expanded={mostrarFiltros}
           className="w-full flex items-center justify-between px-2 py-1.5 text-[10px] font-bold text-texto2"
         >
@@ -260,7 +279,11 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
       </div>
 
       
-      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain border border-borde rounded-md">
+      {oculta && (
+        <AvisoOculto nombre={oculta.idVehiculo} motivo="los filtros de esta lista la ocultan" mostrar={() => mostrarOculta(oculta)} />
+      )}
+      {/* Sin anclaje: al reordenarse las filas, el navegador movería la lista detrás de una de ellas. */}
+      <div ref={tabla} className="flex-1 min-h-0 overflow-y-auto overscroll-contain [overflow-anchor:none] border border-borde rounded-md">
         <table className="w-full table-fixed text-[11px] border-collapse">
           <thead>
             <tr>
@@ -300,10 +323,12 @@ export const ListaVehiculos = memo(function ListaVehiculos({ vehiculos, fechaRel
                 return (
                   <tr
                     key={v.idVehiculo}
+                    ref={seleccionada ? filaSeleccionada : undefined}
+                    aria-selected={seleccionada}
                     onClick={() => alSeleccionar(v.idVehiculo)}
                     title={`${v.idVehiculo}, ${etiquetaEstadoVehiculo(v.estado)}. Clic para ubicarla en el mapa.`}
                     className={`cursor-pointer border-b border-borde/50 last:border-b-0 hover:bg-panel ${
-                      seleccionada ? 'bg-panel outline outline-1 -outline-offset-1 outline-mint' : ''
+                      seleccionada ? 'bg-mint/15 outline outline-1 -outline-offset-1 outline-mint' : ''
                     }`}
                   >
                     <td className="px-1 py-1 align-top">

@@ -1,10 +1,12 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AlmacenOperativo, PedidoOperativo, SemaforoFiltro } from '../../types/api';
 import { useRangosAlmacenes } from '../../estado/SemaforoVehiculos';
 import type { Seleccion } from '../../hooks/useMapaOperacion';
 import { clasificarAlmacen, esAlmacenVisible, esIlimitado } from '../../utilitarios/almacenes';
 import { formatoEntero } from '../../utilitarios/formato';
 import { COLOR_SEMAFORO, NOMBRE_NIVEL } from '../../utilitarios/semaforo';
+import { desplazarEnLista } from '../../utilitarios/desplazar';
+import { AvisoOculto } from './AvisoOculto';
 import { BotonesSemaforo } from './BotonesSemaforo';
 
 type Categoria = 'POR_SALIR' | 'ENTREGADOS' | 'TRANSITO';
@@ -40,9 +42,11 @@ interface Props {
   /** Niveles visibles: es el mismo filtro que el de la ventana del mapa. */
   niveles: SemaforoFiltro[];
   alternarNivel: (nivel: SemaforoFiltro) => void;
+  /** Cambia con cada selección hecha en el mapa: la lista va hasta la tarjeta de ese almacén. */
+  seleccionDelMapa: number;
 }
 
-export function ListaAlmacenes({ almacenes, pedidos, relojSimulado, seleccion, alSeleccionar, niveles, alternarNivel }: Props) {
+export function ListaAlmacenes({ almacenes, pedidos, relojSimulado, seleccion, alSeleccionar, niveles, alternarNivel, seleccionDelMapa }: Props) {
   const rangos = useRangosAlmacenes();
   const [busqueda, setBusqueda] = useState('');
   const [tipo, setTipo] = useState<'TODOS' | AlmacenOperativo['tipo']>('TODOS');
@@ -54,6 +58,15 @@ export function ListaAlmacenes({ almacenes, pedidos, relojSimulado, seleccion, a
       && (tipo === 'TODOS' || a.tipo === tipo)
       && esAlmacenVisible(a, niveles, rangos)
   ), [almacenes, busqueda, tipo, niveles, rangos]);
+
+  const tarjeta = useRef<HTMLLIElement | null>(null);
+  const [vecesMostrado, setVecesMostrado] = useState(0);
+  useEffect(() => {
+    desplazarEnLista(tarjeta.current?.closest<HTMLElement>('[data-desplazable]') ?? null, tarjeta.current);
+  }, [seleccionDelMapa, vecesMostrado]);
+  const idSeleccionado = seleccion?.tipo === 'almacen' ? seleccion.id : null;
+  const oculto = idSeleccionado != null && !visibles.some((a) => a.idAlmacen === idSeleccionado)
+    ? almacenes.find((a) => a.idAlmacen === idSeleccionado) : undefined;
 
   const ahora = relojSimulado ? instante(relojSimulado) : null;
   const metricas = useMemo(() => agruparPedidos(pedidos, ahora, horas), [pedidos, ahora, horas]);
@@ -90,10 +103,14 @@ export function ListaAlmacenes({ almacenes, pedidos, relojSimulado, seleccion, a
         </label>
       </div>
 
+      {oculto && (
+        <AvisoOculto nombre={oculto.nombre} motivo="la búsqueda de esta lista no lo incluye"
+          mostrar={() => { setBusqueda(''); setTipo('TODOS'); setVecesMostrado((n) => n + 1); }} />
+      )}
       {visibles.length === 0 && <p className="py-3 text-center text-texto2">Ningún almacén cumple los filtros.</p>}
       <ul className="space-y-2">
         {visibles.map((almacen) => (
-          <li key={almacen.idAlmacen}>
+          <li key={almacen.idAlmacen} ref={almacen.idAlmacen === idSeleccionado ? tarjeta : undefined}>
             <TarjetaAlmacen
               almacen={almacen}
               color={COLOR_SEMAFORO[clasificarAlmacen(almacen, rangos)]}
@@ -102,7 +119,7 @@ export function ListaAlmacenes({ almacenes, pedidos, relojSimulado, seleccion, a
                 ? metricas.global
                 : metricas.porUbicacion.get(claveUbicacion(almacen.ubicacionX, almacen.ubicacionY)) ?? METRICAS_VACIAS}
               horas={horas}
-              seleccionado={seleccion?.tipo === 'almacen' && seleccion.id === almacen.idAlmacen}
+              seleccionado={almacen.idAlmacen === idSeleccionado}
               categoria={detalle?.idAlmacen === almacen.idAlmacen ? detalle.categoria : null}
               alElegirCategoria={(categoria) => setDetalle(categoria && { idAlmacen: almacen.idAlmacen, categoria })}
               alSeleccionar={alSeleccionar}
@@ -164,7 +181,7 @@ function TarjetaAlmacen({ almacen, color, nivel, metricas, horas, seleccionado, 
 }) {
   const ilimitado = esIlimitado(almacen);
   return (
-    <article className={`rounded-lg border bg-panel2 ${seleccionado ? 'border-mint' : 'border-borde'}`}>
+    <article className={`rounded-lg border bg-panel2 ${seleccionado ? 'border-mint ring-1 ring-mint' : 'border-borde'}`}>
       <button
         type="button"
         onClick={() => alSeleccionar({ tipo: 'almacen', id: almacen.idAlmacen })}

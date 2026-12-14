@@ -1,7 +1,7 @@
 import { memo, type ReactNode } from 'react';
 import { FiltroFlujoVisual, useSimulacion } from '../../estado/SimulacionContext';
 import type { AlmacenOperativo, BloqueoRespuesta, PedidoOperativo, VehiculoSnapshot } from '../../types/api';
-import { useMapCanvas, type Dimensiones, type Objetivo, type Seleccion } from '../../hooks/useMapaOperacion';
+import { useMapCanvas, type Dimensiones, type Enfoque, type Objetivo, type Seleccion } from '../../hooks/useMapaOperacion';
 import type { PantallaCompleta } from '../../hooks/usePantallaCompleta';
 import type { RegistroEnMapa } from '../../hooks/useRegistroEnMapa';
 import { ControlesMapa } from './ControlesMapa';
@@ -33,6 +33,7 @@ interface Props {
     bloqueos: BloqueoRespuesta[];
     seleccion: Seleccion;
     alSeleccionar: (s: Seleccion) => void;
+    enfoque: Enfoque | null;
     atenuado: boolean;
     animar: boolean;
     rutasDestacadas?: RutaDestacada[];

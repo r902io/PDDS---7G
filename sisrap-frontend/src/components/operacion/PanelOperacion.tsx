@@ -59,7 +59,7 @@ export function PanelOperacion({
             </button>
           </header>
           {/* "relative": lo que se posiciona dentro se queda dentro y no agranda la página. */}
-          <div className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 text-xs">{children}</div>
+          <div data-desplazable className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 text-xs">{children}</div>
         </section>
       )}
 

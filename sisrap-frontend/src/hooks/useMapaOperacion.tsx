@@ -35,6 +35,17 @@ export type Seleccion =
     | { tipo: 'pedido'; id: number }
     | null;
 
+/** Unidad o almacén elegido en una lista. Cada elección es un objeto nuevo. */
+export interface Enfoque {
+  tipo: 'vehiculo' | 'almacen';
+  id: string;
+}
+
+export function mismaSeleccion(a: Seleccion, b: Seleccion): boolean {
+  if (!a || !b || a.tipo !== b.tipo) return false;
+  return a.tipo === 'nodo' && b.tipo === 'nodo' ? a.x === b.x && a.y === b.y : 'id' in a && 'id' in b && a.id === b.id;
+}
+
 export interface EstadoHover {
   objetivo: Objetivo;
   px: number;
@@ -50,6 +61,7 @@ interface Opciones {
   bloqueos: BloqueoRespuesta[];
   seleccion: Seleccion;
   alSeleccionar: (s: Seleccion) => void;
+  enfoque: Enfoque | null;
   atenuado: boolean;
   animar: boolean;
   rutasDestacadas: RutaDestacada[];
@@ -71,6 +83,9 @@ const RADIO_ALMACEN = 10;
 const ESCALA_AVERIA = 1.18;
 const RADIO_AVERIA = 17;
 const PERIODO_HALO_MS = 1_600;
+/** Más cerca del borde que esto, lo elegido en una lista se trae al centro. */
+const MARGEN_ENFOQUE = 36;
+const DURACION_ENFOQUE_MS = 350;
 const RADIO_INTERACCION = 15;
 const RADIO_INTERACCION_ALMACEN = 12;
 const ZOOM_MINIMO = 1;
@@ -162,6 +177,39 @@ export function useMapCanvas(op: Opciones) {
       py: (y: number) => oy + (altoKm - y) * escala,
     };
   }, [tamano, vista, anchoKm, altoKm]);
+
+  // Lo elegido en una lista se trae a la vista solo si quedó fuera; el zoom no cambia.
+  const vistaActual = useRef({ proy, vista, tamano, almacenes: op.almacenes });
+  vistaActual.current = { proy, vista, tamano, almacenes: op.almacenes };
+  const paneo = useRef(0);
+  useEffect(() => {
+    if (!op.enfoque) return;
+    const { tipo, id } = op.enfoque;
+    const actual = vistaActual.current;
+    const almacen = actual.almacenes.find((a) => a.idAlmacen === id);
+    const unidad = vehiculosVisuales.current.find((v) => v.idVehiculo === id);
+    const punto = tipo === 'almacen'
+        ? almacen && { x: almacen.ubicacionX, y: almacen.ubicacionY }
+        : animador.current.posicion(id, performance.now()) ?? unidad;
+    const { w, h } = actual.tamano;
+    if (!punto || w === 0 || h === 0) return;
+    const x = actual.proy.px(punto.x), y = actual.proy.py(punto.y);
+    if (x >= MARGEN_ENFOQUE && x <= w - MARGEN_ENFOQUE && y >= MARGEN_ENFOQUE && y <= h - MARGEN_ENFOQUE) return;
+
+    const desde = actual.vista, dx = w / 2 - x, dy = h / 2 - y;
+    const duracion = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : DURACION_ENFOQUE_MS;
+    let inicio: number | null = null;
+    const mover = (ahora: number) => {
+      inicio ??= ahora;
+      const t = Math.min(1, (ahora - inicio) / duracion);
+      const suave = 1 - (1 - t) ** 3;
+      setVista((v) => ({ ...v, x: desde.x + dx * suave, y: desde.y + dy * suave }));
+      if (t < 1) paneo.current = requestAnimationFrame(mover);
+    };
+    cancelAnimationFrame(paneo.current);
+    paneo.current = requestAnimationFrame(mover);
+    return () => cancelAnimationFrame(paneo.current);
+  }, [op.enfoque]);
 
   const grupos: Grupo[] = useMemo(() => {
     const porNodo = new Map<string, Grupo>();
@@ -569,10 +617,11 @@ export function useMapCanvas(op: Opciones) {
       ctx.fill();
       ctx.stroke();
       dibujarForma(ctx, central ? 'almacenCentral' : 'almacenIntermedio', x, y, colorSem, 0.8);
+      if (op.seleccion?.tipo === 'almacen' && op.seleccion.id === almacen.idAlmacen) anillo(ctx, x, y, RADIO_ALMACEN + 3.5);
       etiqueta(ctx, almacen.nombre, x, y + RADIO_ALMACEN + 7, colorSem);
       ctx.restore();
     }
-  }, [op.almacenes, tamano, proy, rangosAlmacenes]);
+  }, [op.almacenes, op.seleccion, tamano, proy, rangosAlmacenes]);
 
   // Capa superior de movimiento: vehículos y agrupaciones. Los iconos usan
   // la posición interpolada del animador, no el último punto discreto del servidor.
@@ -768,7 +817,9 @@ export function useMapCanvas(op: Opciones) {
   const buscarObjetivo = useCallback(
       (mx: number, my: number): Objetivo | null => {
         let mejor: { o: Objetivo; d: number } | null = null;
-        for (const g of gruposAnimados.current.length > 0 ? gruposAnimados.current : grupos) {
+        // Lo dibujado manda: el último snapshot puede ubicar en el almacén a una unidad que se ve llegando.
+        const enPantalla = gruposAnimados.current.length > 0 ? gruposAnimados.current : grupos;
+        for (const g of enPantalla) {
           const d = Math.hypot(mx - proy.px(g.x), my - proy.py(g.y));
           if (d > (g.idAlmacen ? RADIO_INTERACCION_ALMACEN : RADIO_INTERACCION) || (mejor && mejor.d <= d)) continue;
           const o: Objetivo =
@@ -778,7 +829,7 @@ export function useMapCanvas(op: Opciones) {
           mejor = { o, d };
         }
         for (const a of op.almacenes) {
-          if (grupos.some((g) => g.idAlmacen === a.idAlmacen)) continue;
+          if (enPantalla.some((g) => g.idAlmacen === a.idAlmacen)) continue;
           const d = Math.hypot(mx - proy.px(a.ubicacionX), my - proy.py(a.ubicacionY));
           if (d <= RADIO_INTERACCION_ALMACEN && (!mejor || d < mejor.d)) mejor = { o: { tipo: 'almacen', id: a.idAlmacen }, d };
         }
@@ -808,6 +859,7 @@ export function useMapCanvas(op: Opciones) {
   };
 
   const onPointerDown = (e: EventoPuntero<HTMLCanvasElement>) => {
+    cancelAnimationFrame(paneo.current);
     arrastre.current = { x0: e.clientX, y0: e.clientY, dx0: vista.x, dy0: vista.y, movido: false };
   };
 
@@ -850,9 +902,12 @@ export function useMapCanvas(op: Opciones) {
     const o = buscarObjetivo(mx, my);
     if (!o) op.alSeleccionar(null);
     else if (o.tipo === 'vehiculo') op.alSeleccionar({ tipo: 'vehiculo', id: o.id });
-    else if (o.tipo === 'nodo') op.alSeleccionar({ tipo: 'nodo', x: o.x, y: o.y, ids: [...o.ids] });
     else if (o.tipo === 'pedido') op.alSeleccionar({ tipo: 'pedido', id: o.id });
-    else op.alSeleccionar(null);
+    else if (o.tipo === 'almacen') op.alSeleccionar({ tipo: 'almacen', id: o.id });
+    // Un almacén con unidades dentro se elige como almacén: el detalle las lista.
+    else op.alSeleccionar(o.idAlmacen
+          ? { tipo: 'almacen', id: o.idAlmacen }
+          : { tipo: 'nodo', x: o.x, y: o.y, ids: [...o.ids] });
   };
 
   const onPointerLeave = () => {
@@ -864,6 +919,7 @@ export function useMapCanvas(op: Opciones) {
   /** Cambia el zoom dejando fijo el punto (mx, my) del lienzo. */
   const aplicarZoom = useCallback(
       (factor: number, mx: number, my: number) => {
+        cancelAnimationFrame(paneo.current);
         setVista((v) => {
           const zoom = Math.max(ZOOM_MINIMO, Math.min(ZOOM_MAXIMO, v.zoom * factor));
           if (zoom === ZOOM_MINIMO) return { zoom: ZOOM_MINIMO, x: 0, y: 0 };
