@@ -1,6 +1,5 @@
 package pe.edu.pucp.sisrap.experimentacion;
 
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -11,7 +10,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Stream;
 
 import pe.edu.pucp.sisrap.carga.dominio.ReglasCarga;
 import pe.edu.pucp.sisrap.experimentacion.aplicacion.CorredorExperimento;
@@ -25,10 +23,8 @@ import pe.edu.pucp.sisrap.experimentacion.dominio.Escenario;
 import pe.edu.pucp.sisrap.experimentacion.dominio.EscenarioOperativo;
 import pe.edu.pucp.sisrap.experimentacion.dominio.PerfilPresion;
 import pe.edu.pucp.sisrap.experimentacion.dominio.PlanExperimento;
-import pe.edu.pucp.sisrap.experimentacion.dominio.ResultadoExperimento;
 import pe.edu.pucp.sisrap.experimentacion.dominio.Variante;
 import pe.edu.pucp.sisrap.experimentacion.infraestructura.ConexionDirecta;
-import pe.edu.pucp.sisrap.experimentacion.infraestructura.ExportadorResultados;
 import pe.edu.pucp.sisrap.experimentacion.infraestructura.JdbcBaseOperativa;
 import pe.edu.pucp.sisrap.experimentacion.infraestructura.LectorArchivosExperimento;
 import pe.edu.pucp.sisrap.experimentacion.infraestructura.VariablesEntorno;
@@ -48,7 +44,7 @@ public final class ExperimentacionMain {
               --perfil=BASE            perfil de parámetros en la BD (tabla perfil_parametro)
               --nombre=<texto>         nombre del experimento (por defecto exp-AAAAMMDD-HHMMSS)
               --datos=datos            carpeta con ventas, bloqueos y mantenimiento (.txt)
-              --salida=resultados      carpeta donde se crea resultados/<nombre>/
+              --salida=resultados      opción conservada por compatibilidad; no se escriben archivos
               --desde=AAAA-MM-DD       primer día del periodo histórico de calibración (por defecto, primer día disponible)
               --algoritmos=GENETICO,RECOCIDO_SIMULADO
               --instancias=3           cantidad de instancias base; para el diseño mejorado usar 5
@@ -57,9 +53,9 @@ public final class ExperimentacionMain {
               --variante=NOMBRE:clave=valor;clave=valor   (repetible) además de BASE, prueba parámetros sobrescritos
               --sin-mantenimiento      no marcar vehículos en mantenimiento preventivo
               --sin-calentamiento      no hacer la corrida de calentamiento de la JVM
-              --sin-detalle            no escribir convergencia.csv ni rutas.csv
+              --sin-detalle            opción conservada por compatibilidad; no hay exportación local
               --prueba                 corrida rápida de humo: menor tamaño, 1 instancia, 2 repeticiones
-              --solo-datos             recopila y valida los insumos, escribe los CSV de insumos y NO corre algoritmos
+              --solo-datos             recopila y valida insumos, pero no ejecuta algoritmos ni guarda archivos
               --ayuda
             Ejemplo: --desde=2026-09-01 --instancias=3 --variante=GA_POB100:ga.poblacion=100
             """;
@@ -140,24 +136,15 @@ public final class ExperimentacionMain {
                 e.vehiculosEnMantenimiento().size(),
                 e.bloqueosProgramados().size()));
 
-        Path carpetaSalida = carpetaSalida(opciones, plan);
-        var exportador = new ExportadorResultados(carpetaSalida);
-        var ahora = LocalDateTime.now();
-        // Los insumos (parámetros, flota, instancias, pedidos) se guardan antes de correr: quedan aunque el proceso se interrumpa.
-        exportador.escribirInsumos(new ResultadoExperimento(plan, base, datos, escenarios, List.of(), List.of(), List.of(), advertencias, ahora, ahora));
         if (opciones.bandera("solo-datos")) {
-            System.out.println("Insumos escritos en " + carpetaSalida.toAbsolutePath() + " (no se corrió ningún algoritmo)");
+            System.out.println("Insumos validados correctamente. No se generaron archivos locales.");
             return;
         }
 
-        // 5) Corridas (cada una se agrega a corridas.csv al terminar) + exportación final
-        exportador.abrirCorridas();
-        var corredor = new CorredorExperimento(System.out::println, exportador::agregarCorrida);
-        ResultadoExperimento resultado = corredor.correr(plan, base, datos, escenarios, advertencias);
-        exportador.escribirResultados(resultado, !opciones.bandera("sin-detalle"));
-        System.out.println();
-        System.out.println(ExportadorResultados.resumenTexto(resultado));
-        System.out.println("Resultados en " + carpetaSalida.toAbsolutePath());
+        // 5) Ejecución experimental sin generar CSV/TXT/JSON ni escribir reportes al disco.
+        var corredor = new CorredorExperimento(System.out::println, corrida -> { });
+        corredor.correr(plan, base, datos, escenarios, advertencias);
+        System.out.println("Ejecución experimental completada. La exportación de reportes locales está deshabilitada.");
     }
 
     private static PlanExperimento construirPlan(Opciones o,
@@ -199,21 +186,6 @@ public final class ExperimentacionMain {
                 !o.bandera("sin-mantenimiento"),
                 !o.bandera("sin-calentamiento"),
                 variantes);
-    }
-
-    private static Path carpetaSalida(Opciones o, PlanExperimento plan) {
-        Path carpeta = Path.of(o.valor("salida", "resultados")).resolve(plan.nombre());
-        try {
-            if (Files.isDirectory(carpeta)) {
-                try (Stream<Path> contenido = Files.list(carpeta)) {
-                    if (contenido.findAny().isPresent())
-                        throw new IllegalArgumentException("La carpeta " + carpeta + " ya tiene resultados; use otro --nombre");
-                }
-            }
-        } catch (java.io.IOException e) {
-            throw new IllegalStateException("No se pudo revisar " + carpeta, e);
-        }
-        return carpeta;
     }
 
     private static ReglasCarga reglasCarga(BaseOperativa base) {

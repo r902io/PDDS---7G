@@ -3,14 +3,14 @@ package pe.edu.pucp.sisrap.simulacion.dominio;
 import java.time.Duration;
 import java.time.LocalDateTime;
 
-/** Escenarios disponibles para la simulación operativa. */
+/** Modalidades de operación y escenarios experimentales. */
 public enum EscenarioSimulacion {
 
     OPERACION_DIARIA(
             "OPERACION_DIARIA",
+            3650,
             1,
-            1,
-            Duration.ofMinutes(15)
+            Duration.ofDays(3650)
     ),
 
     SIMULACION_CINCO_DIAS(

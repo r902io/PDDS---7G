@@ -14,6 +14,16 @@ import pe.edu.pucp.sisrap.planificador.dominio.modelo.Solucion;
 
 public interface RepositorioSimulacion {
 
+    /** Datos de un pedido importado durante una operación activa. La fecha de llegada
+     * se determina en el backend para todo el lote, usando una única lectura del reloj. */
+    record PedidoManualLote(
+            String cliente,
+            int cantidad,
+            pe.edu.pucp.sisrap.pedido.dominio.TipoPrioridad prioridad,
+            int x,
+            int y
+    ) { }
+
     void prepararEjecucion(ConfiguracionSimulacion configuracion);
 
     void publicarPedidosHasta(LocalDateTime reloj);
@@ -27,6 +37,10 @@ public interface RepositorioSimulacion {
     pe.edu.pucp.sisrap.pedido.dominio.PedidoOperativo registrarPedidoManual(
             String cliente, int cantidad, pe.edu.pucp.sisrap.pedido.dominio.TipoPrioridad prioridad,
             int x, int y, LocalDateTime fecha);
+
+    /** Registra un archivo completo con una misma fecha de llegada del reloj simulado. */
+    List<pe.edu.pucp.sisrap.pedido.dominio.PedidoOperativo> registrarPedidosManualLote(
+            List<PedidoManualLote> pedidos, LocalDateTime fecha);
 
     void registrarDiagnosticos(long idSimulacion, List<DiagnosticoPlanificacion> diagnosticos);
 
@@ -98,8 +112,25 @@ public interface RepositorioSimulacion {
     /** Divide una carga ya embarcada en entregas parciales para su trasvase. */
     List<Pedido> dividirPedidoEnRuta(Pedido pedido, int capacidadPorVehiculo);
 
+    /** Divide una carga en ruta conservando explícitamente la custodia del vehículo. */
+    default List<Pedido> dividirPedidoEnRuta(
+            Pedido pedido, int capacidadPorVehiculo, String idVehiculo) {
+        return dividirPedidoEnRuta(pedido, capacidadPorVehiculo);
+    }
+
+    /** Extrae una fracción de un pedido aún pendiente y deja el remanente en cola. */
+    List<Pedido> dividirPedidoPendiente(Pedido pedido, int cantidadPrimeraParte);
+
     /** Cambia la custodia de los paquetes al vehículo que los recoge. */
     List<Pedido> registrarTrasvase(List<Pedido> pedidos, String idVehiculo);
+
+    /**
+     * Reasigna una fracción de producto P que ya está físicamente a bordo
+     * desde un pedido menos urgente hacia otro pedido pendiente de igual cantidad.
+     * La carga física no cambia; solo cambia el pedido/cliente al que se destina.
+     * Devuelve la fracción del pedido destino que quedó asignada al vehículo.
+     */
+    Pedido reasignarCargaEnRuta(Pedido origen, Pedido destino, String idVehiculo, LocalDateTime reloj);
 
     void marcarPedidosEnRuta(Collection<Long> idsPedidos);
 

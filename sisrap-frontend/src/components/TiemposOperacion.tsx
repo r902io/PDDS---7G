@@ -46,18 +46,26 @@ export function TiemposOperacion({ snapshot }: { snapshot: SnapshotSimulacion })
   if (id == null) return null;
   const registro = leer(id);
   const resultadoActual = resultado.datos?.idSimulacion === id ? resultado.datos : null;
+  // El snapshot permite que otros navegadores y una sesión recargada también
+  // calculen el tiempo transcurrido, aunque no tengan el registro local.
+  const inicioSnapshot = snapshot.escenario === 'OPERACION_DIARIA' && snapshot.fechaHoraInicio
+    ? new Date(snapshot.fechaHoraInicio).getTime()
+    : NaN;
+  const inicioMs = registro?.inicio ?? (Number.isFinite(inicioSnapshot) ? inicioSnapshot : null);
   const realMs = !activa && resultadoActual ? resultadoActual.tiempoRealMs
-    : registro ? (registro.fin ?? ahora) - registro.inicio : null;
+    : inicioMs != null ? (registro?.fin ?? ahora) - inicioMs : null;
+  const etiquetaDuracion = snapshot.escenario === 'OPERACION_DIARIA'
+    ? 'Tiempo transcurrido real' : 'Duración real';
   return (
     <section aria-label="Tiempos de la operación" className="flex flex-wrap items-center justify-center gap-x-5 gap-y-1 text-center">
       <div className="border-l border-borde pl-4" title="Hora actual de este dispositivo, según su zona horaria local">
         <span className="block text-[10px] font-medium text-texto2 whitespace-nowrap">Hora real</span>
         <time dateTime={new Date(ahora).toISOString()} className="block tabular-nums text-sm sm:text-base font-semibold text-texto mt-0.5">
-          {new Date(ahora).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })}
+          {new Date(ahora).toLocaleTimeString('es-PE', { timeZone: 'America/Lima', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })}
         </time>
       </div>
       <div className="border-l border-borde pl-4" title="Tiempo de reloj desde la solicitud de inicio; al finalizar se usa la duración registrada por el servidor">
-        <span className="block text-[10px] font-medium text-texto2 whitespace-nowrap">Duración real</span>
+        <span className="block text-[10px] font-medium text-texto2 whitespace-nowrap">{etiquetaDuracion}</span>
         <span className="block tabular-nums text-sm sm:text-base font-bold text-texto mt-0.5">{realMs != null ? duracion(realMs) : '—'}</span>
       </div>
     </section>

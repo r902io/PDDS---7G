@@ -8,10 +8,12 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.LinkedHashSet;
 
 import pe.edu.pucp.sisrap.almacen.dominio.Almacen;
 import pe.edu.pucp.sisrap.flota.dominio.Vehiculo;
 import pe.edu.pucp.sisrap.parametros.dominio.Configuracion;
+import pe.edu.pucp.sisrap.planificador.dominio.construccion.ConstructorVoraz;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.ContextoPlanificacion;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.Solucion;
 
@@ -38,6 +40,8 @@ public final class FuncionObjetivo {
     // acumulada se limita a la misma cota segura antes de persistirse.
     private static final double MAX_DELAY_SCORE = MAX_PENALTY;
 
+    private record ClienteDestino(String cliente, int x, int y) { }
+
     private ContextoPlanificacion contexto;
     private List<pe.edu.pucp.sisrap.pedido.dominio.Pedido> ordenPrioridad = List.of();
 
@@ -58,9 +62,7 @@ public final class FuncionObjetivo {
 
     private void actualizarOrdenPrioridad() {
         this.ordenPrioridad = contexto.getPedidos().stream()
-                .sorted(Comparator.comparing(pe.edu.pucp.sisrap.pedido.dominio.Pedido::getFechaLimite)
-                        .thenComparing(pe.edu.pucp.sisrap.pedido.dominio.Pedido::getFechaLlegada)
-                        .thenComparing(pe.edu.pucp.sisrap.pedido.dominio.Pedido::getIdPedido))
+                .sorted(ConstructorVoraz.comparadorUrgencia())
                 .toList();
     }
 
@@ -395,7 +397,63 @@ public final class FuncionObjetivo {
         if (c != 0) return c;
         c = Double.compare(a.getValorR(), b.getValorR());
         if (c != 0) return c;
-        return Double.compare(a.getCostoTransporte(), b.getCostoTransporte());
+        c = Double.compare(a.getCostoTransporte(), b.getCostoTransporte());
+        if (c != 0) return c;
+        // Desempates operativos después de cumplir los mismos SLA y obtener el
+        // mismo costo: menos kilómetros, menos unidades movilizadas y menor
+        // capacidad ociosa. Nunca se sacrifica puntualidad ni costo para llenar.
+        c = Double.compare(distanciaTotalKm(a), distanciaTotalKm(b));
+        if (c != 0) return c;
+        // Evitar repartir el mismo destinatario entre más vehículos de los
+        // necesarios. Cada vehículo adicional implica otra atención de 1 hora.
+        // Solo desempata después de mantener iguales SLA, costo y kilómetros.
+        c = Integer.compare(visitasDuplicadasCliente(a), visitasDuplicadasCliente(b));
+        if (c != 0) return c;
+        c = Integer.compare(vehiculosActivos(a), vehiculosActivos(b));
+        if (c != 0) return c;
+        return Integer.compare(capacidadLibre(a), capacidadLibre(b));
+    }
+
+    private static double distanciaTotalKm(Solucion solucion) {
+        return solucion.getRutas().stream()
+                .filter(r -> !r.getSecuenciaPedidos().isEmpty())
+                .mapToDouble(r -> r.getDistanciaTotalKm())
+                .sum();
+    }
+
+    private static int visitasDuplicadasCliente(Solucion solucion) {
+        Map<ClienteDestino, Set<String>> vehiculosPorCliente = new HashMap<>();
+        for (var ruta : solucion.getRutas()) {
+            if (ruta.getSecuenciaPedidos().isEmpty()) continue;
+            Set<ClienteDestino> destinosEnRuta = new HashSet<>();
+            for (var pedido : ruta.getSecuenciaPedidos()) {
+                ClienteDestino destino = new ClienteDestino(pedido.getIdCliente(),
+                        pedido.getUbicacion().getX(), pedido.getUbicacion().getY());
+                destinosEnRuta.add(destino);
+            }
+            for (ClienteDestino destino : destinosEnRuta) {
+                vehiculosPorCliente.computeIfAbsent(destino, k -> new LinkedHashSet<>())
+                        .add(ruta.getVehiculo().getIdVehiculo());
+            }
+        }
+        int duplicadas = 0;
+        for (Set<String> vehiculos : vehiculosPorCliente.values()) {
+            duplicadas += Math.max(0, vehiculos.size() - 1);
+        }
+        return duplicadas;
+    }
+
+    private static int vehiculosActivos(Solucion solucion) {
+        return (int) solucion.getRutas().stream()
+                .filter(r -> !r.getSecuenciaPedidos().isEmpty()).count();
+    }
+
+    private static int capacidadLibre(Solucion solucion) {
+        return solucion.getRutas().stream()
+                .filter(r -> !r.getSecuenciaPedidos().isEmpty())
+                .mapToInt(r -> Math.max(0,
+                        r.getVehiculo().getCapacidadPaquetes() - r.cargaTotal()))
+                .sum();
     }
 
     private Map<Long, Double> retrasosPorPedido(Solucion solucion) {

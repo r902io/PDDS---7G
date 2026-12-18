@@ -50,6 +50,9 @@ public record ConfiguracionSimulacion(
     }
 
     public double factorTemporalInterno() {
+        // Operaciones día a día representa tiempo de pared: un segundo real
+        // equivale exactamente a un segundo operativo.
+        if (escenario == EscenarioSimulacion.OPERACION_DIARIA) return 1.0;
         double nanosSimuladosReferencia =
                 escenario.duracionSimuladaReferencia().toNanos();
         double nanosReales = duracionRealObjetivo().toNanos();

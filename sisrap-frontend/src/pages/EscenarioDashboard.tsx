@@ -276,12 +276,12 @@ function OperacionConSemaforo() {
         {errorEstado ? (
           <div className="max-w-lg w-full space-y-3">
             <ErrorCarga
-              titulo="No se pudo obtener el estado de la simulación"
+              titulo="No se pudo obtener el estado de la operación"
               error={errorEstado}
               reintentar={() => window.location.reload()}
             />
             <Nota>
-              No hay datos de simulación disponibles todavía. El mapa se mostrará cuando se recupere la conexión.
+              No hay datos operativos disponibles todavía. El mapa se mostrará cuando se recupere la conexión.
             </Nota>
           </div>
         ) : (
@@ -306,7 +306,7 @@ function OperacionConSemaforo() {
             errorAlmacenes={almacenes.error}
             recargarAlmacenes={almacenes.recargar}
             pedirDetener={() => setConfirmarDetener(true)}
-            puedeRegistrar={puedeRegistrarEnMapa && sim.rol === 'CONTROLADOR'}
+            puedeRegistrar={puedeRegistrarEnMapa && sim.rol !== 'SIN_CORRIDA'}
             abrirRegistroPedido={abrirRegistroPedido}
             abrirRegistroBloqueo={abrirRegistroBloqueo}
             seleccionarVehiculo={(id) => alternarSeleccion({ tipo: 'vehiculo', id })}
@@ -752,8 +752,8 @@ function PanelParametros({
               </div>
           ) : rol === 'OBSERVADOR' ? (
               <p className="text-texto2 leading-snug">
-                Modo <b className="text-azul">observador</b>: otra sesión controla esta corrida. Usted ve el mismo estado en
-                tiempo real, sin controles.
+                Modo <b className="text-azul">observador</b>: otra sesión controla esta corrida. Puede registrar pedidos y bloqueos;
+                solo la sesión controladora puede detenerla o administrar la flota.
               </p>
           ) : (
               <p className="text-texto2 leading-snug">
@@ -778,7 +778,7 @@ function PanelParametros({
               onClick={abrirRegistroPedido}
               disabled={!puedeRegistrar}
               className="inline-flex min-h-[22px] items-center leading-5 font-semibold text-azul underline underline-offset-2 hover:text-azul/80 disabled:cursor-not-allowed disabled:text-texto2 disabled:no-underline"
-              title={puedeRegistrar ? 'Registrar un pedido en el mapa' : 'Disponible durante una corrida activa y desde la sesión controladora'}
+              title={puedeRegistrar ? 'Registrar un pedido en el mapa' : 'Disponible durante una corrida activa'}
             >
               Registrar pedido
             </button>
@@ -787,7 +787,7 @@ function PanelParametros({
               onClick={abrirRegistroBloqueo}
               disabled={!puedeRegistrar}
               className="inline-flex min-h-[22px] items-center leading-5 font-semibold text-azul underline underline-offset-2 hover:text-azul/80 disabled:cursor-not-allowed disabled:text-texto2 disabled:no-underline"
-              title={puedeRegistrar ? 'Registrar un bloqueo en el mapa' : 'Disponible durante una corrida activa y desde la sesión controladora'}
+              title={puedeRegistrar ? 'Registrar un bloqueo en el mapa' : 'Disponible durante una corrida activa'}
             >
               Registrar bloqueo
             </button>

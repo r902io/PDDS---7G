@@ -4,8 +4,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.Random;
 import java.time.LocalDateTime;
 
@@ -33,9 +35,11 @@ public final class ConstructorVoraz {
 
         insertarPedidos(
                 s.getRutas(),
-                voraz && c.respetarPosicionVehiculo() ? ordenarPorUrgencia(c) : ordenarPedidos(c.getPedidos(), random, voraz),
+                voraz && c.respetarPosicionVehiculo()
+                        ? ordenarParaConsolidacion(c.getPedidos())
+                        : ordenarPedidos(c.getPedidos(), random, voraz),
                 s.getPedidosNoAsignados(),
-                false); // En operación se asigna también si la ETA será tardía: no se abandona el pedido.
+                false); // Construcción general; el flujo operativo aplica filtros SLA estrictos.
 
         s.getRutas().forEach(Ruta::recalcular);
         return s;
@@ -78,6 +82,89 @@ public final class ConstructorVoraz {
         return rutas;
     }
 
+    /**
+     * Orden operativo común para toda la planificación.
+     * Primero vence el SLA absoluto más próximo; si dos pedidos vencen al mismo
+     * instante, gana la categoría más prioritaria (4H, 8H, 12H, 18H, regular).
+     * La llegada y el identificador hacen determinista el desempate final.
+     */
+    public static Comparator<Pedido> comparadorUrgencia() {
+        return Comparator.comparing(Pedido::getFechaLimite)
+                .thenComparing(Comparator.comparingInt(
+                        (Pedido p) -> p.getPrioridad().ordinal()).reversed())
+                .thenComparing(Pedido::getFechaLlegada)
+                .thenComparing(Pedido::getIdPedido);
+    }
+
+    /** Dos fracciones del mismo cliente y coordenadas se atienden en una sola parada. */
+    public static boolean mismaParada(Pedido a, Pedido b) {
+        return a != null && b != null
+                && java.util.Objects.equals(a.getIdCliente(), b.getIdCliente())
+                && a.getUbicacion().getX() == b.getUbicacion().getX()
+                && a.getUbicacion().getY() == b.getUbicacion().getY();
+    }
+
+    /** Indica si insertar el pedido aprovecha una parada que la ruta ya realiza. */
+    public static boolean yaVisitaParada(Ruta ruta, Pedido pedido) {
+        return ruta != null && pedido != null
+                && ruta.getSecuenciaPedidos().stream().anyMatch(p -> mismaParada(p, pedido));
+    }
+
+    private record ClaveVentanaUrgencia(LocalDateTime ventana, int prioridad) { }
+    private record ClaveDestino(String cliente, int x, int y) { }
+
+    /**
+     * Orden operativo para consolidar carga entre clientes cercanos en urgencia.
+     * Dentro de una misma banda de cinco minutos y prioridad, intercala un bloque
+     * de cada cliente antes de tomar el siguiente bloque del mismo cliente. Así,
+     * los autos pueden completar sus 24 paquetes con 8+8+8 de distintos destinos,
+     * en vez de agotar primero todas las fracciones de un único cliente.
+     * Las bandas se recorren estrictamente por vencimiento y nivel de prioridad.
+     */
+    public static List<Pedido> ordenarParaConsolidacion(List<Pedido> pedidos) {
+        if (pedidos == null || pedidos.isEmpty()) return List.of();
+        Comparator<ClaveVentanaUrgencia> ordenVentanas =
+                Comparator.comparing(ClaveVentanaUrgencia::ventana)
+                        .thenComparing(Comparator.comparingInt(
+                                ClaveVentanaUrgencia::prioridad).reversed());
+        Map<ClaveVentanaUrgencia, Map<ClaveDestino, List<Pedido>>> grupos =
+                new TreeMap<>(ordenVentanas);
+
+        for (Pedido pedido : pedidos) {
+            if (pedido == null) continue;
+            LocalDateTime limite = pedido.getFechaLimite();
+            LocalDateTime ventana = limite.withMinute((limite.getMinute() / 5) * 5)
+                    .withSecond(0).withNano(0);
+            ClaveVentanaUrgencia claveVentana = new ClaveVentanaUrgencia(
+                    ventana, pedido.getPrioridad().ordinal());
+            ClaveDestino destino = new ClaveDestino(
+                    pedido.getIdCliente(), pedido.getUbicacion().getX(), pedido.getUbicacion().getY());
+            grupos.computeIfAbsent(claveVentana, k -> new LinkedHashMap<>())
+                    .computeIfAbsent(destino, k -> new ArrayList<>()).add(pedido);
+        }
+
+        List<Pedido> resultado = new ArrayList<>(pedidos.size());
+        for (Map<ClaveDestino, List<Pedido>> destinos : grupos.values()) {
+            List<Map.Entry<ClaveDestino, List<Pedido>>> colas = new ArrayList<>(destinos.entrySet());
+            for (var cola : colas) {
+                cola.getValue().sort(comparadorUrgencia());
+            }
+            colas.sort(Comparator
+                    .comparing((Map.Entry<ClaveDestino, List<Pedido>> e) -> e.getValue().get(0).getFechaLimite())
+                    .thenComparing(e -> e.getKey().cliente())
+                    .thenComparingInt(e -> e.getKey().x())
+                    .thenComparingInt(e -> e.getKey().y()));
+
+            int maxPartes = colas.stream().mapToInt(e -> e.getValue().size()).max().orElse(0);
+            for (int parte = 0; parte < maxPartes; parte++) {
+                for (var cola : colas) {
+                    if (parte < cola.getValue().size()) resultado.add(cola.getValue().get(parte));
+                }
+            }
+        }
+        return List.copyOf(resultado);
+    }
+
     public static List<Pedido> ordenarPedidos(
             List<Pedido> pedidos,
             Random random,
@@ -87,9 +174,7 @@ public final class ConstructorVoraz {
         Collections.shuffle(copia, random);
 
         if (voraz) {
-            copia.sort(Comparator.comparing(Pedido::getFechaLimite)
-                    .thenComparing(Pedido::getFechaLlegada)
-                    .thenComparing(Pedido::getIdPedido));
+            copia.sort(comparadorUrgencia());
         }
         return copia;
     }
@@ -199,10 +284,7 @@ public final class ConstructorVoraz {
             margenes.put(pedido.getIdPedido(), evaluador.evaluar(pedido));
         }
         List<Pedido> ordenados = new ArrayList<>(contexto.getPedidos());
-        ordenados.sort(Comparator
-                .comparing(Pedido::getFechaLimite)
-                .thenComparing(Pedido::getFechaLlegada)
-                .thenComparing(Pedido::getIdPedido));
+        ordenados.sort(comparadorUrgencia());
         return new OrdenUrgencia(ordenados, margenes);
     }
 
@@ -281,8 +363,12 @@ public final class ConstructorVoraz {
      * en la solución y el central deja de ser el único origen posible.
      */
     private record CalidadInsercion(int tardanzaIncremental, double retrasoIncremental,
-                                    double incrementoCosto, double tarifaPorKm,
-                                    double duracion) { }
+                                    double incrementoCosto, double incrementoDistanciaKm,
+                                    boolean nuevaParadaCliente, double tarifaPorKm,
+                                    boolean reutilizaRuta, int capacidadResidual,
+                                    int penalizacionStockIntermedio,
+                                    double desplazamientoVacioNodos,
+                                    double ocupacion, double duracion) { }
 
     private record ResumenPlazos(int pedidosTardios, double retrasoTotal) { }
 
@@ -302,23 +388,77 @@ public final class ConstructorVoraz {
         return new ResumenPlazos(tardios, retrasoTotal);
     }
 
-    private static CalidadInsercion evaluarInsercion(Ruta candidata, Ruta anterior, double costoBase) {
+    private static CalidadInsercion evaluarInsercion(
+            Ruta candidata, Ruta anterior, double costoBase, Pedido pedido) {
         ResumenPlazos base = resumirPlazos(anterior);
         ResumenPlazos nueva = resumirPlazos(candidata);
+        int capacidad = Math.max(1, candidata.getVehiculo().getCapacidadPaquetes());
+        boolean reutiliza = !anterior.getSecuenciaPedidos().isEmpty();
+        // El inventario intermedio se conserva para los pedidos priorizados.
+        // Un pedido regular usa primero el Central; solo consume stock intermedio
+        // cuando no existe una alternativa central factible.
+        int penalizacionStockIntermedio = !pedido.getPrioridad().esPriorizado()
+                && candidata.getAlmacenOrigen().getCapacidadMaxima() != null ? 1 : 0;
         return new CalidadInsercion(
                 nueva.pedidosTardios() - base.pedidosTardios(),
                 nueva.retrasoTotal() - base.retrasoTotal(),
                 candidata.getCostoTotal() - costoBase,
+                candidata.getDistanciaTotalKm() - anterior.getDistanciaTotalKm(),
+                !yaVisitaParada(anterior, pedido),
                 candidata.getVehiculo().getCostoPorKm(),
+                reutiliza,
+                Math.max(0, capacidad - candidata.cargaTotal()),
+                penalizacionStockIntermedio,
+                !reutiliza
+                        ? candidata.getVehiculo().getPosicionActual()
+                                .distanciaManhattan(candidata.getAlmacenOrigen().getUbicacion())
+                        : 0.0,
+                (double) candidata.cargaTotal() / capacidad,
                 candidata.getTiempoTotalHoras());
     }
 
-    private static int compararInserciones(CalidadInsercion a, CalidadInsercion b) {
+    private static int compararInserciones(CalidadInsercion a, CalidadInsercion b,
+                                           boolean modoOperativo) {
         int c = Integer.compare(a.tardanzaIncremental(), b.tardanzaIncremental());
         if (c != 0) return c;
         c = Double.compare(a.retrasoIncremental(), b.retrasoIncremental());
         if (c != 0) return c;
-        c = Double.compare(a.incrementoCosto(), b.incrementoCosto());
+        if (modoOperativo) {
+            // El costo marginal de la ruta completa es el criterio económico real.
+            // No se usa el cociente tarifa/capacidad como sustituto: ese cociente
+            // puede enviar 2 paquetes en un auto lejano aunque una bicicleta cercana
+            // o una ruta ya abierta resulten más baratas en costo total.
+            c = Double.compare(a.incrementoCosto(), b.incrementoCosto());
+            if (c != 0) return c;
+            c = Double.compare(a.incrementoDistanciaKm(), b.incrementoDistanciaKm());
+            if (c != 0) return c;
+            c = Boolean.compare(a.nuevaParadaCliente(), b.nuevaParadaCliente());
+            if (c != 0) return c;
+            if (!a.reutilizaRuta() && !b.reutilizaRuta()) {
+                c = Double.compare(b.ocupacion(), a.ocupacion());
+                if (c != 0) return c;
+                c = Double.compare(a.desplazamientoVacioNodos(), b.desplazamientoVacioNodos());
+                if (c != 0) return c;
+                c = Integer.compare(a.penalizacionStockIntermedio(), b.penalizacionStockIntermedio());
+                if (c != 0) return c;
+            }
+        } else {
+            // Los escenarios experimentales conservan su criterio histórico best-fit.
+            if (!a.reutilizaRuta() && !b.reutilizaRuta()) {
+                c = Integer.compare(a.capacidadResidual(), b.capacidadResidual());
+                if (c != 0) return c;
+                c = Double.compare(a.desplazamientoVacioNodos(), b.desplazamientoVacioNodos());
+                if (c != 0) return c;
+                c = Integer.compare(a.penalizacionStockIntermedio(), b.penalizacionStockIntermedio());
+                if (c != 0) return c;
+            }
+            c = Double.compare(a.incrementoCosto(), b.incrementoCosto());
+            if (c != 0) return c;
+        }
+        // Si el costo marginal empata, conservar la ruta ya abierta.
+        c = Boolean.compare(b.reutilizaRuta(), a.reutilizaRuta());
+        if (c != 0) return c;
+        c = Double.compare(b.ocupacion(), a.ocupacion());
         if (c != 0) return c;
         c = Double.compare(a.tarifaPorKm(), b.tarifaPorKm());
         if (c != 0) return c;
@@ -339,9 +479,8 @@ public final class ConstructorVoraz {
     }
 
     /**
-     * Compatibilidad con llamadas existentes. exigirSla se conserva en la firma,
-     * pero no bloquea el despacho: los SLA se registran como resultado, no como
-     * condición para abandonar un pedido que tiene una ruta físicamente válida.
+     * Variante que permite elegir el modo de cumplimiento: cuando exigirSla es
+     * true, una ETA tardía no se incorpora a la ruta y el pedido queda sin asignar.
      */
     public static void insertarPedidos(
             List<Ruta> rutas,
@@ -363,19 +502,52 @@ public final class ConstructorVoraz {
             boolean exigirSla,
             long finBusquedaNanos) {
 
-        for (int indicePedido = 0; indicePedido < pedidos.size(); indicePedido++) {
-            Pedido pedido = pedidos.get(indicePedido);
+        boolean modoOperativo = !rutas.isEmpty() && rutas.get(0).isPasarPorAlmacenOrigen();
+        List<Pedido> ordenTrabajo = modoOperativo ? ordenarParaConsolidacion(pedidos) : pedidos;
+        int[] demandaSufijo = new int[ordenTrabajo.size() + 1];
+        for (int i = ordenTrabajo.size() - 1; i >= 0; i--) {
+            demandaSufijo[i] = Math.addExact(demandaSufijo[i + 1],
+                    Math.max(0, ordenTrabajo.get(i).getCantidadQq()));
+        }
+
+        for (int indicePedido = 0; indicePedido < ordenTrabajo.size(); indicePedido++) {
+            Pedido pedido = ordenTrabajo.get(indicePedido);
+            int demandaRestante = Math.max(1, demandaSufijo[indicePedido]);
             if (System.nanoTime() >= finBusquedaNanos) {
-                noAsignados.addAll(pedidos.subList(indicePedido, pedidos.size()));
+                noAsignados.addAll(ordenTrabajo.subList(indicePedido, ordenTrabajo.size()));
                 break;
             }
             Ruta mejorRuta = null;
             Almacen mejorAlmacen = null;
             CalidadInsercion mejorCalidad = null;
+            int mejorPosicion = -1;
 
             boolean presupuestoAgotado = false;
+            // Evaluar primero las rutas ya abiertas y luego las unidades nuevas
+            // de menor capacidad a mayor. Esto hace determinista el best-fit y
+            // evita que el presupuesto de búsqueda se consuma evaluando autos
+            // antes de llegar a bicicletas/motos aptas para cargas pequeñas.
+            List<Ruta> rutasOrdenadas = new ArrayList<>(rutas);
+            if (modoOperativo) {
+                // Orden de exploración por costo marginal geométrico aproximado.
+                // La evaluación exacta (bloqueos, jornada, SLA y costo de ruta)
+                // se realiza abajo; este orden solo evita agotar el presupuesto
+                // examinando primero vehículos abiertos que requieren grandes desvíos.
+                rutasOrdenadas.sort(Comparator
+                        .comparingDouble((Ruta r) -> estimarCostoMarginalNodos(r, pedido))
+                        .thenComparing((Ruta r) -> r.getSecuenciaPedidos().isEmpty())
+                        .thenComparing(Comparator.comparingInt(
+                                (Ruta r) -> r.getVehiculo().getCapacidadPaquetes()).reversed())
+                        .thenComparing(r -> r.getVehiculo().getIdVehiculo()));
+            } else {
+                rutasOrdenadas.sort(Comparator
+                        .comparing((Ruta r) -> r.getSecuenciaPedidos().isEmpty())
+                        .thenComparingInt(r -> r.getVehiculo().getCapacidadPaquetes())
+                        .thenComparingDouble(r -> r.getVehiculo().getCostoPorKm())
+                        .thenComparing(r -> r.getVehiculo().getIdVehiculo()));
+            }
             bucleRutas:
-            for (Ruta ruta : rutas) {
+            for (Ruta ruta : rutasOrdenadas) {
                 if (System.nanoTime() >= finBusquedaNanos) {
                     presupuestoAgotado = true;
                     break;
@@ -386,9 +558,22 @@ public final class ConstructorVoraz {
                 int nuevaCarga = ruta.cargaTotal() + pedido.getCantidadQq();
                 if (nuevaCarga > ruta.getVehiculo().getCapacidadPaquetes()) continue;
 
-                List<Almacen> candidatos = ruta.getAlmacenesCandidatos().isEmpty()
-                        ? List.of(ruta.getAlmacenOrigen())
-                        : ruta.getAlmacenesCandidatos();
+                List<Almacen> candidatos;
+                if (!ruta.getSecuenciaPedidos().isEmpty()) {
+                    // Una ruta que ya consolidó carga conserva su almacén de
+                    // origen; no debe cambiar de punto de carga en cada inserción.
+                    candidatos = List.of(ruta.getAlmacenOrigen());
+                } else {
+                    candidatos = (ruta.getAlmacenesCandidatos().isEmpty()
+                            ? List.of(ruta.getAlmacenOrigen())
+                            : ruta.getAlmacenesCandidatos()).stream()
+                            .filter(Almacen::tieneStockDisponible)
+                            .sorted(Comparator
+                                    .comparingInt((Almacen a) -> ruta.getVehiculo()
+                                            .getPosicionActual().distanciaManhattan(a.getUbicacion()))
+                                    .thenComparing(Almacen::getIdAlmacen))
+                            .toList();
+                }
 
                 for (Almacen almacen : candidatos) {
                     if (System.nanoTime() >= finBusquedaNanos) {
@@ -397,27 +582,32 @@ public final class ConstructorVoraz {
                     }
                     if (!puedeConsumirDesde(rutas, ruta, almacen, nuevaCarga)) continue;
 
-                    // Se evalúa la secuencia completa: la inserción puede retrasar
-                    // pedidos que ya estaban asignados a esta unidad.
-                    Ruta candidata = ruta.copiar();
-                    candidata.setAlmacenOrigen(almacen);
-                    candidata.getSecuenciaPedidos().add(pedido);
-                    candidata.recalcular();
+                    // Probar todas las posiciones de visita: insertar siempre al
+                    // final puede convertir una ruta consolidable en un nuevo despacho.
+                    for (int posicion = 0; posicion <= ruta.getSecuenciaPedidos().size(); posicion++) {
+                        if (System.nanoTime() >= finBusquedaNanos) {
+                            presupuestoAgotado = true;
+                            break bucleRutas;
+                        }
+                        Ruta candidata = ruta.copiar();
+                        candidata.setAlmacenOrigen(almacen);
+                        candidata.getSecuenciaPedidos().add(posicion, pedido);
+                        candidata.recalcular();
 
-                    // En operación el SLA también es una restricción dura: no se
-                    // admite una inserción que haga tardío al pedido nuevo o a uno
-                    // que ya estaba dentro de la ruta.
-                    if (candidata.isIntransitable() || candidata.isFueraDeTurno()) continue;
-                    // El modo operativo invoca este método con exigirSla=false:
-                    // una ETA tardía se registra, pero no deja el pedido esperando.
-                    // Se conserva el modo estricto solo para experimentos explícitos.
-                    if (exigirSla && !ValidadorSla.cumplePlazos(candidata)) continue;
+                        // El modo estricto excluye cualquier inserción cuya ETA
+                        // incumpla el plazo; el modo general conserva la ruta física.
+                        if (candidata.isIntransitable() || candidata.isFueraDeTurno()) continue;
+                        if (exigirSla && !ValidadorSla.cumplePlazos(candidata)) continue;
 
-                    CalidadInsercion calidad = evaluarInsercion(candidata, ruta, ruta.getCostoTotal());
-                    if (mejorCalidad == null || compararInserciones(calidad, mejorCalidad) < 0) {
-                        mejorCalidad = calidad;
-                        mejorRuta = ruta;
-                        mejorAlmacen = almacen;
+                        CalidadInsercion calidad = evaluarInsercion(
+                                candidata, ruta, ruta.getCostoTotal(), pedido);
+                        if (mejorCalidad == null
+                                || compararInserciones(calidad, mejorCalidad, modoOperativo) < 0) {
+                            mejorCalidad = calidad;
+                            mejorRuta = ruta;
+                            mejorAlmacen = almacen;
+                            mejorPosicion = posicion;
+                        }
                     }
                 }
             }
@@ -426,17 +616,63 @@ public final class ConstructorVoraz {
                 noAsignados.add(pedido);
             } else {
                 mejorRuta.setAlmacenOrigen(mejorAlmacen);
-                mejorRuta.getSecuenciaPedidos().add(pedido);
+                mejorRuta.getSecuenciaPedidos().add(mejorPosicion, pedido);
                 mejorRuta.recalcular();
             }
 
             // Si se agotó el presupuesto durante la búsqueda de este pedido,
             // no se empieza a evaluar más trabajo caro en el mismo ciclo.
-            if (presupuestoAgotado && indicePedido + 1 < pedidos.size()) {
-                noAsignados.addAll(pedidos.subList(indicePedido + 1, pedidos.size()));
+            if (presupuestoAgotado && indicePedido + 1 < ordenTrabajo.size()) {
+                noAsignados.addAll(ordenTrabajo.subList(indicePedido + 1, ordenTrabajo.size()));
                 break;
             }
         }
+    }
+
+    /**
+     * Estimación Manhattan barata para ordenar la exploración operativa.
+     * Rutas abiertas se valoran por el menor desvío de inserción; rutas vacías
+     * incluyen acercamiento al almacén, tramo cargado y retorno más cercano.
+     * No sustituye la evaluación exacta de Ruta ni decide por sí sola el despacho.
+     */
+    private static double estimarCostoMarginalNodos(Ruta ruta, Pedido pedido) {
+        if (ruta == null || pedido == null || !ruta.getVehiculo().isDisponible()) {
+            return Double.POSITIVE_INFINITY;
+        }
+        double tarifa = Math.max(0.0, ruta.getVehiculo().getCostoPorKm());
+        var destino = pedido.getUbicacion();
+        if (!ruta.getSecuenciaPedidos().isEmpty()) {
+            List<Pedido> secuencia = ruta.getSecuenciaPedidos();
+            var anterior = ruta.getAlmacenOrigen().getUbicacion();
+            double mejor = Double.POSITIVE_INFINITY;
+            for (int i = 0; i <= secuencia.size(); i++) {
+                var siguiente = i < secuencia.size()
+                        ? secuencia.get(i).getUbicacion()
+                        : ruta.getAlmacenRetorno().getUbicacion();
+                double delta = anterior.distanciaManhattan(destino)
+                        + destino.distanciaManhattan(siguiente)
+                        - anterior.distanciaManhattan(siguiente);
+                mejor = Math.min(mejor, Math.max(0.0, delta));
+                if (i < secuencia.size()) anterior = secuencia.get(i).getUbicacion();
+            }
+            return mejor * tarifa;
+        }
+
+        List<Almacen> almacenes = ruta.getAlmacenesCandidatos().isEmpty()
+                ? List.of(ruta.getAlmacenOrigen()) : ruta.getAlmacenesCandidatos();
+        double mejor = Double.POSITIVE_INFINITY;
+        for (Almacen almacen : almacenes) {
+            if (!almacen.tieneStockDisponible()) continue;
+            double salida = ruta.getVehiculo().getPosicionActual()
+                    .distanciaManhattan(almacen.getUbicacion());
+            double cargado = almacen.getUbicacion().distanciaManhattan(destino);
+            double retorno = almacenes.stream()
+                    .filter(Almacen::tieneStockDisponible)
+                    .mapToDouble(a -> destino.distanciaManhattan(a.getUbicacion()))
+                    .min().orElse(0.0);
+            mejor = Math.min(mejor, salida + cargado + retorno);
+        }
+        return mejor * tarifa;
     }
 
     /**
@@ -495,7 +731,7 @@ public final class ConstructorVoraz {
         Solucion s = new Solucion();
         s.setRutas(crearRutasVacias(c));
         insertarPedidos(s.getRutas(), orden, s.getPedidosNoAsignados(),
-                false); // El SLA se mide y penaliza; no se usa para dejar el pedido sin despacho.
+                false); // Reparación general; la protección operativa exige SLA en su última barrera.
         s.getRutas().forEach(Ruta::recalcular);
         return s;
     }

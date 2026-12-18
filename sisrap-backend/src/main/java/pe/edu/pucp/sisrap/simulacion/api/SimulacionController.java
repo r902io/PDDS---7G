@@ -1,7 +1,9 @@
 package pe.edu.pucp.sisrap.simulacion.api;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.ZoneId;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -157,12 +159,22 @@ public class SimulacionController {
                         : request.semilla();
 
         try {
+            LocalDate fechaInicio = request.fechaInicio();
+            LocalTime horaInicio = request.horaInicio();
+            if (request.escenario() == EscenarioSimulacion.OPERACION_DIARIA) {
+                // La operación cotidiana no admite una fecha/hora elegida por el
+                // usuario: el servidor fija el instante real del inicio en Lima.
+                LocalDateTime ahoraLima = LocalDateTime.now(ZoneId.of("America/Lima")).withNano(0);
+                fechaInicio = ahoraLima.toLocalDate();
+                horaInicio = ahoraLima.toLocalTime();
+            }
+
             return servicio.iniciar(
                     token,
                     new ConfiguracionSimulacion(
                             request.escenario(),
-                            request.fechaInicio(),
-                            request.horaInicio(),
+                            fechaInicio,
+                            horaInicio,
                             semilla
                     )
             );

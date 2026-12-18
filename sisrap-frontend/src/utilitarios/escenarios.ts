@@ -16,9 +16,9 @@ export const ESCENARIOS: Record<EscenarioSimulacion, DescripcionEscenario> = {
     titulo: 'Operación día a día',
     tituloCorto: 'Día a día',
     resumen:
-      'Corrida de evaluación de 24 horas simuladas. Los pedidos se atienden según llegan y se conserva su estado al corte.',
-    condicionTermino: 'Termina automáticamente después de 24 horas simuladas.',
-    diasTotales: 1,
+      'Registra y atiende los envíos de PaqRap conforme ingresan. La operación permanece activa mientras la empresa utiliza el sistema.',
+    condicionTermino: 'La operación continúa hasta que el personal autorizado la detenga.',
+    diasTotales: null,
   },
   SIMULACION_CINCO_DIAS: {
     id: 'SIMULACION_CINCO_DIAS',
