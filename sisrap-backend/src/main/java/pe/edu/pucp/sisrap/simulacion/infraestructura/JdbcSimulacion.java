@@ -2735,14 +2735,28 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                     .mapToInt(Vehiculo::getCapacidadPaquetes).filter(c -> c > 0).min()
                     .orElse(capacidadParte);
             if (consolidarCargaOperativa) {
-                // Mantener como bloque principal la mayor capacidad realmente
-                // disponible. crearFraccionesConsolidadas forma primero esos
-                // bloques y deja únicamente el remanente en unidades compatibles
-                // con la menor capacidad de la flota. No convertir todo el pedido
-                // en fracciones del tamaño de una bicicleta: eso favorecía despachos
-                // pequeños y multiplicaba vehículos/paradas sin necesidad.
-                // Si solo hay motos o bicicletas disponibles, capacidadParte ya
-                // refleja esa capacidad máxima disponible.
+                // En operación diaria, los fragmentos pendientes deben poder ser
+                // transportados por cualquiera de las unidades que hoy están libres.
+                // Usar la capacidad MÁXIMA disponible deja fragmentos de 8 paquetes
+                // cuando solo hay motos de 8 y bicicletas de 4: las bicicletas quedan
+                // excluidas aunque tengan espacio. Se fragmenta al menor tamaño de
+                // vehículo realmente disponible; el constructor puede agrupar varios
+                // fragmentos en motos/autos y así conserva su capacidad superior.
+                int capacidadMinimaDisponible = vehiculos == null ? 0 : vehiculos.stream()
+                        .filter(Vehiculo::isDisponible)
+                        .mapToInt(Vehiculo::getCapacidadPaquetes)
+                        .filter(c -> c > 0)
+                        .min().orElse(0);
+                if (capacidadMinimaDisponible > 0) {
+                    capacidadParte = capacidadMinimaDisponible;
+                    capacidadMinima = capacidadMinimaDisponible;
+                } else {
+                    // Si no hay unidades libres, no se inventa una capacidad futura.
+                    // Se conserva una fragmentación compatible con la flota; al volver
+                    // a existir unidades libres, las fracciones pendientes se adaptan.
+                    capacidadParte = capacidadMaxima;
+                    capacidadMinima = capacidadMaxima;
+                }
             }
             if (capacidadParte <= 0) throw new IllegalStateException("No hay capacidad de carga válida");
             if (pedido.fracciones.isEmpty() && pendienteParaPlanificar(pedido.estado)
@@ -2786,9 +2800,10 @@ public class JdbcSimulacion implements RepositorioSimulacion {
 
 
     /**
-     * Fragmenta primero en bloques que permiten consolidar 24=3x8 y 8=1x8.
-     * El remanente se descompone en unidades de hasta la capacidad de la bicicleta
-     * (4 en PaqRap), evitando que un sobrante de 4-7 paquetes quede sin vehículo apto.
+     * Fragmenta la demanda pendiente en unidades compatibles con la menor capacidad
+     * disponible en el ciclo actual. Los vehículos mayores pueden consolidar varias
+     * unidades en una misma ruta; los menores no quedan excluidos por recibir un
+     * fragmento mayor que su capacidad.
      */
     private void crearFraccionesConsolidadas(PedidoSimulado pedido, int cantidad,
                                               int capacidadPrincipal, int capacidadMinima,

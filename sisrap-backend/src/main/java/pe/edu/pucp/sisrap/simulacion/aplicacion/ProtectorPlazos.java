@@ -29,11 +29,11 @@ import pe.edu.pucp.sisrap.pedido.dominio.Pedido;
  */
 public final class ProtectorPlazos {
     private static final Logger LOG = LoggerFactory.getLogger(ProtectorPlazos.class);
-    /** Presupuesto acotado para aprovechar vehículos que el GA no alcanzó a explorar. */
-    private static final long PRESUPUESTO_COBERTURA_NS = 120_000_000L;
+    /** Presupuesto mínimo para reutilizar capacidad residual de rutas ya abiertas. */
+    private static final long PRESUPUESTO_REUTILIZACION_NS = 45_000_000L;
+    private static final long PRESUPUESTO_REUTILIZACION_MAX_NS = 120_000_000L;
     private static final int MAX_PEDIDOS_DIAGNOSTICO = 80;
     private static final double EPSILON = 1e-8;
-    private static final long PRESUPUESTO_REUTILIZACION_NS = 45_000_000L;
 
     private record OpcionRuta(int indice, Ruta ruta, int tardios,
                               double retrasoHoras, double incrementoCosto,
@@ -152,13 +152,16 @@ public final class ProtectorPlazos {
     private static Solucion completarCoberturaPedidos(
             ContextoPlanificacion contexto, Solucion base, FuncionObjetivo objetivo,
             Map<String, Integer> reservasStock, boolean permitirTardios) {
-        long presupuestoCobertura = permitirTardios
-                ? presupuestoCoberturaOperativa(contexto.getPedidos().size())
-                : PRESUPUESTO_COBERTURA_NS;
-        long presupuestoReutilizacion = permitirTardios
-                ? Math.min(120_000_000L, Math.max(PRESUPUESTO_REUTILIZACION_NS,
-                        presupuestoCobertura / 5L))
-                : PRESUPUESTO_REUTILIZACION_NS;
+        // El presupuesto depende del tamaño real del problema tanto si se exige
+        // puntualidad como si se está recuperando demanda vencida. Antes, el modo
+        // estricto usaba siempre 120 ms y agotaba la búsqueda cuando los pedidos
+        // se fragmentaban para aprovechar vehículos de distinta capacidad.
+        // El límite temporal de búsqueda no relaja el SLA: todas las rutas siguen
+        // pasando por las mismas validaciones físicas y de puntualidad.
+        long presupuestoCobertura = presupuestoCoberturaOperativa(
+                contexto.getPedidos().size());
+        long presupuestoReutilizacion = Math.min(PRESUPUESTO_REUTILIZACION_MAX_NS,
+                Math.max(PRESUPUESTO_REUTILIZACION_NS, presupuestoCobertura / 5L));
         long finBusqueda = System.nanoTime() + presupuestoCobertura;
 
         // Antes de activar otro vehículo, aprovechar la capacidad residual de las
