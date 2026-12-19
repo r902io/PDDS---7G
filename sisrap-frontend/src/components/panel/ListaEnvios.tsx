@@ -360,9 +360,15 @@ function LineaAsignacion({
         <span className="text-texto2">{ETIQUETA_ASIGNACION[a.estado]}</span>
         <span className="ml-auto font-mono whitespace-nowrap">{a.cantidad} paq</span>
       </span>
-      <span className="block text-texto2 break-words">
-        Productos <span className="font-mono text-texto">{formatoProductos(a.productos)}</span>
-      </span>
+      {a.estado === 'RESERVADA_RESCATE' ? (
+        <span className="block text-ambar">
+          Reserva de carga: {a.cantidad} paquetes. La unidad aún no tiene los paquetes bajo custodia.
+        </span>
+      ) : (
+        <span className="block text-texto2 break-words">
+          Productos <span className="font-mono text-texto">{formatoProductos(a.productos)}</span>
+        </span>
+      )}
       {a.estado === 'SIN_ASIGNAR' ? (
         <span className="block text-texto2">
           Sin asignar, plazo <span className="font-mono text-texto">{horaEnContexto(fechaLimite, fechaReloj)}</span>

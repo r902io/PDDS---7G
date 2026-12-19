@@ -1,8 +1,11 @@
 package pe.edu.pucp.sisrap.simulacion.api;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.ZoneId;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -35,11 +38,15 @@ import java.util.List;
 public class SimulacionController {
 
     private final GestionarSimulacion servicio;
+    private final double factorOperacionDiaria;
 
     public SimulacionController(
-            GestionarSimulacion servicio
+            GestionarSimulacion servicio,
+            @Value("${SISRAP_SIMULACION_FACTOR_OPERACION_DIARIA:1.0}")
+            double factorOperacionDiaria
     ) {
         this.servicio = servicio;
+        this.factorOperacionDiaria = factorOperacionDiaria;
     }
 
     /**
@@ -157,13 +164,24 @@ public class SimulacionController {
                         : request.semilla();
 
         try {
+            LocalDate fechaInicio = request.fechaInicio();
+            LocalTime horaInicio = request.horaInicio();
+            if (request.escenario() == EscenarioSimulacion.OPERACION_DIARIA) {
+                // La operación cotidiana no admite una fecha/hora elegida por el
+                // usuario: el servidor fija el instante real del inicio en Lima.
+                LocalDateTime ahoraLima = LocalDateTime.now(ZoneId.of("America/Lima")).withNano(0);
+                fechaInicio = ahoraLima.toLocalDate();
+                horaInicio = ahoraLima.toLocalTime();
+            }
+
             return servicio.iniciar(
                     token,
                     new ConfiguracionSimulacion(
                             request.escenario(),
-                            request.fechaInicio(),
-                            request.horaInicio(),
-                            semilla
+                            fechaInicio,
+                            horaInicio,
+                            semilla,
+                            factorOperacionDiaria
                     )
             );
 

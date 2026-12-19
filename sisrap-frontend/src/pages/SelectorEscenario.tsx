@@ -67,6 +67,15 @@ function numero(valor: string): number {
   return valor.trim() === '' ? NaN : Number(valor);
 }
 
+function fechaHoraActualLocal(): { fecha: string; hora: string } {
+  const ahora = new Date();
+  const dos = (valor: number) => String(valor).padStart(2, '0');
+  return {
+    fecha: `${ahora.getFullYear()}-${dos(ahora.getMonth() + 1)}-${dos(ahora.getDate())}`,
+    hora: `${dos(ahora.getHours())}:${dos(ahora.getMinutes())}`,
+  };
+}
+
 function validarParametrosAverias(p: ParametrosAverias): string | null {
   if (!Number.isFinite(p.horasTipo1) || p.horasTipo1 < 0.1 || p.horasTipo1 > 720)
     return 'La duración de la avería tipo 1 debe estar entre 0.1 y 720 horas.';
@@ -250,6 +259,7 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
 
   const fechaValida = /^\d{4}-\d{2}-\d{2}$/.test(fechaInicio);
   const horaValida = /^([01]\d|2[0-3]):[0-5]\d$/.test(horaInicio);
+  const requiereFechaHoraManual = escenario !== 'OPERACION_DIARIA';
   const motivoBloqueo =
     sesion.fase === 'CARGANDO' ? 'Preparando la sesión.' :
     sesion.fase === 'ERROR' ? 'No hay una sesión disponible para iniciar.' :
@@ -260,17 +270,20 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
     consulta.error ? 'No se pudo verificar la configuración del escenario.' :
     pendientes ? 'Guarda los cambios de parámetros, averías, mapa, almacenes y flota antes de iniciar.' :
     errorValidacion ??
-    (historicos.error ? 'No se pudo verificar la carga histórica del escenario.' :
-    historicos.cargando || !historicos.datos ? 'Consultando los históricos del escenario.' :
-    !historicos.datos.some(carga => carga.filas > 0) ? 'Este escenario no tiene pedidos cargados. Carga al menos un archivo de pedidos en Parámetros del escenario antes de iniciar.' :
-    !fechaValida ? 'Indica una fecha de inicio válida.' :
-    !horaValida ? 'Indica una hora de inicio válida.' : undefined);
+    (requiereFechaHoraManual && !fechaValida ? 'Indica una fecha de inicio válida.' :
+    requiereFechaHoraManual && !horaValida ? 'Indica una hora de inicio válida.' : undefined);
 
   async function alIniciar() {
     if (motivoBloqueo) { setErrorInicio(motivoBloqueo); return; }
     setErrorInicio(null);
     const semilla = crypto.getRandomValues(new Uint32Array(1))[0] & 0x7fffffff;
-    const resultado = await iniciar(escenario, fechaInicio, semilla, horaInicio);
+    // En operaciones cotidianas el usuario no selecciona fecha ni hora:
+    // se toma el instante actual al pulsar Iniciar. El servidor también lo
+    // vuelve a determinar para mantener una única referencia temporal.
+    const inicio = escenario === 'OPERACION_DIARIA'
+      ? fechaHoraActualLocal()
+      : { fecha: fechaInicio, hora: horaInicio };
+    const resultado = await iniciar(escenario, inicio.fecha, semilla, inicio.hora);
     if (resultado.ok || resultado.corridaEnCurso) navegar({ nombre: 'operacion' });
     else setErrorInicio(resultado.mensaje);
   }
@@ -282,8 +295,10 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
           <h1 className="text-2xl font-semibold text-texto">{datosDelCaso ? 'Parámetros del escenario' : 'Seleccione el escenario de operación'}</h1>
           <p className="text-sm text-texto2 mt-1 max-w-3xl leading-relaxed">
             {datosDelCaso
-              ? 'Configura cada escenario y carga sus pedidos antes de iniciar una simulación.'
-              : 'Elige un escenario y la fecha de inicio de la simulación.'}
+              ? (escenario === 'OPERACION_DIARIA'
+                ? 'Configura la operación. Los pedidos históricos son opcionales y puedes dejar esta sección vacía.'
+                : 'Configura el escenario antes de iniciar. Los pedidos históricos son opcionales.')
+              : 'Selecciona el modo de trabajo.'}
           </p>
         </div>
 
@@ -293,10 +308,12 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
             <div className="text-sm flex-1 min-w-[240px]">
               <p className="text-texto font-semibold">Hay una corrida en curso: {ESCENARIOS[snapshot.escenario].titulo}</p>
               <p className="text-texto2">
-                Día {diaSimulado(snapshot.fechaHoraInicio, snapshot.relojSimulado) ?? '—'} ·{' '}
-                <span className="font-mono">{formatoHora(snapshot.relojSimulado)}</span> ·{' '}
-                <span className="font-mono">{formatoFecha(snapshot.relojSimulado)}</span>.
-                No se puede iniciar otra hasta que termine o la detenga su controlador.
+                {snapshot.escenario === 'OPERACION_DIARIA'
+                  ? 'La operación permanece activa. Consulta la hora real y el tiempo transcurrido en la vista de operación.'
+                  : <>Día {diaSimulado(snapshot.fechaHoraInicio, snapshot.relojSimulado) ?? '—'} ·{' '}
+                    <span className="font-mono">{formatoHora(snapshot.relojSimulado)}</span> ·{' '}
+                    <span className="font-mono">{formatoFecha(snapshot.relojSimulado)}</span>.</>}
+                {' '}No se puede iniciar otra hasta que termine o la detenga su controlador.
               </p>
             </div>
             <Boton variant="secundario" onClick={() => navegar({ nombre: 'operacion' })}>Ver la corrida</Boton>
@@ -334,21 +351,35 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
         </section>
 
         <section className="space-y-4">
-          {!datosDelCaso && <Panel className="w-full [&_label]:text-sm [&_h3]:text-base [&_h3]:normal-case [&_h3]:tracking-normal [&_p]:text-sm" titulo="Inicio de la simulación" subtitulo="Fecha y hora desde las que se simulará la operación.">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_auto] items-end gap-4">
-              <Campo label="Fecha de inicio" type="date" value={fechaInicio} className="min-h-11 text-base"
-                onChange={e => { setFechaInicio(e.target.value); setErrorInicio(null); }} disabled={activa || !!accionEnCurso} required />
-              <Campo label="Hora de inicio" type="time" value={horaInicio} step={60} className="min-h-11 text-base"
-                onChange={e => { setHoraInicio(e.target.value); setErrorInicio(null); }} disabled={activa || !!accionEnCurso} required />
-              <Boton variant="primario" icono={<IconoIniciar tamano={18} />} onClick={alIniciar}
-                disabled={activa || !!accionEnCurso || guardando || calendarioOcupado || historicosOcupados}
-                disabledReason={activa ? 'Hay una simulación en curso.' : 'Espera a que termine la operación actual.'}
-                className="min-h-11 px-6 py-2.5 text-base w-full sm:col-span-2 lg:col-span-1">
-                {accionEnCurso === 'INICIAR' ? 'Iniciando…' : 'Iniciar simulación'}
-              </Boton>
-            </div>
+          {!datosDelCaso && <Panel className="w-full [&_label]:text-sm [&_h3]:text-base [&_h3]:normal-case [&_h3]:tracking-normal [&_p]:text-sm"
+            titulo={escenario === 'OPERACION_DIARIA' ? 'Operación día a día' : 'Inicio de la simulación'}
+            subtitulo={escenario === 'OPERACION_DIARIA' ? 'La hora real se tomará automáticamente al comenzar.' : 'Fecha y hora desde las que se ejecutará el escenario.'}>
+            {escenario === 'OPERACION_DIARIA' ? (
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <p className="text-sm text-texto2">La operación comenzará inmediatamente.</p>
+                <Boton variant="primario" icono={<IconoIniciar tamano={18} />} onClick={alIniciar}
+                  disabled={activa || !!accionEnCurso || guardando || calendarioOcupado || historicosOcupados}
+                  disabledReason={activa ? 'Hay una operación en curso.' : 'Espera a que termine la operación actual.'}
+                  className="min-h-11 px-6 py-2.5 text-base w-full sm:w-auto">
+                  {accionEnCurso === 'INICIAR' ? 'Iniciando…' : 'Iniciar operaciones'}
+                </Boton>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_auto] items-end gap-4">
+                <Campo label="Fecha de inicio" type="date" value={fechaInicio} className="min-h-11 text-base"
+                  onChange={e => { setFechaInicio(e.target.value); setErrorInicio(null); }} disabled={activa || !!accionEnCurso} required />
+                <Campo label="Hora de inicio" type="time" value={horaInicio} step={60} className="min-h-11 text-base"
+                  onChange={e => { setHoraInicio(e.target.value); setErrorInicio(null); }} disabled={activa || !!accionEnCurso} required />
+                <Boton variant="primario" icono={<IconoIniciar tamano={18} />} onClick={alIniciar}
+                  disabled={activa || !!accionEnCurso || guardando || calendarioOcupado || historicosOcupados}
+                  disabledReason={activa ? 'Hay una simulación en curso.' : 'Espera a que termine la operación actual.'}
+                  className="min-h-11 px-6 py-2.5 text-base w-full sm:col-span-2 lg:col-span-1">
+                  {accionEnCurso === 'INICIAR' ? 'Iniciando…' : 'Iniciar simulación'}
+                </Boton>
+              </div>
+            )}
             {errorInicio && <div role="alert" className="mt-4 rounded-md border border-ambar/50 bg-ambar/10 p-4 text-sm">
-              <p className="font-semibold text-texto">No se puede iniciar la simulación</p>
+              <p className="font-semibold text-texto">No se puede iniciar el escenario</p>
               <p className="mt-1 text-texto">{errorInicio}</p>
               <button className="mt-3 min-h-11 rounded-md border border-borde bg-panel px-4 py-2 font-medium text-texto hover:border-mint focus-visible:outline-2 focus-visible:outline-mint"
                 onClick={() => { setErrorInicio(null); navegar({ nombre: 'datos' }); }}>
@@ -523,7 +554,7 @@ export function SelectorEscenario({ datosDelCaso = false }: { datosDelCaso?: boo
               <p className="text-xs text-texto2">Cada escenario conserva sus propios parámetros del escenario. Los cambios sin guardar se conservan al cambiar de escenario.</p>
               <HistorialPedidos escenario={escenario} consulta={historicos} alOcupado={setHistoricosOcupados}
                 bloqueado={activa || guardando || calendarioOcupado || pendientes || !configuracionBackend || consulta.cargando || !!consulta.error || !!accionEnCurso} />
-              <p className="text-xs text-texto2">La carga y eliminación de históricos se aplica únicamente al escenario seleccionado.</p>
+              <p className="text-xs text-texto2">La carga y eliminación de históricos se aplica únicamente al escenario seleccionado. En Operaciones día a día puedes dejar esta sección vacía; en ese caso no se generarán pedidos automáticos y podrás registrar los envíos durante la operación.</p>
             </div>
           </Panel>
           </div>

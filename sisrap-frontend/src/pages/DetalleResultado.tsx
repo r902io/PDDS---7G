@@ -6,22 +6,6 @@ import { Boton } from '../components/ui/Boton';
 import { ErrorCarga, Cargando, Nota } from '../components/ui/Avisos';
 import { formatoDecimal, formatoEntero, formatoFechaHora, formatoSoles } from '../utilitarios/formato';
 
-function archivo(nombre: string, contenido: string, tipo: string) {
-  const url = URL.createObjectURL(new Blob(['\ufeff' + contenido], { type: tipo }));
-  const a = document.createElement('a'); a.href = url; a.download = nombre; a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
-}
-function csvValor(valor: unknown): string {
-  const s = valor == null ? '' : typeof valor === 'object' ? JSON.stringify(valor) : String(valor);
-  // Protege de la ejecución de fórmulas cuando se abre el CSV en Excel.
-  const safe = /^[\s]*[=+@\-]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s) ? "'" + s : s;
-  return `"${safe.replace(/"/g, '""')}"`;
-}
-function exportarCsv<T extends object>(nombre: string, filas: T[]) {
-  if (!filas.length) return;
-  const cabeceras = Object.keys(filas[0]);
-  archivo(nombre, [cabeceras.map(csvValor).join(';'), ...filas.map(f => cabeceras.map(c => csvValor((f as Record<string, unknown>)[c])).join(';'))].join('\r\n'), 'text/csv;charset=utf-8');
-}
 function Cuadro({ titulo, valor }: { titulo: string; valor: string }) {
   return <div className="bg-panel2 rounded border border-borde px-3 py-2">
     <dt className="text-xs text-texto2">{titulo}</dt><dd className="text-lg font-mono text-texto font-semibold">{valor}</dd>
@@ -85,12 +69,6 @@ export function DetalleResultado({ idSimulacion }: { idSimulacion: number }) {
         {r.pedidos.find(p => p.estado === 'RETRASADO')?.fechaArribo &&
           <span> Arribo: {formatoFechaHora(r.pedidos.find(p => p.estado === 'RETRASADO')!.fechaArribo)}</span>}
       </div>}
-      <div className="flex flex-wrap gap-2">
-        <Boton variant="secundario" onClick={() => archivo(`corrida_${idSimulacion}.json`, JSON.stringify(r, null, 2), 'application/json;charset=utf-8')}>Exportar resultado JSON</Boton>
-        {r.pedidos.length > 0 && <Boton variant="secundario" onClick={() => exportarCsv(`pedidos_${idSimulacion}.csv`, r.pedidos)}>Pedidos CSV</Boton>}
-        {r.incidencias.length > 0 && <Boton variant="secundario" onClick={() => exportarCsv(`incidencias_${idSimulacion}.csv`, r.incidencias)}>Incidencias CSV</Boton>}
-        {r.mantenimientos.length > 0 && <Boton variant="secundario" onClick={() => exportarCsv(`mantenimientos_${idSimulacion}.csv`, r.mantenimientos)}>Mantenimientos CSV</Boton>}
-      </div>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs text-texto2">
         <span>Flota inicial: <b className="text-texto">{r.flotaInicial.length} vehículos</b></span>
         <span>Incidencias: <b className="text-texto">{r.incidencias.length}</b></span>
@@ -100,7 +78,6 @@ export function DetalleResultado({ idSimulacion }: { idSimulacion: number }) {
       {!!r.diagnosticos?.length && <details className="border-t border-borde pt-2">
         <summary className="cursor-pointer text-sm text-mint">Diagnósticos de asignación ({r.diagnosticos.length})</summary>
         <p className="text-xs text-texto2 mt-2">Cada registro indica que una iteración no confirmó una ruta para ese pedido; no demuestra por sí solo que no existiera ninguna solución factible.</p>
-        <div className="flex py-2"><Boton variant="secundario" onClick={() => exportarCsv(`diagnosticos_${idSimulacion}.csv`, r.diagnosticos!)}>Exportar diagnósticos CSV</Boton></div>
         <div className="max-h-64 overflow-auto"><table className="w-full text-xs text-texto"><thead><tr><th className="text-left p-2">Hora</th><th className="text-left p-2">Pedido</th><th className="text-left p-2">Resultado del ciclo</th></tr></thead><tbody>{r.diagnosticos.map((d, i) => <tr key={i} className="border-t border-borde/60"><td className="p-2">{formatoFechaHora(d.instante)}</td><td className="p-2">#{d.idPedido}</td><td className="p-2">{d.motivo}</td></tr>)}</tbody></table></div>
       </details>}
       <details className="border-t border-borde pt-2">

@@ -344,7 +344,12 @@ public final class DistanciaReticula {
     private static final ThreadLocal<Map<ClaveTemporal, java.util.Optional<Trayecto>>> TEMPORALES =
             ThreadLocal.withInitial(HashMap::new);
 
-    /** Busca un trayecto sin esperar la reapertura de calles; solo admite el refrigerio reglamentario. */
+    /**
+     * Busca el trayecto de menor hora de llegada considerando cierres temporales.
+     * Si un arco está cerrado, permite esperar en el último nodo seguro hasta
+     * su reapertura. Solo elige un desvío cuando este permite llegar antes que
+     * esperar; los empates favorecen el camino con menos tramos físicos.
+     */
     public static java.util.Optional<Trayecto> trayectoTemporal(Nodo origen, Nodo destino,
             Nodo anterior, java.time.LocalDateTime salida, double velocidad, double distanciaNodo,
             Set<String> bloqueosActuales,
@@ -371,7 +376,7 @@ public final class DistanciaReticula {
 
     private record Etiqueta(int x, int y, int px, int py, java.time.LocalDateTime llegada,
                              java.time.LocalDateTime salidaArco, Etiqueta previa,
-                             java.time.LocalDateTime estimada) { }
+                             java.time.LocalDateTime estimada, int pasos) { }
     private record EstadoTemporal(int x, int y, int px, int py) { }
 
     private static java.util.Optional<Trayecto> buscarTemporal(Nodo origen, Nodo destino,
@@ -401,16 +406,22 @@ public final class DistanciaReticula {
         ArcoReticula.IndiceBloqueos indiceFijos = ArcoReticula.compilar(fijos);
         double horasArco = distanciaNodo / velocidad;
         var cola = new PriorityQueue<Etiqueta>(Comparator.comparing(Etiqueta::estimada)
-                .thenComparing(Etiqueta::llegada, Comparator.reverseOrder()).thenComparingInt(Etiqueta::x).thenComparingInt(Etiqueta::y));
-        Map<EstadoTemporal, java.time.LocalDateTime> mejores = new HashMap<>();
+                .thenComparing(Etiqueta::llegada)
+                .thenComparingInt(Etiqueta::pasos)
+                .thenComparingInt(Etiqueta::x)
+                .thenComparingInt(Etiqueta::y));
+        Map<EstadoTemporal, Etiqueta> mejores = new HashMap<>();
         var primero = new Etiqueta(origen.getX(), origen.getY(), anterior == null ? -1 : anterior.getX(),
-                anterior == null ? -1 : anterior.getY(), inicio, inicio, null, inicio);
+                anterior == null ? -1 : anterior.getY(), inicio, inicio, null, inicio, 0);
         cola.add(primero);
-        mejores.put(new EstadoTemporal(primero.x(),primero.y(),primero.px(),primero.py()), inicio);
+        mejores.put(new EstadoTemporal(primero.x(),primero.y(),primero.px(),primero.py()), primero);
         while (!cola.isEmpty()) {
             var e = cola.poll();
             var estado = new EstadoTemporal(e.x(),e.y(),e.px(),e.py());
-            if (!e.llegada().equals(mejores.get(estado))) continue;
+            Etiqueta mejorConocida = mejores.get(estado);
+            if (mejorConocida == null
+                    || !e.llegada().equals(mejorConocida.llegada())
+                    || e.pasos() != mejorConocida.pasos()) continue;
             if (e.x() == destino.getX() && e.y() == destino.getY()) {
                 var nodos = new java.util.ArrayList<Nodo>();
                 var salidas = new java.util.ArrayList<java.time.LocalDateTime>();
@@ -425,28 +436,90 @@ public final class DistanciaReticula {
                 int nx=e.x()+d[0], ny=e.y()+d[1];
                 if (!dentro(nx,ny,ancho,alto)) continue;
                 boolean finalTramo = nx==destino.getX() && ny==destino.getY();
-                java.time.LocalDateTime partida = JornadaOperativa.avanzar(e.llegada(), 0);
+                java.time.LocalDateTime partida = primeraSalidaTransitable(
+                        e.x(), e.y(), nx, ny, e.px(), e.py(), finalTramo,
+                        e.llegada(), horasArco, indiceFijos, cierres);
+                if (partida == null) continue;
+
                 java.time.LocalDateTime llegada = JornadaOperativa.avanzar(partida, horasArco);
-                if (!pasoPermitido(e.x(),e.y(),nx,ny,e.px(),e.py(),finalTramo,indiceFijos)) continue;
-                boolean interrumpido = false;
-                for (var cierre : cierres) {
-                    if (cierre.inicio().isBefore(llegada) && cierre.fin().isAfter(partida)
-                            && !pasoPermitido(e.x(),e.y(),nx,ny,e.px(),e.py(),finalTramo,cierre.indice())) {
-                        interrumpido = true;
-                        break;
+                var siguiente = new EstadoTemporal(nx, ny, e.x(), e.y());
+                int pasos = e.pasos() + 1;
+                Etiqueta conocida = mejores.get(siguiente);
+                if (conocida != null) {
+                    int comparacionLlegada = llegada.compareTo(conocida.llegada());
+                    if (comparacionLlegada > 0
+                            || (comparacionLlegada == 0 && pasos >= conocida.pasos())) {
+                        continue;
                     }
                 }
-                if (interrumpido) continue;
-                var siguiente=new EstadoTemporal(nx,ny,e.x(),e.y());
-                var conocida=mejores.get(siguiente);
-                if (conocida!=null && !llegada.isBefore(conocida)) continue;
-                mejores.put(siguiente,llegada);
-                long heuristicaNs=Math.round(heuristica(nx,ny,destino.getX(),destino.getY())
-                        *horasArco*3_600_000_000_000.0);
-                cola.add(new Etiqueta(nx,ny,e.x(),e.y(),llegada,partida,e,llegada.plusNanos(heuristicaNs)));
+                long heuristicaNs = Math.round(heuristica(nx, ny, destino.getX(), destino.getY())
+                        * horasArco * 3_600_000_000_000.0);
+                Etiqueta nueva = new Etiqueta(nx, ny, e.x(), e.y(), llegada, partida,
+                        e, llegada.plusNanos(heuristicaNs), pasos);
+                mejores.put(siguiente, nueva);
+                cola.add(nueva);
             }
         }
         return java.util.Optional.empty();
+    }
+
+
+    /**
+     * Devuelve la primera salida que permite recorrer un arco completo sin
+     * atravesar un cierre temporal. La espera se realiza en el nodo actual;
+     * por eso solo se admite si ese nodo permanece fuera de todas las zonas
+     * cerradas durante el intervalo de espera.
+     */
+    private static java.time.LocalDateTime primeraSalidaTransitable(
+            int x, int y, int nx, int ny, int px, int py, boolean destino,
+            java.time.LocalDateTime disponible, double horasArco,
+            ArcoReticula.IndiceBloqueos indiceFijos, java.util.List<CierreTemporal> cierres) {
+        if (!pasoPermitido(x, y, nx, ny, px, py, destino, indiceFijos)) return null;
+
+        java.time.LocalDateTime salida = JornadaOperativa.avanzar(disponible, 0);
+        // Cada iteración desplaza la salida al fin de un cierre que interfiere.
+        // El límite evita ciclos ante calendarios superpuestos o mal formados.
+        for (int intento = 0; intento <= cierres.size(); intento++) {
+            java.time.LocalDateTime llegada = JornadaOperativa.avanzar(salida, horasArco);
+            java.time.LocalDateTime finConflicto = null;
+
+            for (var cierre : cierres) {
+                if (cierre.inicio().isAfter(llegada)) break;
+                boolean intersecta = cierre.fin().isAfter(salida);
+                if (intersecta
+                        && !pasoPermitido(x, y, nx, ny, px, py, destino, cierre.indice())) {
+                    if (finConflicto == null || cierre.fin().isBefore(finConflicto)) {
+                        finConflicto = cierre.fin();
+                    }
+                }
+            }
+
+            if (finConflicto == null) {
+                return nodoSeguroDuranteEspera(x, y, disponible, salida, cierres) ? salida : null;
+            }
+
+            java.time.LocalDateTime nuevaSalida = JornadaOperativa.avanzar(finConflicto, 0);
+            if (!nuevaSalida.isAfter(salida)
+                    || !nodoSeguroDuranteEspera(x, y, disponible, nuevaSalida, cierres)) {
+                return null;
+            }
+            salida = nuevaSalida;
+        }
+        return null;
+    }
+
+    private static boolean nodoSeguroDuranteEspera(
+            int x, int y, java.time.LocalDateTime desde, java.time.LocalDateTime hasta,
+            java.util.List<CierreTemporal> cierres) {
+        if (!hasta.isAfter(desde)) return true;
+        for (var cierre : cierres) {
+            if (!cierre.inicio().isBefore(hasta)) break;
+            if (cierre.fin().isAfter(desde)
+                    && cierre.indice().nodoBloqueado(x, y)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Comprueba todo el intervalo del paso; un cierre que acaba al salir ya no bloquea. */
@@ -461,7 +534,8 @@ public final class DistanciaReticula {
         fijos.removeAll(indice.nodos());
         ArcoReticula.IndiceBloqueos indiceFijos = ArcoReticula.compilar(fijos);
         for (var b : indice.cierres()) {
-            if (b.inicio().isBefore(llegada) && b.fin().isAfter(partida)
+            if (b.inicio().isAfter(llegada)) break;
+            if (b.fin().isAfter(partida)
                     && !pasoPermitido(desde.getX(),desde.getY(),hasta.getX(),hasta.getY(),px,py,destino,b.indice()))
                 return false;
         }
@@ -476,7 +550,11 @@ public final class DistanciaReticula {
         if (actual != null && actual.fuente() == fuente) return actual;
         Set<String> nodos = new java.util.HashSet<>();
         var cierres = new java.util.ArrayList<CierreTemporal>(fuente.size());
-        for (var b : fuente) {
+        var ordenados = fuente.stream()
+                .sorted(Comparator.comparing(pe.edu.pucp.sisrap.experimentacion.dominio.Bloqueo::inicio)
+                        .thenComparing(pe.edu.pucp.sisrap.experimentacion.dominio.Bloqueo::fin))
+                .toList();
+        for (var b : ordenados) {
             var tramo = BloqueosReticula.cerrarTramos(b.vertices());
             nodos.addAll(tramo);
             cierres.add(new CierreTemporal(b.inicio(), b.fin(), tramo,

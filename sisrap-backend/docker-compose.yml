@@ -1,3 +1,4 @@
+
 services:
   sisrap-backend:
     build: .
@@ -6,6 +7,11 @@ services:
       - "8080:8080"
     env_file:
       - .env
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_DATASOURCE_URL: ${DB_URL}
+      SPRING_DATASOURCE_USERNAME: ${DB_USERNAME}
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD}
     mem_limit: 900m
     cpus: 1.5
     restart: unless-stopped

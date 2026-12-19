@@ -8,6 +8,7 @@ import { TiemposOperacion } from './TiemposOperacion';
 export function Cabecera({ vista }: { vista: Vista }) {
   const { snapshot } = useSimulacion();
   const mostrarOperacion = vista.nombre === 'operacion' && hayCorrida(snapshot) && snapshot != null;
+  const esOperacionDiaria = snapshot?.escenario === 'OPERACION_DIARIA';
   const [datosOperacionAbiertos, setDatosOperacionAbiertos] = useState(false);
   const escenario = snapshot?.escenario ? ESCENARIOS[snapshot.escenario] : null;
   const reloj = snapshot?.relojSimulado ?? null;
@@ -32,7 +33,7 @@ export function Cabecera({ vista }: { vista: Vista }) {
           <BotonNav activo={vista.nombre === 'resultado'} onClick={() => navegar({ nombre: 'resultado' })}>Resultados</BotonNav>
         </nav>
 
-        {mostrarOperacion && (
+        {mostrarOperacion && !esOperacionDiaria && (
           <button
             type="button"
             onClick={() => setDatosOperacionAbiertos((abiertos) => !abiertos)}
@@ -47,7 +48,14 @@ export function Cabecera({ vista }: { vista: Vista }) {
         )}
       </div>
 
-      {mostrarOperacion && datosOperacionAbiertos && (
+      {mostrarOperacion && (esOperacionDiaria || datosOperacionAbiertos) && (
+        esOperacionDiaria ? (
+          <div id="datos-cabecera-operacion" className="border-t border-borde px-3 sm:px-5 py-2">
+            <div className="flex items-center justify-center">
+              <TiemposOperacion snapshot={snapshot} />
+            </div>
+          </div>
+        ) : (
         <div
           id="datos-cabecera-operacion"
           className="border-t border-borde px-3 sm:px-5 py-1.5"
@@ -84,6 +92,7 @@ export function Cabecera({ vista }: { vista: Vista }) {
             </section>
           </div>
         </div>
+        )
       )}
     </header>
   );

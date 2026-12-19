@@ -20,6 +20,7 @@ public final class JornadaOperativa {
     private static final long MINUTOS_REFRIGERIO = 60L;
 
     private static volatile List<HorarioTurno> horarios = horariosPredeterminados();
+    private static volatile boolean refrigerioHabilitado = true;
 
     private JornadaOperativa() { }
 
@@ -30,8 +31,14 @@ public final class JornadaOperativa {
         }
     }
 
-    /** Reemplaza los turnos activos por la configuración persistida. */
+    /** Reemplaza los turnos activos por la configuración persistida, conservando refrigerio. */
     public static synchronized void configurar(List<HorarioTurno> configuracion) {
+        configurar(configuracion, true);
+    }
+
+    /** Permite desactivar el refrigerio exclusivamente para Operaciones Día a Día. */
+    public static synchronized void configurar(
+            List<HorarioTurno> configuracion, boolean aplicarRefrigerio) {
         if (configuracion == null || configuracion.size() != 3) {
             throw new IllegalArgumentException("Se requieren exactamente tres turnos operativos");
         }
@@ -63,18 +70,18 @@ public final class JornadaOperativa {
             if (alimentacion == null) {
                 alimentacion = actual.inicio().plusMinutes(duracion / 2);
             }
-            long desplazamientoComida = desplazamientoMinutos(actual.inicio(), alimentacion);
-            long finComida = desplazamientoComida + MINUTOS_REFRIGERIO;
-            // La propuesta exige una hora de alimentación dentro de la jornada
-            // y, además, al menos una hora de margen respecto de cada cambio
-            // de turno. Por ello el descanso no puede comenzar en la primera
-            // hora ni terminar durante la última hora de la jornada.
-            if (desplazamientoComida < MINUTOS_REFRIGERIO
-                    || finComida > duracion - MINUTOS_REFRIGERIO) {
-                throw new IllegalArgumentException(
-                        "El refrigerio debe durar una hora y ubicarse dentro del turno, "
-                                + "al menos una hora después de su inicio y una hora antes de su fin: "
-                                + actual.inicio() + "–" + actual.fin());
+            if (aplicarRefrigerio) {
+                long desplazamientoComida = desplazamientoMinutos(actual.inicio(), alimentacion);
+                long finComida = desplazamientoComida + MINUTOS_REFRIGERIO;
+                // Cuando aplica, el refrigerio debe quedar dentro del turno,
+                // al menos una hora después de su inicio y antes de su última hora.
+                if (desplazamientoComida < MINUTOS_REFRIGERIO
+                        || finComida > duracion - MINUTOS_REFRIGERIO) {
+                    throw new IllegalArgumentException(
+                            "El refrigerio debe durar una hora y ubicarse dentro del turno, "
+                                    + "al menos una hora después de su inicio y una hora antes de su fin: "
+                                    + actual.inicio() + "–" + actual.fin());
+                }
             }
             normalizados.add(new HorarioTurno(actual.inicio(), actual.fin(), alimentacion));
         }
@@ -83,6 +90,11 @@ public final class JornadaOperativa {
             throw new IllegalArgumentException("Los turnos configurados deben cubrir exactamente 24 horas");
         }
         horarios = List.copyOf(normalizados);
+        refrigerioHabilitado = aplicarRefrigerio;
+    }
+
+    public static boolean refrigerioHabilitado() {
+        return refrigerioHabilitado;
     }
 
     public static LocalDateTime inicioTurno(LocalDateTime momento) {
@@ -115,6 +127,7 @@ public final class JornadaOperativa {
     }
 
     public static boolean refrigerio(LocalDateTime momento) {
+        if (!refrigerioHabilitado) return false;
         LocalDateTime turno = inicioTurno(momento);
         LocalDateTime inicio = inicioRefrigerio(turno);
         return !momento.isBefore(inicio) && momento.isBefore(inicio.plusMinutes(MINUTOS_REFRIGERIO));
@@ -126,6 +139,7 @@ public final class JornadaOperativa {
             throw new IllegalArgumentException("Duración de desplazamiento inválida");
         }
         long restante = Math.round(horasEfectivas * NANOS_HORA);
+        if (!refrigerioHabilitado) return inicio.plusNanos(restante);
         LocalDateTime momento = inicio;
         while (restante > 0 || refrigerio(momento)) {
             LocalDateTime turno = inicioTurno(momento);
@@ -150,6 +164,9 @@ public final class JornadaOperativa {
     public static double horasEfectivas(LocalDateTime desde, LocalDateTime hasta) {
         if (hasta.isBefore(desde)) throw new IllegalArgumentException("Intervalo de tiempo inválido");
         if (hasta.equals(desde)) return 0.0;
+        if (!refrigerioHabilitado) {
+            return Duration.between(desde, hasta).toNanos() / NANOS_HORA;
+        }
 
         double total = Duration.between(desde, hasta).toNanos() / NANOS_HORA;
         LocalDateTime turno = inicioTurno(desde);
@@ -175,6 +192,7 @@ public final class JornadaOperativa {
             throw new IllegalArgumentException("Duración de retroceso inválida");
         }
         long restante = Math.round(horasEfectivas * NANOS_HORA);
+        if (!refrigerioHabilitado) return fin.minusNanos(restante);
         LocalDateTime momento = fin;
         while (restante > 0) {
             LocalDateTime turno = inicioTurno(momento.minusNanos(1));

@@ -1,16 +1,12 @@
 package pe.edu.pucp.sisrap.planificador.dominio.modelo;
 
 /**
- * Validador único del compromiso de entrega. La ETA se calcula en Ruta y
+ * Evaluador único del compromiso de entrega. La ETA se calcula en Ruta y
  * respeta la regla configurada de medir el SLA al arribo o al fin de atención.
- * Un plazo incumplido nunca se convierte en una asignación normal válida.
+ * El resultado informa puntualidad; no impide despachar una ruta físicamente viable.
  */
 public final class ValidadorSla {
     private static final double TOLERANCIA_HORAS = 1.0e-9;
-    /** Margen preventivo antes de solicitar una replanificación. */
-    public static final double MARGEN_PREVENTIVO_HORAS = 15.0 / 60.0;
-    /** Umbral de atención urgente para pedidos comprometidos. */
-    public static final double MARGEN_CRITICO_HORAS = 5.0 / 60.0;
 
     private ValidadorSla() { }
 
@@ -51,19 +47,13 @@ public final class ValidadorSla {
         return evaluar(ruta).cumpleTodos();
     }
 
-    public static double holguraMinimaHoras(Ruta ruta) {
-        return evaluar(ruta).holguraMinimaHoras();
+    /** Restricciones físicas duras. Una ETA tardía no vuelve imposible el despacho. */
+    public static boolean fisicamenteViable(Ruta ruta) {
+        return ruta != null && !ruta.isIntransitable() && !ruta.isFueraDeTurno();
     }
 
-    /** Solo indica necesidad de prevención; una holgura pequeña no es incumplimiento. */
-    public static boolean requierePrevencion(Ruta ruta) {
-        Resultado resultado = evaluar(ruta);
-        return resultado.pedidosTardios() > 0
-                || resultado.holguraMinimaHoras() <= MARGEN_PREVENTIVO_HORAS;
-    }
-
+    /** Compatibilidad para diagnósticos: puntualidad más viabilidad física. */
     public static boolean cumpleRutaOperativa(Ruta ruta) {
-        return ruta != null && !ruta.isIntransitable() && !ruta.isFueraDeTurno()
-                && cumplePlazos(ruta);
+        return fisicamenteViable(ruta) && cumplePlazos(ruta);
     }
 }

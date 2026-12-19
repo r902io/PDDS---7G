@@ -182,12 +182,50 @@ public class GestionarPedidos {
         return repositorio.listarVigentes(reloj.minusHours(horasEntregados));
     }
 
+    /** Elemento de un lote de pedidos capturados desde TXT/CSV durante la operación. */
+    public record PedidoManualLoteItem(
+            String cliente,
+            int cantidad,
+            pe.edu.pucp.sisrap.pedido.dominio.TipoPrioridad prioridad,
+            int x,
+            int y
+    ) { }
+
+    public List<PedidoOperativo> registrarManualLote(
+            String token, List<PedidoManualLoteItem> solicitudes) {
+        validarSesion(token);
+        if (solicitudes == null || solicitudes.isEmpty()) {
+            throw new IllegalArgumentException("El archivo no contiene pedidos para registrar");
+        }
+        if (solicitudes.size() > 500) {
+            throw new IllegalArgumentException("El archivo no puede contener más de 500 pedidos por carga");
+        }
+        List<pe.edu.pucp.sisrap.simulacion.dominio.RepositorioSimulacion.PedidoManualLote> lote =
+                new ArrayList<>(solicitudes.size());
+        for (int i = 0; i < solicitudes.size(); i++) {
+            PedidoManualLoteItem item = solicitudes.get(i);
+            if (item == null) {
+                throw new IllegalArgumentException("La fila " + (i + 1) + " está vacía");
+            }
+            lote.add(new pe.edu.pucp.sisrap.simulacion.dominio.RepositorioSimulacion.PedidoManualLote(
+                    item.cliente(), item.cantidad(), item.prioridad(), item.x(), item.y()));
+        }
+        return motorSimulacion.registrarPedidosManualLote(lote);
+    }
+
     public PedidoOperativo registrarManual(
             String token, String cliente, int cantidad,
             pe.edu.pucp.sisrap.pedido.dominio.TipoPrioridad prioridad,
             int x, int y) {
+        return registrarManual(token, cliente, cantidad, prioridad, x, y, null);
+    }
+
+    public PedidoOperativo registrarManual(
+            String token, String cliente, int cantidad,
+            pe.edu.pucp.sisrap.pedido.dominio.TipoPrioridad prioridad,
+            int x, int y, LocalDateTime fechaLlegada) {
         validarSesion(token);
-        return motorSimulacion.registrarPedidoManual(cliente, cantidad, prioridad, x, y);
+        return motorSimulacion.registrarPedidoManual(cliente, cantidad, prioridad, x, y, fechaLlegada);
     }
 
     public PedidoOperativo buscar(

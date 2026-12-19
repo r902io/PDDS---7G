@@ -17,6 +17,7 @@ export interface RutaDestacada {
 export const ETIQUETA_ASIGNACION: Record<EstadoAsignacion, string> = {
   SIN_ASIGNAR: 'Sin asignar',
   PROGRAMADA: 'Por salir',
+  RESERVADA_RESCATE: 'Rescate reservado',
   EN_RUTA: 'En ruta',
   EN_ATENCION: 'Descargando',
   ENTREGADA: 'Entregado',
@@ -68,14 +69,16 @@ export function rutaReal(a: AsignacionEnvio): PuntoSimulacion[] {
 }
 
 export function esVigente(a: AsignacionEnvio): boolean {
-  return a.estado !== 'REASIGNADA' && a.estado !== 'TRASVASADA';
+  return a.estado !== 'REASIGNADA' && a.estado !== 'TRASVASADA'
+    && a.estado !== 'RESERVADA_RESCATE';
 }
 
 /** Rutas de cada unidad que lleva o llevó el envío. Una unidad reasignada ya no lo lleva. */
 export function rutasDeEnvio(envio: EnvioSimulacion): RutaDestacada[] {
   const rutas: RutaDestacada[] = [];
   for (const a of envio.asignaciones) {
-    if (a.idVehiculo == null || a.estado === 'REASIGNADA') continue;
+    if (a.idVehiculo == null || a.estado === 'REASIGNADA'
+        || a.estado === 'RESERVADA_RESCATE') continue;
     const real = rutaReal(a);
     if (real.length < 2 && a.rutaEstimada.length < 2) continue;
     rutas.push({ idVehiculo: a.idVehiculo, real, estimada: a.rutaEstimada, destino: envio.destino });
@@ -85,7 +88,8 @@ export function rutasDeEnvio(envio: EnvioSimulacion): RutaDestacada[] {
 
 export function unidadesDeEnvio(envio: EnvioSimulacion): string[] {
   const ids = envio.asignaciones
-    .filter((a) => a.idVehiculo != null && a.estado !== 'REASIGNADA')
+    .filter((a) => a.idVehiculo != null && a.estado !== 'REASIGNADA'
+      && a.estado !== 'RESERVADA_RESCATE')
     .map((a) => a.idVehiculo as string);
   return [...new Set(ids)];
 }

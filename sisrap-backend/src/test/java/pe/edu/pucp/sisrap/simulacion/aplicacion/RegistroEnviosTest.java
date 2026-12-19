@@ -57,7 +57,7 @@ class RegistroEnviosTest {
         assertFalse(enRuta.llegadaReal());
 
         registro.registrarLlegada("TA01", 7, T0.plusMinutes(50), RUTA);
-        registro.registrarEntrega(7, T0.plusMinutes(60));
+        registro.registrarEntrega("TA01", 7, T0.plusMinutes(60));
         EnvioSimulacion entregado = envio(7, 3, EstadoPedido.ENTREGADO);
         Asignacion linea = entregado.asignaciones().get(0);
         assertEquals(EstadoAsignacion.ENTREGADA, linea.estado());
@@ -66,6 +66,72 @@ class RegistroEnviosTest {
         assertEquals(3, entregado.cantidadEntregada());
         assertFalse(entregado.entregaParcial());
         assertEquals(1, entregado.asignaciones().size());
+    }
+
+    @Test
+    void noConfirmaEntregaAntesDeLlegadaReal() {
+        registro.asignar("TA01", 7, 7, 3);
+
+        assertFalse(registro.puedeRegistrarEntrega("TA01", 7));
+        assertFalse(registro.registrarEntrega("TA01", 7, T0.plusHours(1)));
+        assertEquals(EstadoAsignacion.PROGRAMADA,
+                envio(7, 3, EstadoPedido.EN_RUTA).asignaciones().get(0).estado());
+    }
+
+    @Test
+    void entregaSeRegistraEnLaUnidadCorrectaAunqueExistaReservaDeRescate() {
+        registro.asignar("TA01", 7, 7, 3);
+        registro.asignar("TM03", 7, 7, 3); // Reserva de los mismos paquetes para rescate.
+        registro.registrarSalida("TA01", List.of(7L), T0);
+        registro.registrarLlegada("TA01", 7, T0.plusHours(1), RUTA);
+
+        assertTrue(registro.puedeRegistrarEntrega("TA01", 7));
+        assertFalse(registro.puedeRegistrarEntrega("TM03", 7));
+        assertFalse(registro.registrarEntrega("TM03", 7, T0.plusHours(2)));
+        assertTrue(registro.registrarEntrega("TA01", 7, T0.plusHours(2)));
+
+        List<Asignacion> asignaciones = envio(7, 3, EstadoPedido.EN_RUTA).asignaciones();
+        assertEquals(EstadoAsignacion.ENTREGADA, asignaciones.get(0).estado());
+        assertEquals(EstadoAsignacion.PROGRAMADA, asignaciones.get(1).estado());
+        assertEquals(3, envio(7, 3, EstadoPedido.EN_RUTA).cantidadEntregada());
+    }
+
+    @Test
+    void dividirSinIndicarPropietarioRechazaUnaCustodiaDuplicada() {
+        registro.asignar("TA01", 7, 7, 10);
+        registro.asignar("TM03", 7, 7, 10); // Reserva de rescate de la misma carga.
+
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> registro.dividir(7, List.of(
+                        new RegistroEnvios.Parte(-1, 8),
+                        new RegistroEnvios.Parte(-2, 2))));
+
+        assertEquals(10, envio(7, 10, EstadoPedido.EN_RUTA).asignaciones().get(0).cantidad());
+    }
+
+    @Test
+    void dividirCargaSoloModificaLaUnidadPropietaria() {
+        registro.asignar("TA01", 7, 7, 10);
+        registro.asignar("TM03", 7, 7, 10); // Referencia de rescate de la misma carga.
+
+        registro.dividir(7, List.of(
+                new RegistroEnvios.Parte(-1, 8),
+                new RegistroEnvios.Parte(-2, 2)), "TA01");
+
+        List<Asignacion> asignaciones = envio(7, 10, EstadoPedido.EN_RUTA).asignaciones();
+        assertEquals(2, asignaciones.size());
+        assertEquals("TA01", asignaciones.get(0).idVehiculo());
+        assertEquals(10, asignaciones.get(0).cantidad());
+        assertEquals(List.of("7-1", "7-2", "7-3", "7-4", "7-5",
+                "7-6", "7-7", "7-8", "7-9", "7-10"), asignaciones.get(0).productos());
+        assertEquals("TM03", asignaciones.get(1).idVehiculo());
+        assertEquals(10, asignaciones.get(1).cantidad());
+        assertEquals(asignaciones.get(0).productos(), asignaciones.get(1).productos());
+        // Las dos líneas representan una misma carga en custodia/rescate,
+        // por tanto la cobertura del pedido debe contarla una sola vez.
+        assertEquals(0, envio(7, 10, EstadoPedido.EN_RUTA).asignaciones().stream()
+                .filter(a -> a.estado() == EstadoAsignacion.SIN_ASIGNAR)
+                .mapToInt(Asignacion::cantidad).sum());
     }
 
     @Test
@@ -118,7 +184,7 @@ class RegistroEnviosTest {
         registro.asignar("TM01", -2, 7, 6);
         registro.registrarSalida("TA01", List.of(-1L), T0);
         registro.registrarLlegada("TA01", -1, T0.plusHours(1), RUTA);
-        registro.registrarEntrega(-1, T0.plusHours(1));
+        registro.registrarEntrega("TA01", -1, T0.plusHours(1));
 
         EnvioSimulacion envio = envio(7, 30, EstadoPedido.EN_RUTA);
         assertEquals(24, envio.cantidadEntregada());
@@ -126,7 +192,7 @@ class RegistroEnviosTest {
 
         registro.registrarSalida("TM01", List.of(-2L), T0);
         registro.registrarLlegada("TM01", -2, T0.plusHours(2), RUTA);
-        registro.registrarEntrega(-2, T0.plusHours(2));
+        registro.registrarEntrega("TM01", -2, T0.plusHours(2));
 
         envio = envio(7, 30, EstadoPedido.ENTREGADO);
         assertEquals(30, envio.cantidadEntregada());
@@ -186,7 +252,7 @@ class RegistroEnviosTest {
         registro.registrarTrasvase("TM03", 7, -9);
         registro.registrarSalida("TM03", List.of(-9L), T0.plusHours(2));
         registro.registrarLlegada("TM03", -9, T0.plusHours(3), RUTA);
-        registro.registrarEntrega(-9, T0.plusHours(3));
+        registro.registrarEntrega("TM03", -9, T0.plusHours(3));
 
         EnvioSimulacion envio = envio(7, 3, EstadoPedido.ENTREGADO);
         assertEquals(2, envio.asignaciones().size());
@@ -244,7 +310,7 @@ class RegistroEnviosTest {
         registro.registrarLlegada("TA01", 7, T0.plusHours(1), RUTA);
         registro.registrarDetencion("TA01", List.of(7L), RUTA);
 
-        registro.registrarEntrega(7, T0.plusHours(2));
+        registro.registrarEntrega("TA01", 7, T0.plusHours(2));
 
         Asignacion linea = envio(7, 3, EstadoPedido.ENTREGADO).asignaciones().get(0);
         assertEquals(EstadoAsignacion.ENTREGADA, linea.estado());

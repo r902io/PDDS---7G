@@ -332,9 +332,9 @@ public class JdbcSimulacion implements RepositorioSimulacion {
             EsquemaDatosSimulacion.asegurar(cn);
             cn.setAutoCommit(false);
             try {
-                // La jornada y el refrigerio se leen de la misma configuración
-                // operativa que utiliza la planificación de cada corrida.
-                cargarHorariosJornada(cn);
+                // La jornada es común; el refrigerio se aplica en 5D/Colapso,
+                // pero no detiene Operaciones Día a Día.
+                cargarHorariosJornada(cn, configuracion);
                 // El modelo se calcula antes de limpiar; si faltan insumos se aborta sin borrar.
                 inicializarModeloDemanda(cn, configuracion);
 
@@ -381,7 +381,8 @@ public class JdbcSimulacion implements RepositorioSimulacion {
         }
     }
 
-    private void cargarHorariosJornada(Connection cn) throws SQLException {
+    private void cargarHorariosJornada(
+            Connection cn, ConfiguracionSimulacion configuracion) throws SQLException {
         List<JornadaOperativa.HorarioTurno> turnos = new ArrayList<>();
         try (PreparedStatement ps = cn.prepareStatement("""
                 SELECT hora_inicio, hora_fin, hora_alimentacion
@@ -403,7 +404,9 @@ public class JdbcSimulacion implements RepositorioSimulacion {
             }
         }
         try {
-            JornadaOperativa.configurar(turnos);
+            boolean aplicarRefrigerio = configuracion.escenario()
+                    != pe.edu.pucp.sisrap.simulacion.dominio.EscenarioSimulacion.OPERACION_DIARIA;
+            JornadaOperativa.configurar(turnos, aplicarRefrigerio);
         } catch (IllegalArgumentException ex) {
             throw new SQLException("La configuración de turnos o refrigerios no es válida: " + ex.getMessage(), ex);
         }
@@ -725,6 +728,111 @@ public class JdbcSimulacion implements RepositorioSimulacion {
     }
 
     @Override
+    public synchronized List<PedidoOperativo> registrarPedidosManualLote(
+            List<RepositorioSimulacion.PedidoManualLote> solicitudes,
+            LocalDateTime fecha) {
+        resumenCache = null;
+        if (configuracionDemanda == null) {
+            throw new IllegalStateException("No existe una simulación preparada");
+        }
+        if (solicitudes == null || solicitudes.isEmpty()) {
+            throw new IllegalArgumentException("El archivo no contiene pedidos para registrar");
+        }
+        if (solicitudes.size() > 500) {
+            throw new IllegalArgumentException("El archivo no puede contener más de 500 pedidos por carga");
+        }
+        if (fecha == null) {
+            throw new IllegalArgumentException("No se pudo obtener el reloj simulado para registrar el lote");
+        }
+
+        List<PedidoSimulado> insertados = new ArrayList<>(solicitudes.size());
+        try (Connection cn = fuente.getConnection()) {
+            cn.setAutoCommit(false);
+            try {
+                int[] dimensiones = leerDimensiones(cn);
+                try (PreparedStatement ps = cn.prepareStatement("""
+                        INSERT INTO pedido(id_cliente,cantidad_qq,prioridad,horas_limite,
+                                           fecha_llegada,ubicacion_x,ubicacion_y,estado)
+                        VALUES(?,?,?,?,?,?,?,'PENDIENTE')
+                        """, Statement.RETURN_GENERATED_KEYS)) {
+                    for (int indice = 0; indice < solicitudes.size(); indice++) {
+                        RepositorioSimulacion.PedidoManualLote solicitud = solicitudes.get(indice);
+                        if (solicitud == null) {
+                            throw new IllegalArgumentException("La fila " + (indice + 1) + " está vacía");
+                        }
+                        String cliente = solicitud.cliente() == null ? "" : solicitud.cliente().trim();
+                        int cantidad = solicitud.cantidad();
+                        TipoPrioridad prioridad = solicitud.prioridad();
+                        int x = solicitud.x();
+                        int y = solicitud.y();
+                        if (cliente.isBlank() || cliente.length() > 20) {
+                            throw new IllegalArgumentException("Fila " + (indice + 1)
+                                    + ": el identificador del cliente debe tener entre 1 y 20 caracteres");
+                        }
+                        if (cantidad <= 0 || cantidad > 100_000) {
+                            throw new IllegalArgumentException("Fila " + (indice + 1)
+                                    + ": la cantidad debe estar entre 1 y 100000");
+                        }
+                        if (prioridad == null) {
+                            throw new IllegalArgumentException("Fila " + (indice + 1) + ": el plazo no es válido");
+                        }
+                        if (x < 0 || y < 0 || x > dimensiones[0] || y > dimensiones[1]) {
+                            throw new IllegalArgumentException("Fila " + (indice + 1)
+                                    + ": la ubicación del cliente está fuera de la ciudad");
+                        }
+                        int plazo = switch (prioridad) {
+                            case REGULAR_36H -> 36;
+                            case PRIORIZADO_18H -> 18;
+                            case PRIORIZADO_12H -> 12;
+                            case PRIORIZADO_8H -> 8;
+                            case PRIORIZADO_4H -> 4;
+                        };
+                        ps.setString(1, cliente);
+                        ps.setInt(2, cantidad);
+                        ps.setString(3, prioridad.name());
+                        ps.setInt(4, plazo);
+                        ps.setTimestamp(5, Timestamp.valueOf(fecha));
+                        ps.setInt(6, x);
+                        ps.setInt(7, y);
+                        ps.executeUpdate();
+                        try (ResultSet rs = ps.getGeneratedKeys()) {
+                            if (!rs.next()) {
+                                throw new SQLException("No se generó el identificador del pedido de la fila "
+                                        + (indice + 1));
+                            }
+                            long id = rs.getLong(1);
+                            insertados.add(new PedidoSimulado(id, cliente, cantidad,
+                                    prioridad, plazo, fecha, x, y));
+                        }
+                    }
+                }
+                cn.commit();
+            } catch (RuntimeException | SQLException e) {
+                try {
+                    cn.rollback();
+                } catch (SQLException rollbackError) {
+                    e.addSuppressed(rollbackError);
+                }
+                throw e;
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("No se pudo registrar el archivo de pedidos", e);
+        }
+
+        // Solo se publica el lote en los índices en memoria después de confirmar
+        // toda la transacción en MySQL; un rechazo no deja filas parciales.
+        List<PedidoOperativo> resultado = new ArrayList<>(insertados.size());
+        for (PedidoSimulado pedido : insertados) {
+            pedidosSimulados.put(pedido.id, pedido);
+            indexarPedido(pedido);
+            resultado.add(new PedidoOperativo(pedido.id, pedido.cliente, pedido.cantidad,
+                    pedido.prioridad, pedido.horasLimite, pedido.fechaLlegada, null,
+                    EstadoPedido.PENDIENTE, pedido.x, pedido.y));
+        }
+        return List.copyOf(resultado);
+    }
+
+    @Override
     public synchronized PedidoOperativo registrarPedidoManual(
             String cliente, int cantidad, TipoPrioridad prioridad, int x, int y,
             LocalDateTime fecha) {
@@ -797,7 +905,7 @@ public class JdbcSimulacion implements RepositorioSimulacion {
             List<Pedido> previstos = new ArrayList<>();
             for (PedidoSimulado p : pedidosSimulados.values()) {
                 if (!p.fechaLlegada.toLocalDate().equals(fecha)
-                        || p.id >= 0 || p.fechaLlegada.isBefore(disponibleDesde)) {
+                        || !p.fechaLlegada.isAfter(disponibleDesde)) {
                     continue;
                 }
                 previstos.add(p.aPedido(ancho, alto).disponibleDesde(disponibleDesde));
@@ -1021,12 +1129,28 @@ public class JdbcSimulacion implements RepositorioSimulacion {
     public void registrarDiagnosticos(long idSimulacion,
                                      List<DiagnosticoPlanificacion> diagnosticos) {
         if (diagnosticos == null || diagnosticos.isEmpty()) return;
+
+        // Los diagnósticos son información auxiliar de observabilidad. Se
+        // descartan filas incompletas y su fallo de escritura no debe detener
+        // la operación, ni siquiera durante el cierre y apertura de jornada.
+        List<DiagnosticoPlanificacion> validos = diagnosticos.stream()
+                .filter(java.util.Objects::nonNull)
+                .filter(d -> d.instante() != null && d.idPedido() > 0
+                        && d.motivo() != null && !d.motivo().isBlank())
+                .toList();
+        int omitidos = diagnosticos.size() - validos.size();
+        if (omitidos > 0) {
+            LOG.warn("DIAGNOSTICOS_INVALIDOS_OMITIDOS corrida={} cantidad={}",
+                    idSimulacion, omitidos);
+        }
+        if (validos.isEmpty()) return;
+
         try (Connection cn = fuente.getConnection();
              PreparedStatement ps = cn.prepareStatement("""
                      INSERT IGNORE INTO simulacion_diagnostico
                        (id_simulacion,instante,id_pedido,motivo) VALUES (?,?,?,?)
                      """)) {
-            for (var diagnostico : diagnosticos) {
+            for (DiagnosticoPlanificacion diagnostico : validos) {
                 ps.setLong(1, idSimulacion);
                 ps.setTimestamp(2, Timestamp.valueOf(diagnostico.instante()));
                 ps.setLong(3, diagnostico.idPedido());
@@ -1034,8 +1158,10 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                 ps.addBatch();
             }
             ps.executeBatch();
-        } catch (SQLException e) {
-            throw new IllegalStateException("No se pudo archivar el diagnóstico de planificación", e);
+        } catch (SQLException | RuntimeException e) {
+            LOG.warn("DIAGNOSTICOS_NO_PERSISTIDOS corrida={} cantidad={}; "
+                            + "la operación continúa",
+                    idSimulacion, validos.size(), e);
         }
     }
 
@@ -1355,8 +1481,18 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                 ps.setLong(1, idSimulacion);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
+                        Timestamp instanteDiagnostico = rs.getTimestamp(1);
+                        long idPedidoDiagnostico = rs.getLong(2);
+                        String motivoDiagnostico = rs.getString(3);
+                        // Ignorar datos auxiliares inválidos que pudieran haber
+                        // quedado almacenados por versiones anteriores.
+                        if (instanteDiagnostico == null || idPedidoDiagnostico <= 0
+                                || motivoDiagnostico == null || motivoDiagnostico.isBlank()) {
+                            continue;
+                        }
                         diagnosticos.add(new DiagnosticoPlanificacion(
-                                rs.getTimestamp(1).toLocalDateTime(), rs.getLong(2), rs.getString(3)));
+                                instanteDiagnostico.toLocalDateTime(),
+                                idPedidoDiagnostico, motivoDiagnostico));
                     }
                 }
             }
@@ -1399,7 +1535,9 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                 int capacidadDisponible = vehiculos.stream().filter(Vehiculo::isDisponible)
                         .mapToInt(Vehiculo::getCapacidadPaquetes).max().orElse(0);
                 List<Pedido> pedidos = leerPedidosSimuladosPlanificables(
-                        reloj, finVentana, ancho, alto, capacidadMaxima, capacidadDisponible);
+                        reloj, finVentana, ancho, alto, capacidadMaxima, capacidadDisponible,
+                        vehiculos, configuracionDemanda != null
+                                && configuracionDemanda.escenario() == EscenarioSimulacion.OPERACION_DIARIA);
                 Set<String> bloqueados = cargarNodosBloqueados(reloj);
 
                 ReglasPlanificacion reglas = ReglasPlanificacion.desde(
@@ -1740,12 +1878,28 @@ public class JdbcSimulacion implements RepositorioSimulacion {
 
     @Override
     public synchronized long idPedidoVisible(long idPedidoPlanificado) {
-        FraccionPedido fraccion = fracciones.get(idPedidoPlanificado);
-        return fraccion == null ? idPedidoPlanificado : fraccion.idPedido;
+        if (idPedidoPlanificado > 0) return idPedidoPlanificado;
+
+        // Las fracciones pueden provenir de varias divisiones sucesivas. Resolver
+        // toda la cadena hasta el pedido persistido original, evitando ciclos.
+        long actual = idPedidoPlanificado;
+        Set<Long> visitados = new HashSet<>();
+        while (actual <= 0 && visitados.add(actual)) {
+            FraccionPedido fraccion = fracciones.get(actual);
+            if (fraccion == null || fraccion.idPedido == actual) return idPedidoPlanificado;
+            actual = fraccion.idPedido;
+        }
+        return actual > 0 ? actual : idPedidoPlanificado;
     }
 
     @Override
     public synchronized List<Pedido> dividirPedidoEnRuta(Pedido pedido, int capacidadPorVehiculo) {
+        return dividirPedidoEnRuta(pedido, capacidadPorVehiculo, null);
+    }
+
+    @Override
+    public synchronized List<Pedido> dividirPedidoEnRuta(
+            Pedido pedido, int capacidadPorVehiculo, String idVehiculo) {
         resumenCache = null;
         if (pedido == null || capacidadPorVehiculo <= 0) {
             throw new IllegalArgumentException("Pedido y capacidad de trasvase inválidos");
@@ -1772,7 +1926,8 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                     "El pedido ya se encuentra dividido en fracciones");
         }
 
-        String vehiculoAnterior = anterior == null ? null : anterior.idVehiculo;
+        String vehiculoAnterior = anterior == null
+                ? idVehiculo : (anterior.idVehiculo == null ? idVehiculo : anterior.idVehiculo);
         if (anterior != null) {
             padre.fracciones.remove(anterior);
             fracciones.remove(anterior.id);
@@ -1794,6 +1949,63 @@ public class JdbcSimulacion implements RepositorioSimulacion {
         }
         sincronizarPedidoAgrupado(padre);
         return List.copyOf(partes);
+    }
+
+    @Override
+    public synchronized List<Pedido> dividirPedidoPendiente(
+            Pedido pedido, int cantidadPrimeraParte) {
+        resumenCache = null;
+        if (pedido == null || cantidadPrimeraParte <= 0
+                || cantidadPrimeraParte > pedido.getCantidadQq()) {
+            throw new IllegalArgumentException("Cantidad de fracción pendiente inválida");
+        }
+        if (cantidadPrimeraParte == pedido.getCantidadQq()) return List.of(pedido);
+
+        FraccionPedido anterior = fracciones.get(pedido.getIdPedido());
+        PedidoSimulado padre = pedidosSimulados.get(
+                anterior == null ? pedido.getIdPedido() : anterior.idPedido);
+        if (padre == null || padre.id <= 0) {
+            throw new IllegalArgumentException("Pedido pendiente inexistente: "
+                    + pedido.getIdPedido());
+        }
+
+        EstadoPedido estadoOriginal;
+        if (anterior == null) {
+            if (!padre.fracciones.isEmpty() || padre.cantidad != pedido.getCantidadQq()
+                    || !pendienteParaPlanificar(padre.estado)) {
+                throw new IllegalStateException("El pedido ya no está disponible para dividirse");
+            }
+            estadoOriginal = padre.estado;
+        } else {
+            if (anterior.cantidad != pedido.getCantidadQq()
+                    || !pendienteParaPlanificar(anterior.estado)
+                    || anterior.idVehiculo != null || anterior.fechaArribo != null) {
+                throw new IllegalStateException("La fracción ya no está pendiente de asignación");
+            }
+            estadoOriginal = anterior.estado;
+            padre.fracciones.remove(anterior);
+            fracciones.remove(anterior.id);
+        }
+
+        FraccionPedido primera = new FraccionPedido(
+                siguienteFraccion--, padre.id, cantidadPrimeraParte);
+        primera.estado = estadoOriginal;
+        FraccionPedido restante = new FraccionPedido(
+                siguienteFraccion--, padre.id, pedido.getCantidadQq() - cantidadPrimeraParte);
+        restante.estado = estadoOriginal;
+        padre.fracciones.add(primera);
+        padre.fracciones.add(restante);
+        fracciones.put(primera.id, primera);
+        fracciones.put(restante.id, restante);
+        sincronizarPedidoAgrupado(padre);
+
+        return List.of(
+                new Pedido(primera.id, padre.cliente, primera.cantidad,
+                        padre.prioridad, pedido.getUbicacion(),
+                        padre.fechaLlegada, padre.horasLimite),
+                new Pedido(restante.id, padre.cliente, restante.cantidad,
+                        padre.prioridad, pedido.getUbicacion(),
+                        padre.fechaLlegada, padre.horasLimite));
     }
 
     @Override
@@ -1831,6 +2043,85 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                     pedido.getHorasLimite()));
         }
         return List.copyOf(resultado);
+    }
+
+    @Override
+    public synchronized Pedido reasignarCargaEnRuta(
+            Pedido origen, Pedido destino, String idVehiculo, LocalDateTime reloj) {
+        resumenCache = null;
+        if (origen == null || destino == null || idVehiculo == null || idVehiculo.isBlank()) {
+            throw new IllegalArgumentException("Datos de reasignación de carga inválidos");
+        }
+        if (origen.getCantidadQq() != destino.getCantidadQq()) {
+            throw new IllegalArgumentException("La reasignación debe conservar exactamente la cantidad física de carga");
+        }
+
+        FraccionPedido fraccionOrigen = fracciones.get(origen.getIdPedido());
+        if (fraccionOrigen == null) {
+            // Una ruta puede conservar el ID del pedido padre cuando su cantidad
+            // cabe completa en un solo vehículo. Para poder reasignar esa carga
+            // sin falsear su custodia, se materializa una única fracción a bordo.
+            PedidoSimulado padreOrigenDirecto = pedidosSimulados.get(origen.getIdPedido());
+            if (padreOrigenDirecto == null || !padreOrigenDirecto.fracciones.isEmpty()
+                    || padreOrigenDirecto.cantidad != origen.getCantidadQq()
+                    || (padreOrigenDirecto.estado != EstadoPedido.EN_RUTA
+                        && padreOrigenDirecto.estado != EstadoPedido.RETRASADO)) {
+                throw new IllegalStateException(
+                        "La carga de origen ya no está asignada al vehículo indicado");
+            }
+            fraccionOrigen = new FraccionPedido(siguienteFraccion--,
+                    padreOrigenDirecto.id, padreOrigenDirecto.cantidad);
+            fraccionOrigen.estado = padreOrigenDirecto.estado;
+            fraccionOrigen.idVehiculo = idVehiculo;
+            padreOrigenDirecto.fracciones.add(fraccionOrigen);
+            fracciones.put(fraccionOrigen.id, fraccionOrigen);
+        }
+        if (fraccionOrigen.cantidad != origen.getCantidadQq()
+                || (fraccionOrigen.estado != EstadoPedido.EN_RUTA
+                    && fraccionOrigen.estado != EstadoPedido.RETRASADO)
+                || !idVehiculo.equals(fraccionOrigen.idVehiculo)) {
+            throw new IllegalStateException("La carga de origen ya no está asignada al vehículo indicado");
+        }
+
+        FraccionPedido fraccionDestino = fracciones.get(destino.getIdPedido());
+        PedidoSimulado padreDestino;
+        Pedido pedidoAsignado;
+        if (fraccionDestino != null) {
+            padreDestino = pedidosSimulados.get(fraccionDestino.idPedido);
+            if (padreDestino == null || fraccionDestino.cantidad != destino.getCantidadQq()
+                    || !pendienteParaPlanificar(fraccionDestino.estado)) {
+                throw new IllegalStateException("La fracción destino ya no está pendiente de asignación");
+            }
+            fraccionDestino.estado = EstadoPedido.EN_RUTA;
+            fraccionDestino.idVehiculo = idVehiculo;
+            pedidoAsignado = destino;
+        } else {
+            padreDestino = pedidosSimulados.get(destino.getIdPedido());
+            if (padreDestino == null || padreDestino.id <= 0
+                    || !padreDestino.fracciones.isEmpty()
+                    || !pendienteParaPlanificar(padreDestino.estado)
+                    || padreDestino.cantidad != destino.getCantidadQq()) {
+                throw new IllegalStateException("El pedido destino ya no está disponible para reasignación directa");
+            }
+            FraccionPedido nueva = new FraccionPedido(siguienteFraccion--,
+                    padreDestino.id, destino.getCantidadQq());
+            nueva.estado = EstadoPedido.EN_RUTA;
+            nueva.idVehiculo = idVehiculo;
+            padreDestino.fracciones.add(nueva);
+            fracciones.put(nueva.id, nueva);
+            pedidoAsignado = new Pedido(nueva.id, padreDestino.cliente,
+                    nueva.cantidad, padreDestino.prioridad, destino.getUbicacion(),
+                    padreDestino.fechaLlegada, padreDestino.horasLimite);
+        }
+
+        PedidoSimulado padreOrigen = pedidosSimulados.get(fraccionOrigen.idPedido);
+        fraccionOrigen.idVehiculo = null;
+        fraccionOrigen.estado = padreOrigen != null && padreOrigen.fechaLimite().isBefore(reloj)
+                ? EstadoPedido.RETRASADO : EstadoPedido.REASIGNADO;
+
+        sincronizarPedidoAgrupado(padreOrigen);
+        sincronizarPedidoAgrupado(padreDestino);
+        return pedidoAsignado;
     }
 
     @Override
@@ -1882,27 +2173,38 @@ public class JdbcSimulacion implements RepositorioSimulacion {
     }
 
     @Override
-    public synchronized void entregarPedido(long idPedido, LocalDateTime fechaEntrega) {
-        resumenCache = null;
+    public synchronized boolean entregarPedido(long idPedido, LocalDateTime fechaEntrega) {
         FraccionPedido fraccion = fracciones.get(idPedido);
         if (fraccion != null) {
-            if (fraccion.estado == EstadoPedido.EN_RUTA || fraccion.estado == EstadoPedido.RETRASADO) {
-                fraccion.estado = EstadoPedido.ENTREGADO;
-                fraccion.fechaEntrega = fechaEntrega;
-                sincronizarPedidoAgrupado(pedidosSimulados.get(fraccion.idPedido));
+            if (fraccion.estado == EstadoPedido.ENTREGADO && fraccion.fechaEntrega != null) {
+                return true; // Operación idempotente si se reintenta una confirmación.
             }
-            return;
+            if (fraccion.estado != EstadoPedido.EN_RUTA
+                    && fraccion.estado != EstadoPedido.RETRASADO) {
+                return false;
+            }
+            fraccion.estado = EstadoPedido.ENTREGADO;
+            fraccion.fechaEntrega = fechaEntrega;
+            sincronizarPedidoAgrupado(pedidosSimulados.get(fraccion.idPedido));
+            resumenCache = null;
+            return true;
         }
         PedidoSimulado pedido = pedidosSimulados.get(idPedido);
         if (pedido == null || pedido.id < 0) {
             throw new IllegalArgumentException("Pedido simulado inexistente: " + idPedido);
         }
-        if (pedido.estado == EstadoPedido.EN_RUTA || pedido.estado == EstadoPedido.RETRASADO) {
-            cambiarEstadoPedido(idPedido, "ENTREGADO", fechaEntrega);
-            pedido.estado = EstadoPedido.ENTREGADO;
-            pedido.fechaEntregaReal = fechaEntrega;
-            actualizarIndicePlanificable(pedido);
+        if (pedido.estado == EstadoPedido.ENTREGADO && pedido.fechaEntregaReal != null) {
+            return true;
         }
+        if (pedido.estado != EstadoPedido.EN_RUTA && pedido.estado != EstadoPedido.RETRASADO) {
+            return false;
+        }
+        cambiarEstadoPedido(idPedido, "ENTREGADO", fechaEntrega);
+        pedido.estado = EstadoPedido.ENTREGADO;
+        pedido.fechaEntregaReal = fechaEntrega;
+        actualizarIndicePlanificable(pedido);
+        resumenCache = null;
+        return true;
     }
 
     @Override
@@ -2415,7 +2717,9 @@ public class JdbcSimulacion implements RepositorioSimulacion {
             int ancho,
             int alto,
             int capacidadMaxima,
-            int capacidadDisponible) {
+            int capacidadDisponible,
+            List<Vehiculo> vehiculos,
+            boolean consolidarCargaOperativa) {
         List<Pedido> salida = new ArrayList<>();
         // Recorre únicamente pedidos candidatos al planificador, no todos los
         // pedidos históricos ya entregados o comprometidos en rutas.
@@ -2427,16 +2731,53 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                 continue;
             }
             int capacidadParte = capacidadDisponible > 0 ? capacidadDisponible : capacidadMaxima;
+            int capacidadMinima = vehiculos == null ? capacidadParte : vehiculos.stream()
+                    .mapToInt(Vehiculo::getCapacidadPaquetes).filter(c -> c > 0).min()
+                    .orElse(capacidadParte);
+            if (consolidarCargaOperativa) {
+                // En operación diaria, los fragmentos pendientes deben poder ser
+                // transportados por cualquiera de las unidades que hoy están libres.
+                // Usar la capacidad MÁXIMA disponible deja fragmentos de 8 paquetes
+                // cuando solo hay motos de 8 y bicicletas de 4: las bicicletas quedan
+                // excluidas aunque tengan espacio. Se fragmenta al menor tamaño de
+                // vehículo realmente disponible; el constructor puede agrupar varios
+                // fragmentos en motos/autos y así conserva su capacidad superior.
+                int capacidadMinimaDisponible = vehiculos == null ? 0 : vehiculos.stream()
+                        .filter(Vehiculo::isDisponible)
+                        .mapToInt(Vehiculo::getCapacidadPaquetes)
+                        .filter(c -> c > 0)
+                        .min().orElse(0);
+                if (capacidadMinimaDisponible > 0) {
+                    capacidadParte = capacidadMinimaDisponible;
+                    capacidadMinima = capacidadMinimaDisponible;
+                } else {
+                    // Si no hay unidades libres, no se inventa una capacidad futura.
+                    // Se conserva una fragmentación compatible con la flota; al volver
+                    // a existir unidades libres, las fracciones pendientes se adaptan.
+                    capacidadParte = capacidadMaxima;
+                    capacidadMinima = capacidadMaxima;
+                }
+            }
             if (capacidadParte <= 0) throw new IllegalStateException("No hay capacidad de carga válida");
             if (pedido.fracciones.isEmpty() && pendienteParaPlanificar(pedido.estado)
                     && pedido.fechaArribo == null && pedido.cantidad > capacidadParte) {
-                crearFraccionesPendientes(pedido, pedido.cantidad, capacidadParte, pedido.estado);
+                if (consolidarCargaOperativa) {
+                    crearFraccionesConsolidadas(pedido, pedido.cantidad, capacidadParte,
+                            capacidadMinima, pedido.estado);
+                } else {
+                    crearFraccionesPendientes(pedido, pedido.cantidad, capacidadParte, pedido.estado);
+                }
             } else if (!pedido.fracciones.isEmpty()) {
                 for (FraccionPedido f : new ArrayList<>(pedido.fracciones)) {
                     if (pendienteParaPlanificar(f.estado) && f.fechaArribo == null
                             && f.idVehiculo == null && f.cantidad > capacidadParte) {
                         pedido.fracciones.remove(f); fracciones.remove(f.id);
-                        crearFraccionesPendientes(pedido, f.cantidad, capacidadParte, f.estado);
+                        if (consolidarCargaOperativa) {
+                            crearFraccionesConsolidadas(pedido, f.cantidad, capacidadParte,
+                                    capacidadMinima, f.estado);
+                        } else {
+                            crearFraccionesPendientes(pedido, f.cantidad, capacidadParte, f.estado);
+                        }
                     }
                 }
             }
@@ -2455,6 +2796,31 @@ public class JdbcSimulacion implements RepositorioSimulacion {
         salida.sort(Comparator.comparing(Pedido::getFechaLimite)
                 .thenComparing(Pedido::getIdPedido));
         return List.copyOf(salida);
+    }
+
+
+    /**
+     * Fragmenta la demanda pendiente en unidades compatibles con la menor capacidad
+     * disponible en el ciclo actual. Los vehículos mayores pueden consolidar varias
+     * unidades en una misma ruta; los menores no quedan excluidos por recibir un
+     * fragmento mayor que su capacidad.
+     */
+    private void crearFraccionesConsolidadas(PedidoSimulado pedido, int cantidad,
+                                              int capacidadPrincipal, int capacidadMinima,
+                                              EstadoPedido estado) {
+        int restante = cantidad;
+        while (restante > 0) {
+            int unidades = restante >= capacidadPrincipal
+                    ? capacidadPrincipal
+                    : Math.min(restante, Math.max(1, capacidadMinima));
+            FraccionPedido f = new FraccionPedido(siguienteFraccion--, pedido.id, unidades);
+            f.estado = estado;
+            pedido.fracciones.add(f);
+            fracciones.put(f.id, f);
+            restante -= unidades;
+        }
+        actualizarIndicePlanificable(pedido);
+        resumenCache = null;
     }
 
     private void crearFraccionesPendientes(PedidoSimulado pedido, int cantidad,
@@ -2512,6 +2878,30 @@ public class JdbcSimulacion implements RepositorioSimulacion {
         Map<LocalDate, Long> paquetesPorFecha = new TreeMap<>();
         Set<java.time.YearMonth> periodosCargados = new HashSet<>();
 
+        // Cada corrida comienza con un estado de demanda limpio. La ausencia de
+        // históricos no debe impedir iniciar: en ese caso no se genera demanda
+        // automática y la operación recibe pedidos manuales o por archivo.
+        pedidosSimulados.clear();
+        pedidosPorLlegada.clear();
+        pedidosPorVencimiento.clear();
+        idsPedidosPlanificables.clear();
+        resumenCache = null;
+        vehiculosSnapshotCache = null;
+        ultimoVencimientoMarcado = null;
+        ultimoVencimientoRevisado = null;
+        fracciones.clear();
+        siguienteFraccion = -1L;
+        turnoAsignado = null;
+        configuracionDemanda = configuracion;
+        ultimoDiaGenerado = null;
+        inicioCacheBloquePlantillas = null;
+        cachePlantillasBloque = Map.of();
+        modeloColapso = null;
+
+        // Los históricos son opcionales en Operación día a día: si existen, se
+        // conservan como fuente de demanda; si no existen, la operación inicia
+        // vacía y los pedidos ingresan mediante registro manual o archivo.
+
         // Registra los meses importados para reconocer también los días que tuvieron
         // cero ventas. No se exige que el mes de inicio esté cargado: si falta,
         // se utilizará la fecha histórica temporalmente más cercana.
@@ -2531,10 +2921,9 @@ public class JdbcSimulacion implements RepositorioSimulacion {
             }
         }
 
-        if (periodosCargados.isEmpty()) {
-            throw new IllegalArgumentException(
-                    "No existen archivos de ventas históricos para este escenario. Cargue al menos un archivo en sus Datos del caso");
-        }
+        // No se exige un registro de periodo: también se aceptan escenarios sin
+        // archivos históricos. Si existen pedidos históricos, la agregación SQL
+        // inferior los recuperará directamente.
 
         // Una sola agregación SQL produce como máximo una fila por día (unos pocos
         // miles para cinco años), en lugar de cargar los cientos de miles de pedidos.
@@ -2562,30 +2951,18 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                 .map(Map.Entry::getKey)
                 .sorted()
                 .toList();
-        if (fechasConDemanda.isEmpty()) {
-            throw new IllegalArgumentException(
-                    "El histórico del escenario no contiene pedidos para generar la demanda");
-        }
-
-        pedidosSimulados.clear();
-        pedidosPorLlegada.clear();
-        pedidosPorVencimiento.clear();
-        idsPedidosPlanificables.clear();
-        resumenCache = null;
-        vehiculosSnapshotCache = null;
-        ultimoVencimientoMarcado = null;
-        ultimoVencimientoRevisado = null;
-        fracciones.clear();
-        siguienteFraccion = -1L;
-        turnoAsignado = null;
-        configuracionDemanda = configuracion;
-        ultimoDiaGenerado = null;
         demandaHistoricaPorFecha = Map.copyOf(demandaPorFecha);
         paquetesHistoricosPorFecha = Map.copyOf(paquetesPorFecha);
         fechasHistoricasConDemanda = List.copyOf(fechasConDemanda);
-        inicioCacheBloquePlantillas = null;
-        cachePlantillasBloque = Map.of();
-        modeloColapso = null;
+
+        if (fechasHistoricasConDemanda.isEmpty()) {
+            if (configuracion.escenario() == EscenarioSimulacion.OPERACION_DIARIA) {
+                LOG.info("Operación día a día inicia sin pedidos históricos; se podrán registrar pedidos durante la operación.");
+                return;
+            }
+            throw new IllegalArgumentException(
+                    "No existen pedidos históricos para este escenario. Cargue al menos un archivo de ventas en sus Datos del caso");
+        }
     }
 
     /**
@@ -2703,6 +3080,11 @@ public class JdbcSimulacion implements RepositorioSimulacion {
     /** Calibración analítica inicial usando la flota ya aplicada del escenario. */
     private void prepararModeloColapso(Connection cn) throws SQLException {
         if (configuracionDemanda.escenario() != EscenarioSimulacion.COLAPSO_LOGISTICO) return;
+        if (fechasHistoricasConDemanda.isEmpty()) {
+            modeloColapso = null;
+            LOG.info("El escenario de colapso inicia sin históricos; no generará demanda sintética automática.");
+            return;
+        }
         List<int[]> almacenes = new ArrayList<>();
         try (var ps = cn.prepareStatement("SELECT ubicacion_x,ubicacion_y FROM almacen");
              var rs = ps.executeQuery()) {
@@ -2809,7 +3191,8 @@ public class JdbcSimulacion implements RepositorioSimulacion {
 
     /** Genera, de forma determinista, los días que el reloj ya alcanzó. */
     private synchronized void asegurarDemandaGeneradaHasta(LocalDate fechaObjetivo) {
-        if (configuracionDemanda == null || fechaObjetivo == null) {
+        if (configuracionDemanda == null || fechaObjetivo == null
+                || fechasHistoricasConDemanda.isEmpty()) {
             return;
         }
 
@@ -2845,6 +3228,11 @@ public class JdbcSimulacion implements RepositorioSimulacion {
      * distribución horaria y geográfica de la observación seleccionada.
      */
     private void generarDiaSimulado(LocalDate fecha) {
+        if (fechasHistoricasConDemanda.isEmpty()) {
+            // Sin históricos, la corrida permanece vacía hasta que se registren
+            // pedidos operativos manualmente o mediante carga por archivo.
+            return;
+        }
         long indiceDia = ChronoUnit.DAYS.between(
                 configuracionDemanda.fechaInicio(), fecha);
         Random random = new Random(

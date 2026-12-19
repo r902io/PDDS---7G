@@ -397,7 +397,13 @@ export function SimulacionProvider({ children }: { children: React.ReactNode }) 
       try {
         const s = await simulacionService.iniciar({ escenario, fechaInicio, horaInicio, semilla });
         if (s.idSimulacion != null) {
-          registrarInicioReal(s.idSimulacion, inicioReal);
+          const inicioServidor = escenario === 'OPERACION_DIARIA' && s.fechaHoraInicio
+            ? new Date(s.fechaHoraInicio).getTime()
+            : NaN;
+          registrarInicioReal(
+            s.idSimulacion,
+            Number.isFinite(inicioServidor) ? inicioServidor : inicioReal,
+          );
           fijarControl({ sesionId, idSimulacion: s.idSimulacion });
         }
         recibir(s, 'HTTP');

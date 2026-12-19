@@ -47,6 +47,7 @@ public final class RecuperacionPedidosVencidos {
 
         for (Pedido pedido : vencidos) {
             Ruta elegida = null;
+            double menorDesplazamientoVacio = Double.POSITIVE_INFINITY;
             double menorLlegada = Double.POSITIVE_INFINITY;
             double menorCosto = Double.POSITIVE_INFINITY;
 
@@ -63,7 +64,14 @@ public final class RecuperacionPedidosVencidos {
                 }
 
                 List<Almacen> origenes = previa == null
-                        ? contexto.getAlmacenes() : List.of(previa.getAlmacenOrigen());
+                        ? contexto.getAlmacenes().stream()
+                                .filter(Almacen::tieneStockDisponible)
+                                .sorted(Comparator
+                                        .comparingInt((Almacen a) -> vehiculo.getPosicionActual()
+                                                .distanciaManhattan(a.getUbicacion()))
+                                        .thenComparing(Almacen::getIdAlmacen))
+                                .toList()
+                        : List.of(previa.getAlmacenOrigen());
                 for (Almacen origen : origenes) {
                     Ruta candidata;
                     if (previa != null) {
@@ -91,10 +99,16 @@ public final class RecuperacionPedidosVencidos {
                     double llegada = candidata.horaLlegadaDe(
                             candidata.getSecuenciaPedidos().size() - 1);
                     if (!Double.isFinite(llegada)) continue;
-                    if (llegada < menorLlegada - 1e-9
-                            || (Math.abs(llegada - menorLlegada) <= 1e-9
-                                    && candidata.getCostoTotal() < menorCosto)) {
+                    double desplazamientoVacio = previa == null
+                            ? vehiculo.getPosicionActual().distanciaManhattan(origen.getUbicacion())
+                            : 0.0;
+                    if (desplazamientoVacio < menorDesplazamientoVacio - 1e-9
+                            || (Math.abs(desplazamientoVacio - menorDesplazamientoVacio) <= 1e-9
+                                    && (llegada < menorLlegada - 1e-9
+                                        || (Math.abs(llegada - menorLlegada) <= 1e-9
+                                            && candidata.getCostoTotal() < menorCosto)))) {
                         elegida = candidata;
+                        menorDesplazamientoVacio = desplazamientoVacio;
                         menorLlegada = llegada;
                         menorCosto = candidata.getCostoTotal();
                     }

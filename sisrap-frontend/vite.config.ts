@@ -1,3 +1,4 @@
+
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, loadEnv, type ProxyOptions } from 'vite';
@@ -5,10 +6,7 @@ import { defineConfig, loadEnv, type ProxyOptions } from 'vite';
 /**
  * Proxy de /api hacia el backend Spring Boot.
  *
- * - VITE_BACKEND_URL indica dónde corre el backend (esta máquina u otra).
- * - El flujo SSE (/api/simulacion/eventos) no debe cortarse por tiempo ni
- *   almacenarse en búfer: se desactivan los timeouts y se fuerzan las
- *   cabeceras que impiden el búfer intermedio y la compresión.
+ * Se mantiene SSE sin timeouts ni almacenamiento en búfer.
  */
 function proxyBackend(destino: string): Record<string, ProxyOptions> {
   return {
@@ -24,8 +22,10 @@ function proxyBackend(destino: string): Record<string, ProxyOptions> {
             req.setHeader('Accept-Encoding', 'identity');
           }
         });
+
         proxy.on('proxyRes', (res) => {
           const tipo = String(res.headers['content-type'] ?? '');
+
           if (tipo.includes('text/event-stream')) {
             res.headers['cache-control'] = 'no-cache, no-transform';
             res.headers['x-accel-buffering'] = 'no';
@@ -42,16 +42,32 @@ export default defineConfig(({ mode }) => {
   const destino = (env.VITE_BACKEND_URL || 'http://localhost:8080').replace(/\/$/, '');
 
   return {
-    // Rutas relativas: el build funciona servido desde la raíz del backend
-    // o desde cualquier subcarpeta, sin depender de internet.
     base: './',
+
     plugins: [react(), tailwindcss()],
+
     server: {
+      // Escuchar conexiones locales y del túnel
+      host: '0.0.0.0',
+      port: 3000,
+      strictPort: true,
+
+      // Autorizar exclusivamente el dominio público de Tailscale
+      allowedHosts: [
+        'rodrigo.tail185f88.ts.net',
+      ],
+
+      // Mantener el proxy del backend
       proxy: proxyBackend(destino),
     },
+
     preview: {
       proxy: proxyBackend(destino),
+      allowedHosts: [
+        'rodrigo.tail185f88.ts.net',
+      ],
     },
+
     build: {
       outDir: 'dist',
       emptyOutDir: true,

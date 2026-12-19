@@ -9,22 +9,6 @@ import { COLOR_TIPO, COLOR_TIPO_DESCONOCIDO } from '../utilitarios/vehiculos';
 
 interface AlmacenInicial { idAlmacen: string; nombre: string; tipo: string; x: number; y: number }
 
-function crearCsv(id: number, vehiculo: string, puntos: PuntoRecorridoVehiculo[]) {
-  const cabeceras = ['instante', 'x', 'y', 'estado', 'fase', 'evento', 'cargaPaquetes', 'pedidoObjetivo', 'distanciaTramoKm'] as const;
-  const filas = [cabeceras.join(';'), ...puntos.map(p => cabeceras.map(c => {
-    const v = p[c];
-    const texto = v == null ? '' : String(v);
-    const seguro = /^[\s]*[=+@\-]/.test(texto) && !/^-?\d+(\.\d+)?$/.test(texto) ? "'" + texto : texto;
-    return `"${seguro.replaceAll('"', '""')}"`;
-  }).join(';'))].join('\r\n');
-  const url = URL.createObjectURL(new Blob(['\ufeff' + filas], { type: 'text/csv;charset=utf-8' }));
-  const enlace = document.createElement('a');
-  enlace.href = url;
-  enlace.download = `recorrido_${id}_${vehiculo}.csv`;
-  enlace.click();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
-}
-
 const DESCRIPCION_FASE: Record<string, string> = {
   IR_ALMACEN: 'Hacia almacén', IR_RECOGER: 'Recogiendo carga', IR_PEDIDO: 'Hacia entrega',
   ATENDIENDO: 'Atendiendo al cliente', RETORNANDO: 'Regresando al almacén',
@@ -140,7 +124,6 @@ export function RecorridosCorrida({ idSimulacion, almacenes }: { idSimulacion: n
               <div className="flex flex-wrap gap-2">
                 <Boton variant="secundario" onClick={() => setIndice(0)}>Inicio</Boton>
                 <Boton variant="secundario" onClick={() => setIndice(null)}>Fin</Boton>
-                <Boton variant="secundario" onClick={() => crearCsv(idSimulacion, vehiculo, puntos)}>Exportar trayecto CSV</Boton>
               </div>
             </div>
             <div className="flex items-center justify-between gap-2">

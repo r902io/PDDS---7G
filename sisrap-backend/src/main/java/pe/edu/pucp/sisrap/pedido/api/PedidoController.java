@@ -3,6 +3,7 @@ package pe.edu.pucp.sisrap.pedido.api;
 import pe.edu.pucp.sisrap.simulacion.dominio.EscenarioSimulacion;
 
 import java.util.List;
+import java.time.LocalDateTime;
 import java.util.NoSuchElementException;
 
 import org.springframework.http.HttpStatus;
@@ -110,6 +111,46 @@ public class PedidoController {
         }
     }
 
+    @PostMapping("/manual/lote")
+    public ResponseEntity<List<PedidoOperativo>> registrarManualLote(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestBody PedidoManualLoteRequest solicitud) {
+        try {
+            if (solicitud == null || solicitud.pedidos() == null) {
+                throw new IllegalArgumentException("El archivo no contiene pedidos para registrar");
+            }
+            List<GestionarPedidos.PedidoManualLoteItem> items = new java.util.ArrayList<>(
+                    solicitud.pedidos().size());
+            for (int i = 0; i < solicitud.pedidos().size(); i++) {
+                PedidoManualLoteItemRequest item = solicitud.pedidos().get(i);
+                if (item == null) {
+                    throw new IllegalArgumentException("La fila " + (i + 1) + " está vacía");
+                }
+                items.add(new GestionarPedidos.PedidoManualLoteItem(
+                        item.idCliente(), item.cantidadQq(), item.prioridad(), item.x(), item.y()));
+            }
+            List<PedidoOperativo> pedidos = servicio.registrarManualLote(
+                    extraerToken(authorization), items);
+            return ResponseEntity.status(HttpStatus.CREATED).body(pedidos);
+        } catch (SesionNoValidaException e) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, e.getMessage());
+        } catch (pe.edu.pucp.sisrap.simulacion.aplicacion.MotorSimulacion.ConflictoSimulacionException e) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, e.getMessage());
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+    }
+
+    public record PedidoManualLoteRequest(List<PedidoManualLoteItemRequest> pedidos) { }
+
+    public record PedidoManualLoteItemRequest(
+            String idCliente,
+            int cantidadQq,
+            pe.edu.pucp.sisrap.pedido.dominio.TipoPrioridad prioridad,
+            int x,
+            int y
+    ) { }
+
     @PostMapping("/manual")
     public ResponseEntity<PedidoOperativo> registrarManual(
             @RequestHeader(value = "Authorization", required = false) String authorization,
@@ -117,7 +158,7 @@ public class PedidoController {
         try {
             PedidoOperativo pedido = servicio.registrarManual(extraerToken(authorization),
                     solicitud.idCliente(), solicitud.cantidadQq(), solicitud.prioridad(),
-                    solicitud.x(), solicitud.y());
+                    solicitud.x(), solicitud.y(), solicitud.fechaLlegada());
             return ResponseEntity.status(HttpStatus.CREATED).body(pedido);
         } catch (SesionNoValidaException e) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, e.getMessage());
@@ -131,7 +172,8 @@ public class PedidoController {
     public record PedidoManualRequest(
             String idCliente, int cantidadQq,
             pe.edu.pucp.sisrap.pedido.dominio.TipoPrioridad prioridad,
-            int x, int y) { }
+            int x, int y,
+            LocalDateTime fechaLlegada) { }
 
     @GetMapping("/cargas-historicas")
     public List<CargaHistoricaPedidos>
