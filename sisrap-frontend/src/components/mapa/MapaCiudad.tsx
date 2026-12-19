@@ -94,7 +94,7 @@ function MapaCiudadCanvas(props: Props) {
 
 
     return (
-        <div onPointerLeave={manejadores.onPointerLeave} className={`relative w-full h-full overflow-hidden bg-bg ${props.refrigerio ? 'ring-2 ring-inset ring-amber-300/50' : ''}`}>
+        <div className={`relative w-full h-full overflow-hidden bg-bg ${props.refrigerio ? 'ring-2 ring-inset ring-amber-300/50' : ''}`}>
 
             <canvas
                 ref={canvasRef}

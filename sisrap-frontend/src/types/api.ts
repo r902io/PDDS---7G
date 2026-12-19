@@ -137,6 +137,7 @@ export type VentanaEnvios = 'TODOS' | 'ENTREGADOS' | 'POR_ENTREGAR';
 export type EstadoAsignacion =
   | 'SIN_ASIGNAR'
   | 'PROGRAMADA'
+  | 'RESERVADA_RESCATE'
   | 'EN_RUTA'
   | 'EN_ATENCION'
   | 'ENTREGADA'

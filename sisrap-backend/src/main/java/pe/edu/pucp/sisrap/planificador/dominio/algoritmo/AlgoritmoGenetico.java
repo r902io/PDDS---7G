@@ -52,7 +52,7 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
         contextoOperativo = contexto.respetarPosicionVehiculo() ? contexto : null;
         ordenUrgente.clear();
         if (contextoOperativo == null) return;
-        urgentes = ConstructorVoraz.ordenarParaConsolidacion(contexto.getPedidos());
+        urgentes = ConstructorVoraz.ordenarPorUrgencia(contexto);
         for (int i = 0; i < urgentes.size(); i++) ordenUrgente.put(urgentes.get(i).getIdPedido(), i);
     }
 
@@ -91,31 +91,28 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
                 if (c != 0) return c;
             }
 
-            // Costo total estimado antes de reutilizar una ruta o aplicar una
-            // regla de ocupación. En rutas activas el estimado es el desvío
-            // marginal; en unidades vacías es el costo del despacho completo.
-            // Así no se manda un paquete a un vehículo lejano solo por estar abierto.
+            // Primero preservar stock intermedio para pedidos priorizados; luego
+            // comparar el costo marginal real de insertar el pedido. Reutilizar
+            // una ruta abierta no debe ganar automáticamente si obliga a un gran
+            // desvío hacia un cliente distante.
+            c = Integer.compare(a.penalizacionStockIntermedio(), b.penalizacionStockIntermedio());
+            if (c != 0) return c;
             c = Double.compare(a.costoEstimado(), b.costoEstimado());
             if (c != 0) return c;
-
-            // Con costo equivalente, reutilizar primero evita activar otra unidad.
-            // Entre unidades vacías, la ocupación posterior reserva capacidad
-            // grande para cargas que realmente la necesitan.
+            c = Double.compare(a.llegadaEstimadaHoras(), b.llegadaEstimadaHoras());
+            if (c != 0) return c;
+            c = Double.compare(a.desplazamientoVacioNodos(), b.desplazamientoVacioNodos());
+            if (c != 0) return c;
+            // Solo cuando costo y tiempo son equivalentes se prefiere reutilizar
+            // una unidad ya activa. El best-fit reserva capacidad grande para
+            // pedidos de mayor volumen sin contradecir el costo observado.
             c = Boolean.compare(b.rutaActiva(), a.rutaActiva());
             if (c != 0) return c;
             if (!a.rutaActiva() && !b.rutaActiva()) {
                 c = Integer.compare(a.capacidadResidual(), b.capacidadResidual());
                 if (c != 0) return c;
             }
-            c = Integer.compare(a.penalizacionStockIntermedio(), b.penalizacionStockIntermedio());
-            if (c != 0) return c;
-            if (!a.rutaActiva() && !b.rutaActiva()) {
-                c = Double.compare(a.desplazamientoVacioNodos(), b.desplazamientoVacioNodos());
-                if (c != 0) return c;
-            }
             c = Double.compare(a.tarifaPorKm(), b.tarifaPorKm());
-            if (c != 0) return c;
-            c = Double.compare(a.llegadaEstimadaHoras(), b.llegadaEstimadaHoras());
             return c != 0 ? c : Integer.compare(a.indice(), b.indice());
         });
         return prioridades.stream().map(PrioridadVehiculo::indice).toList();
@@ -260,9 +257,8 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
         int capacidadResidual = rutaActiva ? 0 : Math.max(0,
                 vehiculo.getCapacidadPaquetes() - pedido.getCantidadQq());
         return new PrioridadVehiculo(indice, mejorRetraso, mejorCosto,
-                vehiculo.getCostoPorKm(), mejorLlegada,
-                rutaActiva, capacidadResidual, mejorPenalizacionStockIntermedio,
-                mejorDesplazamientoVacio);
+                vehiculo.getCostoPorKm(), mejorLlegada, rutaActiva, capacidadResidual,
+                mejorPenalizacionStockIntermedio, mejorDesplazamientoVacio);
     }
 
     private static int compararPrioridad(double retrasoA, double desplazamientoA,
@@ -277,16 +273,15 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
             c = Double.compare(retrasoA, retrasoB);
             if (c != 0) return c;
         }
-        // Evitar desplazamientos vacíos: una unidad que ya está en un almacén
-        // con stock debe cargar allí antes de viajar a otro punto. Entre
-        // alternativas igual de próximas, los pedidos regulares preservan
-        // inventario intermedio y prefieren el Central de stock ilimitado.
-        c = Double.compare(desplazamientoA, desplazamientoB);
-        if (c != 0) return c;
+        // La política de almacén es un criterio operativo; después se compara
+        // el costo marginal y la ETA. La distancia vacía solo desempata, porque
+        // ya forma parte del costo cuando la ruta es nueva.
         c = Integer.compare(penalizacionStockA, penalizacionStockB);
         if (c != 0) return c;
         c = Double.compare(costoA, costoB);
-        return c != 0 ? c : Double.compare(llegadaA, llegadaB);
+        if (c != 0) return c;
+        c = Double.compare(llegadaA, llegadaB);
+        return c != 0 ? c : Double.compare(desplazamientoA, desplazamientoB);
     }
 
     private record ResumenPlazos(int pedidosTardios, double retrasoTotal) { }
@@ -318,8 +313,6 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
         double mejorLlegada = Double.POSITIVE_INFINITY;
         double mejorDuracion = Double.POSITIVE_INFINITY;
         double menorIncrementoCosto = Double.POSITIVE_INFINITY;
-        double menorIncrementoDistanciaKm = Double.POSITIVE_INFINITY;
-        boolean menorNuevaParadaCliente = true;
         double menorTarifaPorKm = Double.POSITIVE_INFINITY;
         double menorRetrasoIncremental = Double.POSITIVE_INFINITY;
         double menorDesplazamientoVacio = Double.POSITIVE_INFINITY;
@@ -453,57 +446,38 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
                     double llegada = candidata.horaLlegadaDe(posicion);
                     double duracion = candidata.getTiempoTotalHoras();
                     double incrementoCosto = candidata.getCostoTotal() - costoActual;
-                    double incrementoDistanciaKm = candidata.getDistanciaTotalKm()
-                            - actual.getDistanciaTotalKm();
-                    boolean nuevaParadaCliente = !ConstructorVoraz.yaVisitaParada(actual, pedido);
                     int activacion = secuenciaBase.isEmpty() ? 1 : 0;
                     double desplazamientoVacio = activacion == 1
                             ? vehiculo.getPosicionActual().distanciaManhattan(almacen.getUbicacion())
                             : 0.0;
                     double ocupacion = (double) candidata.cargaTotal()
                             / Math.max(1, vehiculo.getCapacidadPaquetes());
+
                     int comparacion = Integer.compare(tardanzaIncremental, menorTardanzaIncremental);
                     if (comparacion == 0) {
                         comparacion = Double.compare(retrasoIncremental, menorRetrasoIncremental);
                     }
-                    // El costo marginal real de la ruta se compara antes de
-                    // preferir una unidad ya abierta. Esto evita detours costosos
-                    // que solo llenan los últimos 2-4 espacios de un vehículo.
-                    if (comparacion == 0) {
-                        comparacion = Double.compare(incrementoCosto, menorIncrementoCosto);
-                    }
-                    if (comparacion == 0) {
-                        comparacion = Double.compare(incrementoDistanciaKm, menorIncrementoDistanciaKm);
-                    }
-                    // Si costo y kilómetros empatan, evitar abrir una segunda visita
-                    // del mismo cliente desde otro vehículo: cada vehículo incurre
-                    // en una hora de atención por destinatario.
-                    if (comparacion == 0) {
-                        comparacion = Boolean.compare(nuevaParadaCliente, menorNuevaParadaCliente);
-                    }
                     int penalizacionStockIntermedio = !pedido.getPrioridad().esPriorizado()
                             && almacen.getCapacidadMaxima() != null ? 1 : 0;
-                    // Si el costo empata, se evita activar otra unidad; luego se
-                    // desempata por capacidad aprovechada, stock y desplazamiento vacío.
+                    // Criterio económico real: primero SLA, después costo marginal
+                    // de la ruta completa, ETA y duración. La reutilización de una
+                    // ruta y el best-fit solo desempatan; no justifican desvíos caros.
                     if (comparacion == 0) {
-                        comparacion = Integer.compare(activacion, menorActivacion);
-                    }
-                    if (comparacion == 0 && activacion == 1) {
-                        comparacion = Double.compare(mayorOcupacionPosterior, ocupacion);
-                    }
-                    if (comparacion == 0 && activacion == 1) {
                         comparacion = Integer.compare(penalizacionStockIntermedio,
                                 menorPenalizacionStockIntermedio);
                     }
-                    if (comparacion == 0 && activacion == 1) {
-                        comparacion = Double.compare(desplazamientoVacio, menorDesplazamientoVacio);
+                    if (comparacion == 0) {
+                        comparacion = Double.compare(incrementoCosto, menorIncrementoCosto);
                     }
+                    if (comparacion == 0) comparacion = Double.compare(llegada, mejorLlegada);
+                    if (comparacion == 0) comparacion = Double.compare(duracion, mejorDuracion);
+                    if (comparacion == 0) comparacion = Double.compare(
+                            desplazamientoVacio, menorDesplazamientoVacio);
+                    if (comparacion == 0) comparacion = Integer.compare(activacion, menorActivacion);
                     if (comparacion == 0) comparacion = Double.compare(
                             mayorOcupacionPosterior, ocupacion);
                     if (comparacion == 0) comparacion = Double.compare(
                             candidata.getVehiculo().getCostoPorKm(), menorTarifaPorKm);
-                    if (comparacion == 0) comparacion = Double.compare(duracion, mejorDuracion);
-                    if (comparacion == 0) comparacion = Double.compare(llegada, mejorLlegada);
 
                     if (mejorRuta == null || comparacion < 0) {
                         mejorRuta = candidata;
@@ -511,8 +485,6 @@ public class AlgoritmoGenetico implements IAlgoritmoPlanificacion{
                         menorTardanzaIncremental = tardanzaIncremental;
                         menorRetrasoIncremental = retrasoIncremental;
                         menorIncrementoCosto = incrementoCosto;
-                        menorIncrementoDistanciaKm = incrementoDistanciaKm;
-                        menorNuevaParadaCliente = nuevaParadaCliente;
                         menorActivacion = activacion;
                         menorPenalizacionStockIntermedio = penalizacionStockIntermedio;
                         mayorOcupacionPosterior = ocupacion;

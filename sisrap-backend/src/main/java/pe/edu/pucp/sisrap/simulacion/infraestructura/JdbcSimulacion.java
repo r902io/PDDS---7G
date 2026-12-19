@@ -332,9 +332,9 @@ public class JdbcSimulacion implements RepositorioSimulacion {
             EsquemaDatosSimulacion.asegurar(cn);
             cn.setAutoCommit(false);
             try {
-                // La jornada y el refrigerio se leen de la misma configuración
-                // operativa que utiliza la planificación de cada corrida.
-                cargarHorariosJornada(cn);
+                // La jornada es común; el refrigerio se aplica en 5D/Colapso,
+                // pero no detiene Operaciones Día a Día.
+                cargarHorariosJornada(cn, configuracion);
                 // El modelo se calcula antes de limpiar; si faltan insumos se aborta sin borrar.
                 inicializarModeloDemanda(cn, configuracion);
 
@@ -381,7 +381,8 @@ public class JdbcSimulacion implements RepositorioSimulacion {
         }
     }
 
-    private void cargarHorariosJornada(Connection cn) throws SQLException {
+    private void cargarHorariosJornada(
+            Connection cn, ConfiguracionSimulacion configuracion) throws SQLException {
         List<JornadaOperativa.HorarioTurno> turnos = new ArrayList<>();
         try (PreparedStatement ps = cn.prepareStatement("""
                 SELECT hora_inicio, hora_fin, hora_alimentacion
@@ -403,7 +404,9 @@ public class JdbcSimulacion implements RepositorioSimulacion {
             }
         }
         try {
-            JornadaOperativa.configurar(turnos);
+            boolean aplicarRefrigerio = configuracion.escenario()
+                    != pe.edu.pucp.sisrap.simulacion.dominio.EscenarioSimulacion.OPERACION_DIARIA;
+            JornadaOperativa.configurar(turnos, aplicarRefrigerio);
         } catch (IllegalArgumentException ex) {
             throw new SQLException("La configuración de turnos o refrigerios no es válida: " + ex.getMessage(), ex);
         }
@@ -2170,27 +2173,38 @@ public class JdbcSimulacion implements RepositorioSimulacion {
     }
 
     @Override
-    public synchronized void entregarPedido(long idPedido, LocalDateTime fechaEntrega) {
-        resumenCache = null;
+    public synchronized boolean entregarPedido(long idPedido, LocalDateTime fechaEntrega) {
         FraccionPedido fraccion = fracciones.get(idPedido);
         if (fraccion != null) {
-            if (fraccion.estado == EstadoPedido.EN_RUTA || fraccion.estado == EstadoPedido.RETRASADO) {
-                fraccion.estado = EstadoPedido.ENTREGADO;
-                fraccion.fechaEntrega = fechaEntrega;
-                sincronizarPedidoAgrupado(pedidosSimulados.get(fraccion.idPedido));
+            if (fraccion.estado == EstadoPedido.ENTREGADO && fraccion.fechaEntrega != null) {
+                return true; // Operación idempotente si se reintenta una confirmación.
             }
-            return;
+            if (fraccion.estado != EstadoPedido.EN_RUTA
+                    && fraccion.estado != EstadoPedido.RETRASADO) {
+                return false;
+            }
+            fraccion.estado = EstadoPedido.ENTREGADO;
+            fraccion.fechaEntrega = fechaEntrega;
+            sincronizarPedidoAgrupado(pedidosSimulados.get(fraccion.idPedido));
+            resumenCache = null;
+            return true;
         }
         PedidoSimulado pedido = pedidosSimulados.get(idPedido);
         if (pedido == null || pedido.id < 0) {
             throw new IllegalArgumentException("Pedido simulado inexistente: " + idPedido);
         }
-        if (pedido.estado == EstadoPedido.EN_RUTA || pedido.estado == EstadoPedido.RETRASADO) {
-            cambiarEstadoPedido(idPedido, "ENTREGADO", fechaEntrega);
-            pedido.estado = EstadoPedido.ENTREGADO;
-            pedido.fechaEntregaReal = fechaEntrega;
-            actualizarIndicePlanificable(pedido);
+        if (pedido.estado == EstadoPedido.ENTREGADO && pedido.fechaEntregaReal != null) {
+            return true;
         }
+        if (pedido.estado != EstadoPedido.EN_RUTA && pedido.estado != EstadoPedido.RETRASADO) {
+            return false;
+        }
+        cambiarEstadoPedido(idPedido, "ENTREGADO", fechaEntrega);
+        pedido.estado = EstadoPedido.ENTREGADO;
+        pedido.fechaEntregaReal = fechaEntrega;
+        actualizarIndicePlanificable(pedido);
+        resumenCache = null;
+        return true;
     }
 
     @Override
@@ -2721,11 +2735,14 @@ public class JdbcSimulacion implements RepositorioSimulacion {
                     .mapToInt(Vehiculo::getCapacidadPaquetes).filter(c -> c > 0).min()
                     .orElse(capacidadParte);
             if (consolidarCargaOperativa) {
-                // En operación diaria no se crean bloques del tamaño máximo del auto.
-                // Se utiliza una unidad común que permita combinar varios clientes en
-                // un mismo despacho (24 = 3 x 8; 8 = 1 x 8). Los remanentes se dividen
-                // hasta la capacidad mínima (4), que también puede atender una bicicleta.
-                capacidadParte = capacidadConsolidacionOperativa(vehiculos, capacidadMaxima);
+                // Mantener como bloque principal la mayor capacidad realmente
+                // disponible. crearFraccionesConsolidadas forma primero esos
+                // bloques y deja únicamente el remanente en unidades compatibles
+                // con la menor capacidad de la flota. No convertir todo el pedido
+                // en fracciones del tamaño de una bicicleta: eso favorecía despachos
+                // pequeños y multiplicaba vehículos/paradas sin necesidad.
+                // Si solo hay motos o bicicletas disponibles, capacidadParte ya
+                // refleja esa capacidad máxima disponible.
             }
             if (capacidadParte <= 0) throw new IllegalStateException("No hay capacidad de carga válida");
             if (pedido.fracciones.isEmpty() && pendienteParaPlanificar(pedido.estado)
@@ -2767,20 +2784,6 @@ public class JdbcSimulacion implements RepositorioSimulacion {
         return List.copyOf(salida);
     }
 
-    /**
-     * Unidad de consolidación derivada de la flota. Para la flota PaqRap
-     * (24, 8, 4) devuelve 8: tres bloques completan un auto y uno una moto.
-     * Si solo existe una clase de vehículo, conserva su capacidad máxima.
-     */
-    private static int capacidadConsolidacionOperativa(List<Vehiculo> vehiculos,
-                                                        int capacidadMaxima) {
-        if (vehiculos == null || vehiculos.isEmpty()) return capacidadMaxima;
-        return vehiculos.stream()
-                .mapToInt(Vehiculo::getCapacidadPaquetes)
-                .filter(c -> c > 0 && c <= Math.max(1, capacidadMaxima / 2))
-                .max()
-                .orElse(capacidadMaxima);
-    }
 
     /**
      * Fragmenta primero en bloques que permiten consolidar 24=3x8 y 8=1x8.

@@ -136,7 +136,8 @@ public interface RepositorioSimulacion {
 
     void reencolarPedidos(Collection<Long> idsPedidos, LocalDateTime reloj);
 
-    void entregarPedido(long idPedido, LocalDateTime fechaEntrega);
+    /** Confirma en persistencia la entrega; false si la fracción no estaba en ruta. */
+    boolean entregarPedido(long idPedido, LocalDateTime fechaEntrega);
 
     void registrarArribo(long idPedido, LocalDateTime fechaArribo);
 

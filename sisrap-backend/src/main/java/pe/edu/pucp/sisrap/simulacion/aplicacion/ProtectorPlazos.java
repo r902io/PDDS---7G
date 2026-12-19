@@ -22,10 +22,10 @@ import pe.edu.pucp.sisrap.planificador.dominio.objetivo.FuncionObjetivo;
 import pe.edu.pucp.sisrap.pedido.dominio.Pedido;
 
 /**
- * Última barrera antes del despacho. Solo conserva rutas físicamente válidas
- * y puntuales. Si no hay alternativa puntual, mantiene el pedido pendiente para
- * reintento/diagnóstico; los pedidos ya vencidos se atienden por el flujo separado
- * de recuperación y nunca se presentan como cumplimiento SLA.
+ * Última barrera antes del despacho. Siempre conserva capacidad, stock y
+ * transitabilidad. La planificación principal exige puntualidad antes del SLA
+ * en los tres escenarios. La recuperación de pedidos ya vencidos es un flujo
+ * separado y explícito; nunca se presenta como cumplimiento puntual.
  */
 public final class ProtectorPlazos {
     private static final Logger LOG = LoggerFactory.getLogger(ProtectorPlazos.class);
@@ -37,20 +37,32 @@ public final class ProtectorPlazos {
 
     private record OpcionRuta(int indice, Ruta ruta, int tardios,
                               double retrasoHoras, double incrementoCosto,
-                              double incrementoDistanciaKm, boolean nuevaParadaCliente,
                               double ocupacion, double duracion) { }
 
     private ProtectorPlazos() { }
 
     public static Solucion proteger(ContextoPlanificacion contexto, Solucion solucion,
                                     FuncionObjetivo objetivo, long semilla) {
-        return proteger(contexto, solucion, objetivo, semilla, Map.of());
+        return proteger(contexto, solucion, objetivo, semilla, Map.of(), false);
     }
 
     /** Variante que incorpora stock ya reservado por rutas que siguen en ejecución. */
     public static Solucion proteger(ContextoPlanificacion contexto, Solucion solucion,
                                     FuncionObjetivo objetivo, long semilla,
                                     Map<String, Integer> reservasStock) {
+        return proteger(contexto, solucion, objetivo, semilla, reservasStock, false);
+    }
+
+    /**
+     * Protege la solución antes del despacho. Cuando permitirTardios es false,
+     * ninguna ruta con ETA posterior al SLA se incorpora; la cola permanece
+     * visible para que el operador pueda añadir capacidad o corregir la causa.
+     * La recuperación posterior al vencimiento se ejecuta por otro flujo.
+     */
+    public static Solucion proteger(ContextoPlanificacion contexto, Solucion solucion,
+                                    FuncionObjetivo objetivo, long semilla,
+                                    Map<String, Integer> reservasStock,
+                                    boolean permitirTardios) {
         objetivo.actualizarContexto(contexto);
 
         ArrayList<Ruta> rutas = new ArrayList<>(solucion.getRutas().stream()
@@ -85,7 +97,7 @@ public final class ProtectorPlazos {
             if (vehiculo == null || !vehiculo.isDisponible()
                     || !ruta.getVehiculo().isDisponible()
                     || ruta.isIntransitable() || ruta.isFueraDeTurno()
-                    || !ValidadorSla.cumplePlazos(ruta)
+                    || (!permitirTardios && !ValidadorSla.cumplePlazos(ruta))
                     || ruta.cargaTotal() > vehiculo.getCapacidadPaquetes()
                     || vehiculosIncluidos.contains(idVehiculo)) {
                 continue;
@@ -118,7 +130,7 @@ public final class ProtectorPlazos {
 
         objetivo.calcular(protegida);
         protegida = completarCoberturaPedidos(contexto, protegida, objetivo,
-                reservasStock == null ? Map.of() : Map.copyOf(reservasStock));
+                reservasStock == null ? Map.of() : Map.copyOf(reservasStock), permitirTardios);
         protegida.getRutas().sort(Comparator
                 .comparing((Ruta r) -> r.getSecuenciaPedidos().stream()
                         .map(Pedido::getFechaLimite)
@@ -129,18 +141,33 @@ public final class ProtectorPlazos {
         return protegida;
     }
 
+    private static long presupuestoCoberturaOperativa(int cantidadPedidos) {
+        if (cantidadPedidos <= 24) return 120_000_000L;
+        if (cantidadPedidos <= 64) return 220_000_000L;
+        if (cantidadPedidos <= 128) return 400_000_000L;
+        if (cantidadPedidos <= 256) return 650_000_000L;
+        return 900_000_000L;
+    }
+
     private static Solucion completarCoberturaPedidos(
             ContextoPlanificacion contexto, Solucion base, FuncionObjetivo objetivo,
-            Map<String, Integer> reservasStock) {
-        long finBusqueda = System.nanoTime() + PRESUPUESTO_COBERTURA_NS;
+            Map<String, Integer> reservasStock, boolean permitirTardios) {
+        long presupuestoCobertura = permitirTardios
+                ? presupuestoCoberturaOperativa(contexto.getPedidos().size())
+                : PRESUPUESTO_COBERTURA_NS;
+        long presupuestoReutilizacion = permitirTardios
+                ? Math.min(120_000_000L, Math.max(PRESUPUESTO_REUTILIZACION_NS,
+                        presupuestoCobertura / 5L))
+                : PRESUPUESTO_REUTILIZACION_NS;
+        long finBusqueda = System.nanoTime() + presupuestoCobertura;
 
         // Antes de activar otro vehículo, aprovechar la capacidad residual de las
-        // rutas que el GA ya seleccionó. El pedido solo se incorpora cuando la
-        // ruta completa sigue siendo físicamente viable y no empeora su SLA.
+        // rutas que el GA ya seleccionó. Siempre se exige viabilidad física y stock;
+        // la exigencia de puntualidad depende del escenario.
         long finReutilizacion = Math.min(finBusqueda,
-                System.nanoTime() + PRESUPUESTO_REUTILIZACION_NS);
+                System.nanoTime() + presupuestoReutilizacion);
         base = insertarPendientesEnRutasExistentes(
-                contexto, base, objetivo, reservasStock, finReutilizacion);
+                contexto, base, objetivo, reservasStock, finReutilizacion, permitirTardios);
         objetivo.actualizarContexto(contexto);
         objetivo.calcular(base);
 
@@ -192,13 +219,13 @@ public final class ProtectorPlazos {
                 rutasAdicionales,
                 ConstructorVoraz.ordenarPorUrgencia(contextoCobertura),
                 noAsignados,
-                true,
+                !permitirTardios,
                 finBusqueda);
 
         List<Ruta> nuevas = rutasAdicionales.stream()
                 .filter(r -> !r.getSecuenciaPedidos().isEmpty())
                 .filter(ValidadorSla::fisicamenteViable)
-                .filter(ValidadorSla::cumplePlazos)
+                .filter(r -> permitirTardios || ValidadorSla.cumplePlazos(r))
                 .toList();
         int pedidosNuevos = nuevas.stream().mapToInt(r -> r.getSecuenciaPedidos().size()).sum();
         Set<Long> idsNuevos = new HashSet<>();
@@ -218,8 +245,9 @@ public final class ProtectorPlazos {
         objetivo.actualizarContexto(contexto);
         objetivo.calcular(candidata);
 
-        // No permitir duplicados, falta de stock, restricciones físicas ni SLA tardíos.
-        boolean incumpleSla = candidata.getRutas().stream()
+        // No permitir duplicados, falta de stock, restricciones físicas ni
+        // rutas que incumplan los SLA cuando la planificación está en modo estricto.
+        boolean incumpleSla = !permitirTardios && candidata.getRutas().stream()
                 .anyMatch(r -> !ValidadorSla.cumplePlazos(r));
         if (candidata.getValorV() != 0.0 || incumpleSla
                 || objetivo.comparar(candidata, base) >= 0) {
@@ -236,11 +264,12 @@ public final class ProtectorPlazos {
     /**
      * Intenta insertar pendientes en rutas ya abiertas antes de crear despachos
      * adicionales. Se prueban todas las posiciones de visita y se conserva la
-     * alternativa de menor costo marginal que no empeore los plazos existentes.
+     * alternativa de menor retraso/costo marginal; Operaciones día a día admite
+     * tardanza si no existe alternativa puntual, sin perder el orden EDD.
      */
     private static Solucion insertarPendientesEnRutasExistentes(
             ContextoPlanificacion contexto, Solucion base, FuncionObjetivo objetivo,
-            Map<String, Integer> reservasStock, long finBusqueda) {
+            Map<String, Integer> reservasStock, long finBusqueda, boolean permitirTardios) {
         Solucion actual = base.copiar();
         Set<Long> cubiertos = new HashSet<>();
         for (Ruta ruta : actual.getRutas()) {
@@ -266,18 +295,24 @@ public final class ProtectorPlazos {
                             > ruta.getVehiculo().getCapacidadPaquetes()) continue;
                 destinos.add(i);
             }
-            // Ordenar la búsqueda por desvío marginal aproximado. El presupuesto
-            // de cobertura es acotado: evaluar primero las rutas geográficamente
-            // compatibles permite encontrar una inserción barata antes de agotar
-            // tiempo en vehículos llenos o que están en otra zona.
+            // Orden preliminar por costo marginal optimista y cercanía al destino.
+            // La ocupación best-fit desempata; no debe forzar que un pedido pequeño
+            // se inserte en una ruta activa que vaya hacia el extremo opuesto.
             destinos.sort(Comparator
-                    .comparingDouble((Integer i) -> estimarCostoMarginalNodos(
-                            actual.getRutas().get(i), pedido))
-                    .thenComparingDouble(i -> actual.getRutas().get(i).getCostoTotal())
-                    .thenComparingDouble(i -> (double) (actual.getRutas().get(i).getVehiculo()
-                            .getCapacidadPaquetes() - actual.getRutas().get(i).cargaTotal()
-                            - pedido.getCantidadQq()) / Math.max(1,
-                            actual.getRutas().get(i).getVehiculo().getCapacidadPaquetes())));
+                    .comparingDouble((Integer i) -> {
+                        Ruta r = actual.getRutas().get(i);
+                        double km = r.getVehiculo().getPosicionActual()
+                                .distanciaManhattan(pedido.getUbicacion())
+                                * contexto.reglas().distanciaNodoKm();
+                        return km * r.getVehiculo().getCostoPorKm();
+                    })
+                    .thenComparingDouble(i -> {
+                        Ruta r = actual.getRutas().get(i);
+                        return (double) (r.getVehiculo().getCapacidadPaquetes()
+                                - r.cargaTotal() - pedido.getCantidadQq())
+                                / Math.max(1, r.getVehiculo().getCapacidadPaquetes());
+                    })
+                    .thenComparingDouble(i -> actual.getRutas().get(i).getCostoTotal()));
 
             for (int indice : destinos) {
                 if (System.nanoTime() >= finBusqueda) break;
@@ -296,29 +331,25 @@ public final class ProtectorPlazos {
                     candidata.getSecuenciaPedidos().add(posicion, pedido);
                     candidata.recalcular();
                     if (!ValidadorSla.fisicamenteViable(candidata)
-                            || !ValidadorSla.cumplePlazos(candidata)
+                            || (!permitirTardios && !ValidadorSla.cumplePlazos(candidata))
                             || !stockDisponible(actual, indice, candidata, origen, reservasStock)) {
                         continue;
                     }
 
                     ValidadorSla.Resultado sla = ValidadorSla.evaluar(candidata);
-                    if (sla.pedidosTardios() > slaBase.pedidosTardios()
-                            || sla.retrasoTotalHoras() > slaBase.retrasoTotalHoras() + EPSILON) {
+                    if (!permitirTardios
+                            && (sla.pedidosTardios() > slaBase.pedidosTardios()
+                                || sla.retrasoTotalHoras() > slaBase.retrasoTotalHoras() + EPSILON)) {
                         continue;
                     }
 
                     double incrementoCosto = candidata.getCostoTotal() - original.getCostoTotal();
                     double ocupacion = (double) candidata.cargaTotal()
                             / Math.max(1, candidata.getVehiculo().getCapacidadPaquetes());
-                    double incrementoDistanciaKm = candidata.getDistanciaTotalKm()
-                            - original.getDistanciaTotalKm();
-                    boolean nuevaParadaCliente = !ConstructorVoraz.yaVisitaParada(original, pedido);
                     OpcionRuta opcion = new OpcionRuta(indice, candidata,
                             sla.pedidosTardios(), sla.retrasoTotalHoras(),
-                            incrementoCosto, incrementoDistanciaKm, nuevaParadaCliente,
-                            ocupacion, candidata.getTiempoTotalHoras());
-                    if (mejor == null || compararOpciones(opcion, mejor,
-                            contexto.respetarPosicionVehiculo()) < 0) mejor = opcion;
+                            incrementoCosto, ocupacion, candidata.getTiempoTotalHoras());
+                    if (mejor == null || compararOpciones(opcion, mejor) < 0) mejor = opcion;
                 }
             }
 
@@ -331,41 +362,13 @@ public final class ProtectorPlazos {
         return actual;
     }
 
-    /** Estimación Manhattan del costo extra de insertar un cliente en una ruta activa. */
-    private static double estimarCostoMarginalNodos(Ruta ruta, Pedido pedido) {
-        if (ruta == null || pedido == null || ruta.getSecuenciaPedidos().isEmpty()) {
-            return Double.POSITIVE_INFINITY;
-        }
-        var destino = pedido.getUbicacion();
-        var anterior = ruta.getAlmacenOrigen().getUbicacion();
-        double mejor = Double.POSITIVE_INFINITY;
-        List<Pedido> secuencia = ruta.getSecuenciaPedidos();
-        for (int i = 0; i <= secuencia.size(); i++) {
-            var siguiente = i < secuencia.size()
-                    ? secuencia.get(i).getUbicacion()
-                    : ruta.getAlmacenRetorno().getUbicacion();
-            double delta = anterior.distanciaManhattan(destino)
-                    + destino.distanciaManhattan(siguiente)
-                    - anterior.distanciaManhattan(siguiente);
-            mejor = Math.min(mejor, Math.max(0.0, delta));
-            if (i < secuencia.size()) anterior = secuencia.get(i).getUbicacion();
-        }
-        return mejor * Math.max(0.0, ruta.getVehiculo().getCostoPorKm());
-    }
-
-    private static int compararOpciones(OpcionRuta a, OpcionRuta b, boolean modoOperativo) {
+    private static int compararOpciones(OpcionRuta a, OpcionRuta b) {
         int c = Integer.compare(a.tardios(), b.tardios());
         if (c != 0) return c;
         c = Double.compare(a.retrasoHoras(), b.retrasoHoras());
         if (c != 0) return c;
         c = Double.compare(a.incrementoCosto(), b.incrementoCosto());
         if (c != 0) return c;
-        if (modoOperativo) {
-            c = Double.compare(a.incrementoDistanciaKm(), b.incrementoDistanciaKm());
-            if (c != 0) return c;
-            c = Boolean.compare(a.nuevaParadaCliente(), b.nuevaParadaCliente());
-            if (c != 0) return c;
-        }
         c = Double.compare(b.ocupacion(), a.ocupacion());
         if (c != 0) return c;
         return Double.compare(a.duracion(), b.duracion());

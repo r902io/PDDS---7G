@@ -8,13 +8,13 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
-import java.util.LinkedHashSet;
 
 import pe.edu.pucp.sisrap.almacen.dominio.Almacen;
 import pe.edu.pucp.sisrap.flota.dominio.Vehiculo;
 import pe.edu.pucp.sisrap.parametros.dominio.Configuracion;
 import pe.edu.pucp.sisrap.planificador.dominio.construccion.ConstructorVoraz;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.ContextoPlanificacion;
+import pe.edu.pucp.sisrap.planificador.dominio.modelo.Ruta;
 import pe.edu.pucp.sisrap.planificador.dominio.modelo.Solucion;
 
 /**
@@ -39,8 +39,6 @@ public final class FuncionObjetivo {
     // valor_r también se guarda como DECIMAL(14,4), por eso la demora
     // acumulada se limita a la misma cota segura antes de persistirse.
     private static final double MAX_DELAY_SCORE = MAX_PENALTY;
-
-    private record ClienteDestino(String cliente, int x, int y) { }
 
     private ContextoPlanificacion contexto;
     private List<pe.edu.pucp.sisrap.pedido.dominio.Pedido> ordenPrioridad = List.of();
@@ -376,6 +374,8 @@ public final class FuncionObjetivo {
 
         Map<Long, Double> retrasosA = retrasosPorPedido(a);
         Map<Long, Double> retrasosB = retrasosPorPedido(b);
+        Map<Long, Double> holgurasA = holgurasPorPedido(a);
+        Map<Long, Double> holgurasB = holgurasPorPedido(b);
         for (var pedido : ordenPrioridad) {
             double demoraA = retrasosA.getOrDefault(pedido.getIdPedido(), Double.POSITIVE_INFINITY);
             double demoraB = retrasosB.getOrDefault(pedido.getIdPedido(), Double.POSITIVE_INFINITY);
@@ -389,6 +389,16 @@ public final class FuncionObjetivo {
             if (puntualA != puntualB) return puntualA ? -1 : 1;
             c = Double.compare(demoraA, demoraB);
             if (c != 0) return c;
+
+            // Si ambos planes llegan puntuales (o con el mismo retraso), gana
+            // el que conserva más holgura para absorber tráfico, servicio,
+            // bloqueos y pedidos urgentes que entren durante la operación.
+            double holguraA = holgurasA.getOrDefault(pedido.getIdPedido(),
+                    Double.NEGATIVE_INFINITY);
+            double holguraB = holgurasB.getOrDefault(pedido.getIdPedido(),
+                    Double.NEGATIVE_INFINITY);
+            c = Double.compare(holguraB, holguraA);
+            if (c != 0) return c;
         }
 
         c = Integer.compare(a.getValorN(), b.getValorN());
@@ -399,61 +409,54 @@ public final class FuncionObjetivo {
         if (c != 0) return c;
         c = Double.compare(a.getCostoTransporte(), b.getCostoTransporte());
         if (c != 0) return c;
-        // Desempates operativos después de cumplir los mismos SLA y obtener el
-        // mismo costo: menos kilómetros, menos unidades movilizadas y menor
-        // capacidad ociosa. Nunca se sacrifica puntualidad ni costo para llenar.
-        c = Double.compare(distanciaTotalKm(a), distanciaTotalKm(b));
+        // El tiempo de ocupación de la flota desempata cuando el costo es igual.
+        // Ruta.tiempoTotalHoras incluye desplazamientos, una hora de atención por
+        // parada consolidada y retorno; favorece liberar antes unidades equivalentes.
+        c = Double.compare(tiempoTotalRutas(a), tiempoTotalRutas(b));
         if (c != 0) return c;
-        // Evitar repartir el mismo destinatario entre más vehículos de los
-        // necesarios. Cada vehículo adicional implica otra atención de 1 hora.
-        // Solo desempata después de mantener iguales SLA, costo y kilómetros.
-        c = Integer.compare(visitasDuplicadasCliente(a), visitasDuplicadasCliente(b));
+        // Solo si cobertura, puntualidad, costo y tiempo empatan, se prefiere una
+        // solución que visite menos veces al mismo cliente desde vehículos
+        // distintos y que active menos unidades. Así no se sacrifica SLA para
+        // llenar o concentrar artificialmente la flota.
+        c = Integer.compare(visitasDuplicadasPorCliente(a), visitasDuplicadasPorCliente(b));
         if (c != 0) return c;
-        c = Integer.compare(vehiculosActivos(a), vehiculosActivos(b));
+        c = Integer.compare(rutasActivas(a), rutasActivas(b));
         if (c != 0) return c;
-        return Integer.compare(capacidadLibre(a), capacidadLibre(b));
+        return Double.compare(distanciaTotal(a), distanciaTotal(b));
     }
 
-    private static double distanciaTotalKm(Solucion solucion) {
-        return solucion.getRutas().stream()
-                .filter(r -> !r.getSecuenciaPedidos().isEmpty())
-                .mapToDouble(r -> r.getDistanciaTotalKm())
-                .sum();
-    }
-
-    private static int visitasDuplicadasCliente(Solucion solucion) {
-        Map<ClienteDestino, Set<String>> vehiculosPorCliente = new HashMap<>();
-        for (var ruta : solucion.getRutas()) {
-            if (ruta.getSecuenciaPedidos().isEmpty()) continue;
-            Set<ClienteDestino> destinosEnRuta = new HashSet<>();
-            for (var pedido : ruta.getSecuenciaPedidos()) {
-                ClienteDestino destino = new ClienteDestino(pedido.getIdCliente(),
-                        pedido.getUbicacion().getX(), pedido.getUbicacion().getY());
-                destinosEnRuta.add(destino);
-            }
-            for (ClienteDestino destino : destinosEnRuta) {
-                vehiculosPorCliente.computeIfAbsent(destino, k -> new LinkedHashSet<>())
-                        .add(ruta.getVehiculo().getIdVehiculo());
-            }
-        }
-        int duplicadas = 0;
-        for (Set<String> vehiculos : vehiculosPorCliente.values()) {
-            duplicadas += Math.max(0, vehiculos.size() - 1);
-        }
-        return duplicadas;
-    }
-
-    private static int vehiculosActivos(Solucion solucion) {
+    private int rutasActivas(Solucion solucion) {
         return (int) solucion.getRutas().stream()
                 .filter(r -> !r.getSecuenciaPedidos().isEmpty()).count();
     }
 
-    private static int capacidadLibre(Solucion solucion) {
+    /** Cuenta visitas adicionales al mismo cliente desde vehículos diferentes. */
+    private int visitasDuplicadasPorCliente(Solucion solucion) {
+        Map<String, Integer> visitas = new HashMap<>();
+        for (var ruta : solucion.getRutas()) {
+            if (ruta.getSecuenciaPedidos().isEmpty()) continue;
+            Set<String> paradasRuta = new HashSet<>();
+            for (var pedido : ruta.getSecuenciaPedidos()) {
+                var ubicacion = pedido.getUbicacion();
+                paradasRuta.add(String.valueOf(pedido.getIdCliente()) + '@'
+                        + ubicacion.getX() + ',' + ubicacion.getY());
+            }
+            for (String parada : paradasRuta) visitas.merge(parada, 1, Integer::sum);
+        }
+        return visitas.values().stream().mapToInt(n -> Math.max(0, n - 1)).sum();
+    }
+
+    private double tiempoTotalRutas(Solucion solucion) {
         return solucion.getRutas().stream()
                 .filter(r -> !r.getSecuenciaPedidos().isEmpty())
-                .mapToInt(r -> Math.max(0,
-                        r.getVehiculo().getCapacidadPaquetes() - r.cargaTotal()))
+                .mapToDouble(Ruta::getTiempoTotalHoras)
                 .sum();
+    }
+
+    private double distanciaTotal(Solucion solucion) {
+        return solucion.getRutas().stream()
+                .filter(r -> !r.getSecuenciaPedidos().isEmpty())
+                .mapToDouble(Ruta::getDistanciaTotalKm).sum();
     }
 
     private Map<Long, Double> retrasosPorPedido(Solucion solucion) {
@@ -462,6 +465,21 @@ public final class FuncionObjetivo {
             for (int i = 0; i < ruta.getSecuenciaPedidos().size(); i++) {
                 long id = ruta.getSecuenciaPedidos().get(i).getIdPedido();
                 salida.put(id, demoraSegura(ruta.retrasoDe(i)));
+            }
+        }
+        return salida;
+    }
+
+    private Map<Long, Double> holgurasPorPedido(Solucion solucion) {
+        Map<Long, Double> salida = new HashMap<>();
+        for (var ruta : solucion.getRutas()) {
+            for (int i = 0; i < ruta.getSecuenciaPedidos().size(); i++) {
+                var pedido = ruta.getSecuenciaPedidos().get(i);
+                double restante = Duration.between(ruta.getInicio(),
+                        pedido.getFechaLimite()).toNanos() / 3_600_000_000_000.0;
+                double holgura = restante - ruta.horaCumplimientoSlaDe(i);
+                salida.put(pedido.getIdPedido(), Double.isFinite(holgura)
+                        ? holgura : Double.NEGATIVE_INFINITY);
             }
         }
         return salida;

@@ -481,11 +481,23 @@ export function useMapCanvas(op: Opciones) {
     canvas.style.height = `${tamano.h}px`;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
+    // Capa independiente para las rutas no seleccionadas. Al componerla una
+    // sola vez evitamos que los tramos compartidos recuperen brillo al sumarse.
+    const capaRutasFondo = document.createElement('canvas');
+    capaRutasFondo.width = ancho;
+    capaRutasFondo.height = alto;
+    const ctxFondo = capaRutasFondo.getContext('2d');
+    if (!ctxFondo) return;
+    ctxFondo.setTransform(dpr, 0, 0, dpr, 0, 0);
+
     const dibujarRutasActuales = () => {
       const ahora = performance.now();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctxFondo.setTransform(1, 0, 0, 1, 0, 0);
+      ctxFondo.clearRect(0, 0, capaRutasFondo.width, capaRutasFondo.height);
+      ctxFondo.setTransform(dpr, 0, 0, dpr, 0, 0);
 
       const { px, py } = proy;
       const vehiculos = vehiculosVisuales.current;
@@ -505,11 +517,28 @@ export function useMapCanvas(op: Opciones) {
       }
 
       const destacadas = rutasDestacadas.current;
+      const idsDestacados = new Set(destacadas.map((ruta) => ruta.idVehiculo));
       const hayResalte = enfocado != null || destacadas.length > 0;
       const nuevasPolilineas = new Map<string, Array<[number, number]>>();
+      // Si el usuario apunta/selecciona un vehículo, ese foco prevalece sobre
+      // el resaltado previo de un pedido que podría incluir muchas unidades.
+      const esRutaResaltada = (id: string) => enfocado != null
+          ? id === enfocado
+          : idsDestacados.has(id);
       const vehiculosOrdenados = [...vehiculos].sort((a, b) =>
-          a.idVehiculo === enfocado ? 1 : b.idVehiculo === enfocado ? -1 : 0
+          Number(esRutaResaltada(a.idVehiculo)) - Number(esRutaResaltada(b.idVehiculo))
       );
+      let fondoCompuesto = !hayResalte;
+      const componerFondoAtenuado = () => {
+        if (fondoCompuesto) return;
+        ctx.save();
+        // Se compone en píxeles físicos para conservar el tamaño exacto de la capa.
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.globalAlpha = 0.10;
+        ctx.drawImage(capaRutasFondo, 0, 0);
+        ctx.restore();
+        fondoCompuesto = true;
+      };
 
       for (const v of vehiculosOrdenados) {
         const id = v.idVehiculo;
@@ -584,15 +613,18 @@ export function useMapCanvas(op: Opciones) {
         nuevasPolilineas.set(id, ptsRuta);
 
         const esEnfocado = id === enfocado;
-        const alfaRuta = !hayResalte ? 0.85 : (esEnfocado ? 1 : 0.2);
-        ctx.save();
-        ctx.globalAlpha = alfaBase * alfaRuta;
-        ctx.lineJoin = 'round';
-        ctx.lineCap = 'round';
+        const esResaltada = esRutaResaltada(id);
+        // Dibujar las rutas normales debajo y las resaltadas encima.
+        if (hayResalte && esResaltada) componerFondoAtenuado();
+        const ctxRuta = hayResalte && !esResaltada ? ctxFondo : ctx;
+        const alfaRuta = hayResalte ? 1 : 0.85;
+        ctxRuta.save();
+        ctxRuta.globalAlpha = alfaBase * alfaRuta;
+        ctxRuta.lineJoin = 'round';
+        ctxRuta.lineCap = 'round';
 
         // Mientras el servidor calcula una replanificación, conservar la
-        // apariencia habitual de la última ruta válida: mismo color, grosor
-        // y trazo continuo. La espera no debe cambiar su representación.
+        // apariencia habitual de la última ruta válida.
         let progresoCambio = 1;
         if (ruta.puntosAnteriores && ruta.transicionInicio != null) {
           progresoCambio = Math.max(0, Math.min(1,
@@ -602,38 +634,48 @@ export function useMapCanvas(op: Opciones) {
           const anteriorPixeles = puntosAnterioresVisibles.map(
               (p): [number, number] => [px(p.x), py(p.y)]);
           if (anteriorPixeles.length > 1 && progresoCambio < 1) {
-            ctx.save();
-            ctx.globalAlpha *= (1 - progresoCambio) * 0.65;
-            ctx.strokeStyle = colorDeVehiculo(id);
-            ctx.lineWidth = GROSOR_RUTA;
-            trazarPrevision(ctx, anteriorPixeles, tramosCerrados);
-            ctx.restore();
+            ctxRuta.save();
+            ctxRuta.globalAlpha *= (1 - progresoCambio) * 0.65;
+            ctxRuta.strokeStyle = colorDeVehiculo(id);
+            ctxRuta.lineWidth = GROSOR_RUTA;
+            trazarPrevision(ctxRuta, anteriorPixeles, tramosCerrados);
+            ctxRuta.restore();
           } else {
             ruta.puntosAnteriores = undefined;
             ruta.transicionInicio = undefined;
           }
         }
 
-        ctx.globalAlpha *= progresoCambio;
+        ctxRuta.globalAlpha *= progresoCambio;
         if (esEnfocado) {
-          ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = GROSOR_RUTA + 3;
-          trazarPrevision(ctx, ptsRuta, tramosCerrados);
+          ctxRuta.save();
+          ctxRuta.shadowColor = colorDeVehiculo(id);
+          ctxRuta.shadowBlur = 10;
+          ctxRuta.strokeStyle = '#ffffff';
+          ctxRuta.lineWidth = GROSOR_RUTA + 5.5;
+          trazarPrevision(ctxRuta, ptsRuta, tramosCerrados);
+          ctxRuta.restore();
         }
-        ctx.strokeStyle = colorDeVehiculo(id);
-        ctx.lineWidth = esEnfocado ? GROSOR_RUTA + 1 : GROSOR_RUTA;
-        trazarPrevision(ctx, ptsRuta, tramosCerrados);
+        ctxRuta.strokeStyle = colorDeVehiculo(id);
+        ctxRuta.lineWidth = esEnfocado ? GROSOR_RUTA + 2.6 : GROSOR_RUTA;
+        trazarPrevision(ctxRuta, ptsRuta, tramosCerrados);
 
         const ultimoPunto = ruta.puntos[ruta.puntos.length - 1];
         if (ultimoPunto && v.pedidoObjetivo != null) {
-          dibujarForma(ctx, 'destinoCliente', px(ultimoPunto.x), py(ultimoPunto.y), colorDeVehiculo(id));
+          dibujarForma(ctxRuta, 'destinoCliente', px(ultimoPunto.x), py(ultimoPunto.y), colorDeVehiculo(id));
         }
-        ctx.restore();
+        ctxRuta.restore();
       }
 
+      // Si no hubo rutas resaltadas con geometría activa, componer igualmente
+      // la capa común antes de pintar las rutas específicas de los envíos.
+      componerFondoAtenuado();
       polilineas.current = nuevasPolilineas;
 
       for (const ruta of destacadas) {
+        // Con un vehículo enfocado no volver a iluminar otros vehículos del
+        // pedido que estuviera resaltado previamente.
+        if (enfocado != null && ruta.idVehiculo !== enfocado) continue;
         const unidad = vehiculos.find((v) => v.idVehiculo === ruta.idVehiculo);
         if (!unidad) {
           dibujarRutaDestacada(ctx, ruta, proy, alfaBase);

@@ -31,6 +31,8 @@ public record EnvioSimulacion(
         SIN_ASIGNAR,
         /** La unidad tiene el plan, pero aún no sale del almacén. */
         PROGRAMADA,
+        /** Unidad de rescate reservada; todavía no tiene físicamente los paquetes. */
+        RESERVADA_RESCATE,
         EN_RUTA,
         /** La unidad llegó al cliente y está descargando. */
         EN_ATENCION,
